@@ -258,19 +258,22 @@ resultado sem o usuário copiar nada.
 
 ### Objetivo
 
-Escolher o tema do editor: claro ou escuro. Hoje só há o escuro.
+Escolher o tema: claro ou escuro.
+
+**Situação (26/12/2026):** feito, no editor e no Hub. A vista 3D continua
+escura nos dois.
 
 ### O que precisa ser feito
 
-- [ ] Opção **Tema** em Editar > Preferências, trocando na hora.
-- [ ] Guardar a escolha nas preferências do editor, continuando a ler as antigas
+- [x] Opção **Tema** em Editar > Preferências, trocando na hora.
+- [x] Guardar a escolha nas preferências do editor, continuando a ler as antigas
       (que ficam no escuro).
-- [ ] Cores claras para painéis, cartões, botões e barra de cima (`tema.rs`) e
+- [x] Cores claras para painéis, cartões, botões e barra de cima (`tema.rs`) e
       para as cores fixas espalhadas nos outros arquivos do editor.
-- [ ] Cores do código para fundo claro (`realce.rs` e o painel Script).
-- [ ] Conferir o contraste da grade, dos contornos e das alças na vista 3D.
+- [x] Cores do código para fundo claro (`realce.rs` e o painel Script).
+- [x] Conferir o contraste da grade, dos contornos e das alças na vista 3D.
 
-O jogo exportado não muda: o tema é só do editor.
+O jogo exportado não muda: o tema é só do editor e do Hub.
 
 **Pronto quando:** dá para alternar entre os dois e tudo continua legível nos
 dois, sem fechar o editor.
@@ -282,7 +285,7 @@ dois, sem fechar o editor.
 1. ~~Hub, fases 1 a 3.~~ Feito.
 2. **Hub, fase 4** (baixar versões), quando houver onde publicá-las.
 
-A posição do MCP e do tema claro nesta ordem está a decidir.
+A posição do MCP nesta ordem está a decidir.
 
 ## A decidir
 
