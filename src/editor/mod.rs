@@ -146,6 +146,8 @@ fn desenhar_editor(
     if !*estado.preparado {
         tema::aplicar(ctx);
         *estado.preparado = true;
+        // As fontes novas só valem no quadro seguinte.
+        return Ok(());
     }
 
     let retrato = capturar(&cena.p0());
@@ -223,6 +225,19 @@ fn desenhar_editor(
     );
 
     let modo = estado.jogo.modo;
+    let nome_da_cena = arquivo
+        .caminho
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        + if alterada { " *" } else { "" };
+    let arquivo_na_barra = arquivo
+        .caminho
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        + if alterada { " *" } else { "" };
+
     egui::Panel::top("barra")
         .frame(barra::moldura(modo))
         .show(&mut tela, |ui| {
@@ -231,22 +246,29 @@ fn desenhar_editor(
                 desfazer: editando && estado.historico.pode_desfazer(),
                 refazer: editando && estado.historico.pode_refazer(),
             };
-            comando = comando.or(barra::desenhar(ui, modo, ligados));
+            comando = comando.or(barra::desenhar(ui, modo, ligados, &arquivo_na_barra));
         });
 
-    let nome_da_cena = arquivo
-        .caminho
-        .file_stem()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-        + if alterada { " *" } else { "" };
+    let margem = |left, right| egui::Margin {
+        left,
+        right,
+        top: 6,
+        bottom: 6,
+    };
+    let lateral = |left, right| {
+        egui::Frame::new()
+            .fill(tema::JANELA)
+            .inner_margin(margem(left, right))
+    };
 
     egui::Panel::left("esquerda")
-        .frame(egui::Frame::new().fill(tema::FUNDO))
+        .frame(lateral(6, 0))
+        .show_separator_line(false)
         .resizable(true)
         .default_size(230.0)
         .size_range(180.0..=420.0)
         .show(&mut tela, |ui| {
+            tema::caixa(ui.painter(), ui.max_rect());
             egui::Panel::bottom("projeto")
                 .frame(tema::painel())
                 .resizable(true)
@@ -279,8 +301,10 @@ fn desenhar_editor(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     tema::aba(ui, "Hierarquia");
                     tema::painel().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         let pedida = hierarquia::desenhar(
                             ui,
                             &cena.p1(),
@@ -296,13 +320,17 @@ fn desenhar_editor(
         });
 
     egui::Panel::right("inspetor")
-        .frame(egui::Frame::new().fill(tema::FUNDO))
+        .frame(lateral(0, 6))
+        .show_separator_line(false)
         .resizable(true)
         .default_size(300.0)
         .size_range(280.0..=460.0)
         .show(&mut tela, |ui| {
+            tema::caixa(ui.painter(), ui.max_rect());
+            ui.spacing_mut().item_spacing.y = 0.0;
             tema::aba(ui, "Inspetor");
             tema::painel().show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add_enabled_ui(editando, |ui| {
                     // Sem objeto selecionado, o inspetor mostra o arquivo escolhido no Projeto.
                     if estado.selecionado.0.is_none() && estado.painel.selecionado().is_some() {
@@ -330,26 +358,50 @@ fn desenhar_editor(
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(&mut tela, |ui| {
-            tema::barra().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut *estado.aba, Aba::Cena, "Cena");
-                    ui.selectable_value(&mut *estado.aba, Aba::Jogo, "Jogo");
-                    ui.separator();
-                    if *estado.aba == Aba::Cena {
-                        let ferramenta = &mut *estado.ferramenta;
-                        ui.selectable_value(ferramenta, Ferramenta::Tudo, "Tudo (T)");
-                        ui.selectable_value(ferramenta, Ferramenta::Mover, "Mover (W)");
-                        ui.selectable_value(ferramenta, Ferramenta::Girar, "Girar (E)");
-                        ui.separator();
-                    }
-                    ui.weak(match *estado.aba {
-                        Aba::Cena => "Direito: girar · Meio: deslizar · Rolagem: zoom · F: focar",
-                        Aba::Jogo => "Ctrl+P: parar",
+            // A moldura em volta da vista: o meio fica transparente para a câmera 3D.
+            let fora = ui.max_rect();
+            let moldura = fora.shrink(6.0);
+            let borda = egui::Stroke::new(6.0, tema::JANELA);
+            ui.painter()
+                .rect_stroke(moldura, 0.0, borda, egui::StrokeKind::Outside);
+            let mut dentro = ui.new_child(egui::UiBuilder::new().max_rect(moldura.shrink(1.0)));
+            let ui = &mut dentro;
+            ui.set_clip_rect(moldura);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::Frame::new()
+                .fill(tema::FUNDO)
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let abas = [(Aba::Cena, "Cena"), (Aba::Jogo, "Jogo")];
+                        tema::segmentos(ui, &mut *estado.aba, &abas, tema::DESTAQUE);
+                        if *estado.aba == Aba::Cena {
+                            let ferramentas = [
+                                (Ferramenta::Tudo, "Tudo (T)"),
+                                (Ferramenta::Mover, "Mover (W)"),
+                                (Ferramenta::Girar, "Girar (E)"),
+                            ];
+                            let ferramenta = &mut *estado.ferramenta;
+                            tema::segmentos(ui, ferramenta, &ferramentas, egui::Color32::WHITE);
+                        }
+                        ui.add_space(6.0);
+                        let dica = match *estado.aba {
+                            Aba::Cena => {
+                                "Direito: girar · Meio: deslizar · Rolagem: zoom · F: focar"
+                            }
+                            Aba::Jogo => "Ctrl+P: parar",
+                        };
+                        let dica = egui::RichText::new(dica).weak();
+                        ui.add(egui::Label::new(dica).truncate());
                     });
                 });
-            });
+            tema::linha(ui);
             let (area, resposta) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+            let contorno = egui::Stroke::new(1.0, tema::BORDA);
+            ui.painter()
+                .rect_stroke(moldura, 0.0, contorno, egui::StrokeKind::Inside);
             estado.area.0 = Some(area);
             if *estado.aba == Aba::Cena {
                 let (camera, global, transform, controle) = &mut *camera;

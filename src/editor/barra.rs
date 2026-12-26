@@ -36,15 +36,28 @@ pub fn moldura(modo: Modo) -> egui::Frame {
     tema::barra().fill(fundo)
 }
 
+/// Botões de um mesmo assunto, colados num bloco com borda.
+fn grupo(ui: &mut egui::Ui, conteudo: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(tema::BOTAO)
+        .stroke(Stroke::new(1.0, tema::BORDA))
+        .corner_radius(6)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            conteudo(ui);
+        });
+}
+
 pub struct Ligados {
     pub salvar: bool,
     pub desfazer: bool,
     pub refazer: bool,
 }
 
-pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados) -> Option<Comando> {
+pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados, cena: &str) -> Option<Comando> {
     let mut comando = None;
     let editando = modo == Modo::Editando;
+    let pausado = modo == Modo::Pausado;
     ui.horizontal(|ui| {
         let mut botao = |ui: &mut egui::Ui, icone, texto, dica, ligado, fundo, pedido| {
             if botao_com_icone(ui, icone, texto, ligado, fundo)
@@ -54,81 +67,101 @@ pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados) -> Option<Coman
                 comando = Some(pedido);
             }
         };
-        let (icone, dica) = (Icone::Salvar, "Ctrl+S");
-        botao(
-            ui,
-            icone,
-            "Salvar",
-            dica,
-            ligados.salvar,
-            None,
-            Comando::Salvar,
-        );
-        botao(
-            ui,
-            Icone::Recarregar,
-            "Recarregar",
-            "Relê o arquivo",
-            editando,
-            None,
-            Comando::Recarregar,
-        );
-        ui.separator();
-        botao(
-            ui,
-            Icone::Desfazer,
-            "Desfazer",
-            "Ctrl+Z",
-            ligados.desfazer,
-            None,
-            Comando::Desfazer,
-        );
-        botao(
-            ui,
-            Icone::Refazer,
-            "Refazer",
-            "Ctrl+Y",
-            ligados.refazer,
-            None,
-            Comando::Refazer,
-        );
+        // A altura dos grupos, para o texto solto ficar no meio deles.
+        ui.set_min_height(28.0);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("CHRONOS").font(tema::fonte_forte(15.0)));
+        ui.add_space(16.0);
+        grupo(ui, |ui| {
+            botao(
+                ui,
+                Icone::Salvar,
+                "Salvar",
+                "Ctrl+S",
+                ligados.salvar,
+                None,
+                Comando::Salvar,
+            );
+            botao(
+                ui,
+                Icone::Recarregar,
+                "Recarregar",
+                "Relê o arquivo",
+                editando,
+                None,
+                Comando::Recarregar,
+            );
+        });
+        ui.add_space(6.0);
+        grupo(ui, |ui| {
+            botao(
+                ui,
+                Icone::Desfazer,
+                "Desfazer",
+                "Ctrl+Z",
+                ligados.desfazer,
+                None,
+                Comando::Desfazer,
+            );
+            botao(
+                ui,
+                Icone::Refazer,
+                "Refazer",
+                "Ctrl+Y",
+                ligados.refazer,
+                None,
+                Comando::Refazer,
+            );
+        });
 
         // Controles de execução no meio da barra.
         let meio = ui.max_rect().center().x - 130.0;
         ui.add_space((meio - ui.cursor().left()).max(12.0));
-        let (icone, texto, fundo) = if editando {
-            (Icone::Play, "Play", None)
-        } else {
-            (Icone::Parar, "Parar", Some(VERMELHO))
-        };
-        botao(ui, icone, texto, "Ctrl+P", true, fundo, Comando::Jogar);
-        let pausado = modo == Modo::Pausado;
-        let (icone, texto, fundo) = if pausado {
-            (Icone::Play, "Continuar", Some(AMARELO))
-        } else {
-            (Icone::Pausa, "Pausar", None)
-        };
-        botao(
-            ui,
-            icone,
-            texto,
-            "Congela o jogo",
-            !editando,
-            fundo,
-            Comando::Pausar,
-        );
-        botao(
-            ui,
-            Icone::Quadro,
-            "Quadro",
-            "Avança 1/60 s",
-            pausado,
-            None,
-            Comando::Passo,
-        );
+        grupo(ui, |ui| {
+            let (icone, texto, fundo) = if editando {
+                (Icone::Play, "Play", None)
+            } else {
+                (Icone::Parar, "Parar", Some(VERMELHO))
+            };
+            botao(ui, icone, texto, "Ctrl+P", true, fundo, Comando::Jogar);
+            let (icone, texto, fundo) = if pausado {
+                (Icone::Play, "Continuar", Some(AMARELO))
+            } else {
+                (Icone::Pausa, "Pausar", None)
+            };
+            botao(
+                ui,
+                icone,
+                texto,
+                "Congela o jogo",
+                !editando,
+                fundo,
+                Comando::Pausar,
+            );
+            botao(
+                ui,
+                Icone::Quadro,
+                "Quadro",
+                "Avança 1/60 s",
+                pausado,
+                None,
+                Comando::Passo,
+            );
+        });
         if let Some(cor) = cor_do_modo(modo) {
             ui.add_space(12.0);
             selo(ui, pausado, cor);
+        }
+
+        // Nome do arquivo da cena no canto, se couber.
+        if ui.available_width() > 140.0 {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::Frame::new()
+                    .fill(tema::CARTAO)
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .show(ui, |ui| ui.label(cena));
+            });
         }
     });
     comando
@@ -173,7 +206,7 @@ fn botao_com_icone(
     let letras = ui
         .painter()
         .layout_no_wrap(texto.to_string(), fonte, Color32::PLACEHOLDER);
-    let tamanho = vec2(letras.size().x + 34.0, 24.0);
+    let tamanho = vec2(letras.size().x + 38.0, 26.0);
     let sentido = if ligado {
         egui::Sense::click()
     } else {
@@ -182,10 +215,7 @@ fn botao_com_icone(
     let (area, resposta) = ui.allocate_exact_size(tamanho, sentido);
     let visual = ui.style().interact(&resposta);
     let (fundo, cor) = match fundo {
-        _ if !ligado => (
-            visual.weak_bg_fill.gamma_multiply(0.45),
-            Color32::from_gray(120),
-        ),
+        _ if !ligado => (Color32::TRANSPARENT, tema::FRACO.gamma_multiply(0.6)),
         Some(fundo) if resposta.hovered() => {
             (fundo.lerp_to_gamma(Color32::WHITE, 0.15), Color32::WHITE)
         }
@@ -193,9 +223,9 @@ fn botao_com_icone(
         None => (visual.weak_bg_fill, visual.fg_stroke.color),
     };
     let pintor = ui.painter();
-    pintor.rect_filled(area, 3.0, fundo);
-    desenhar_icone(pintor, area.left_center() + vec2(14.0, 0.0), icone, cor);
-    let onde = pos2(area.left() + 26.0, area.center().y - letras.size().y / 2.0);
+    pintor.rect_filled(area, 5.0, fundo);
+    desenhar_icone(pintor, area.left_center() + vec2(16.0, 0.0), icone, cor);
+    let onde = pos2(area.left() + 29.0, area.center().y - letras.size().y / 2.0);
     pintor.galley(onde, letras, cor);
     resposta
 }

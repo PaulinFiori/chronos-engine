@@ -44,7 +44,8 @@ cargo fmt      # antes de terminar
 | `src/editor/arquivos.rs` | Painel Projeto, janelas de criar/excluir, inspetor de arquivos |
 | `src/editor/vista.rs` | Câmera do editor, grade, clique, setas e anéis |
 | `src/editor/historico.rs` | Desfazer e refazer |
-| `src/editor/tema.rs` | Cores e espaçamentos |
+| `src/editor/tema.rs` | Cores, fontes, cartões, abas e botões segmentados |
+| `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas no editor |
 
 ## Dados
 

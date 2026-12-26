@@ -51,8 +51,8 @@ pub fn desenhar(
     editavel: bool,
 ) -> Option<Pedido> {
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut painel.console, false, "Projeto");
-        ui.selectable_value(&mut painel.console, true, "Console");
+        let abas = [(false, "Projeto"), (true, "Console")];
+        tema::sublinhadas(ui, &mut painel.console, &abas);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if painel.console {
                 if ui.button("Limpar").clicked() {
@@ -68,7 +68,7 @@ pub fn desenhar(
             }
         });
     });
-    ui.separator();
+    tema::linha(ui);
 
     let mut pedido = None;
     egui::ScrollArea::vertical()
@@ -152,14 +152,17 @@ fn arvore(
                 .header_response
         } else {
             let atual = caminho == arquivo.caminho;
-            let texto = if atual {
-                format!("{nome}  (aberta)")
-            } else {
-                nome
-            };
             ui.horizontal(|ui| {
                 icone(ui, item);
-                ui.selectable_label(marcado, texto)
+                let resposta = ui.selectable_label(marcado, nome);
+                if !atual {
+                    return resposta;
+                }
+                // A etiqueta também vale como parte da linha clicável.
+                let etiqueta = egui::RichText::new("aberta")
+                    .small()
+                    .background_color(tema::BOTAO);
+                resposta.union(ui.add(egui::Label::new(etiqueta).sense(egui::Sense::click())))
             })
             .inner
         };
@@ -190,20 +193,31 @@ fn arvore(
 }
 
 fn icone(ui: &mut egui::Ui, item: Option<Item>) {
-    let (area, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    let (area, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
     let pintor = ui.painter();
-    match item {
-        Some(Item::Material) => {
-            pintor.circle_filled(area.center(), 5.0, Color32::from_rgb(200, 120, 220));
-        }
-        Some(Item::Script) => {
-            pintor.rect_filled(area.shrink(1.0), 1.0, Color32::from_rgb(110, 200, 100));
-        }
-        Some(Item::Cena) => {
-            pintor.rect_filled(area.shrink(1.0), 4.0, Color32::from_rgb(240, 170, 60));
-        }
-        _ => {}
+    if item == Some(Item::Material) {
+        pintor.circle_filled(area.center(), 5.5, Color32::from_rgb(178, 108, 214));
+        return;
     }
+    // Uma folha com o canto dobrado; a cor diz se é cena ou script.
+    let cor = match item {
+        Some(Item::Cena) => tema::DESTAQUE,
+        Some(Item::Script) => Color32::from_rgb(120, 196, 110),
+        _ => tema::FRACO,
+    };
+    let c = area.center();
+    let p = |x: f32, y: f32| c + egui::vec2(x, y);
+    let traco = egui::Stroke::new(1.2, cor);
+    let folha = vec![
+        p(-4.5, -6.0),
+        p(1.5, -6.0),
+        p(4.5, -3.0),
+        p(4.5, 6.0),
+        p(-4.5, 6.0),
+    ];
+    pintor.add(egui::Shape::closed_line(folha, traco));
+    let dobra = vec![p(1.5, -6.0), p(1.5, -3.0), p(4.5, -3.0)];
+    pintor.add(egui::Shape::line(dobra, traco));
 }
 
 /// Janelas de "nome do novo item" e de confirmação de exclusão.
@@ -219,7 +233,7 @@ pub fn janelas(
         let mut criar = false;
         let mut fechar = false;
         let janela = egui::Modal::new("criar".into())
-            .frame(tema::painel())
+            .frame(tema::cartao().inner_margin(12))
             .show(ctx, |ui| {
                 ui.set_width(260.0);
                 ui.strong(format!("Novo: {}", item.nome()));
@@ -262,7 +276,7 @@ pub fn janelas(
         let mut confirmar = false;
         let mut fechar = false;
         let janela = egui::Modal::new("excluir".into())
-            .frame(tema::painel())
+            .frame(tema::cartao().inner_margin(12))
             .show(ctx, |ui| {
                 ui.set_width(280.0);
                 ui.strong(format!("Excluir {}?", projeto.relativo(&caminho)));

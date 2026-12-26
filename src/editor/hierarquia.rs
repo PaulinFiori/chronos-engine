@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
-use super::{Objetos, Selecionado};
+use super::{Objetos, Selecionado, tema};
 use crate::{
     cena::{NaCena, Tipo, UsaMaterial, UsaScripts},
     fisica::{Colisor, Fisica},
@@ -57,12 +57,20 @@ pub fn desenhar(
             if lista.is_empty() {
                 ui.weak("Nenhum objeto encontrado.");
             }
-            let raiz =
-                egui::CollapsingHeader::new(egui::RichText::new(cena).strong()).default_open(true);
+            let raiz = egui::CollapsingHeader::new(tema::titulo(cena)).default_open(true);
             raiz.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                // Traços da árvore, à esquerda dos filhos.
+                let topo = ui.cursor().top();
+                let guia = ui.cursor().left() - 9.0;
+                let mut fundo = topo;
                 for (entidade, _, nome, _, tipo, ..) in lista {
                     let marcado = selecionado.0 == Some(entidade);
                     let linha = linha(ui, nome, tipo, marcado);
+                    fundo = linha.rect.center().y;
+                    let traco = egui::Stroke::new(1.0, tema::BORDA);
+                    ui.painter()
+                        .hline(guia..=linha.rect.left() - 1.0, fundo, traco);
                     if linha.clicked() || linha.secondary_clicked() {
                         selecionado.0 = Some(entidade);
                     }
@@ -79,6 +87,8 @@ pub fn desenhar(
                         });
                     }
                 }
+                let traco = egui::Stroke::new(1.0, tema::BORDA);
+                ui.painter().vline(guia, topo..=fundo, traco);
             });
         });
     acao
@@ -86,27 +96,35 @@ pub fn desenhar(
 
 /// Uma linha inteira clicável, com o ícone do tipo antes do nome.
 fn linha(ui: &mut egui::Ui, nome: &str, tipo: &Tipo, marcado: bool) -> egui::Response {
-    let tamanho = egui::vec2(ui.available_width(), 20.0);
+    let tamanho = egui::vec2(ui.available_width(), 24.0);
     let (area, resposta) = ui.allocate_exact_size(tamanho, egui::Sense::click());
-    let visual = ui.visuals();
     let fundo = if marcado {
-        visual.selection.bg_fill
+        tema::SELECAO
     } else if resposta.hovered() {
-        visual.widgets.hovered.weak_bg_fill
+        tema::BOTAO
     } else {
         Color32::TRANSPARENT
     };
-    let cor_texto = if marcado {
-        Color32::WHITE
+    let (cor_texto, cor_icone) = if marcado {
+        (tema::DESTAQUE, tema::DESTAQUE)
     } else {
-        visual.text_color()
+        (tema::TEXTO, tema::FRACO)
     };
     let fonte = egui::TextStyle::Body.resolve(ui.style());
     let pintor = ui.painter_at(area);
     pintor.rect_filled(area, 4.0, fundo);
-    icone(&pintor, area.left_center() + egui::vec2(14.0, 0.0), tipo);
+    if marcado {
+        let faixa = egui::Rect::from_min_size(area.min, egui::vec2(3.0, area.height()));
+        pintor.rect_filled(faixa, 1.0, tema::DESTAQUE);
+    }
+    icone(
+        &pintor,
+        area.left_center() + egui::vec2(16.0, 0.0),
+        tipo,
+        cor_icone,
+    );
     pintor.text(
-        area.left_center() + egui::vec2(30.0, 0.0),
+        area.left_center() + egui::vec2(32.0, 0.0),
         egui::Align2::LEFT_CENTER,
         nome,
         fonte,
@@ -115,46 +133,48 @@ fn linha(ui: &mut egui::Ui, nome: &str, tipo: &Tipo, marcado: bool) -> egui::Res
     resposta
 }
 
-/// Ícones desenhados à mão, para não depender de símbolos da fonte.
-pub fn icone(pintor: &egui::Painter, centro: egui::Pos2, tipo: &Tipo) {
-    let cor_de = |(r, g, b): (u8, u8, u8)| Color32::from_rgb(r, g, b);
-    let caixa = |largura: f32, altura: f32| {
-        egui::Rect::from_center_size(centro, egui::vec2(largura, altura))
+/// Ícones de traço desenhados à mão, para não depender de símbolos da fonte.
+pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
+    let p = |x: f32, y: f32| c + egui::vec2(x, y);
+    let traco = egui::Stroke::new(1.3, cor);
+    let linha = |pontos: Vec<egui::Pos2>| {
+        pintor.add(egui::Shape::line(pontos, traco));
     };
-    match *tipo {
-        Tipo::Plano { cor, .. } => {
-            pintor.rect_filled(caixa(14.0, 5.0), 1.0, cor_de(cor));
+    let fechada = |pontos: Vec<egui::Pos2>| {
+        pintor.add(egui::Shape::closed_line(pontos, traco));
+    };
+    let contorno = |x: f32, y: f32, largura: f32, altura: f32, raio: f32| {
+        let area = egui::Rect::from_min_size(p(x, y), egui::vec2(largura, altura));
+        pintor.rect_stroke(area, raio, traco, egui::StrokeKind::Middle);
+    };
+    match tipo {
+        Tipo::Plano { .. } => fechada(vec![p(-7.0, 0.0), p(0.0, -3.5), p(7.0, 0.0), p(0.0, 3.5)]),
+        Tipo::Capsula { .. } => contorno(-4.0, -7.0, 8.0, 14.0, 4.0),
+        Tipo::Caixa { .. } => {
+            fechada(vec![
+                p(0.0, -7.0),
+                p(6.0, -3.5),
+                p(6.0, 3.5),
+                p(0.0, 7.0),
+                p(-6.0, 3.5),
+                p(-6.0, -3.5),
+            ]);
+            linha(vec![p(-6.0, -3.5), p(0.0, 0.0), p(6.0, -3.5)]);
+            linha(vec![p(0.0, 0.0), p(0.0, 7.0)]);
         }
-        Tipo::Capsula { cor, .. } => {
-            pintor.rect_filled(caixa(8.0, 14.0), 4.0, cor_de(cor));
-        }
-        Tipo::Caixa { cor, .. } => {
-            pintor.rect_filled(caixa(12.0, 12.0), 1.0, cor_de(cor));
-        }
-        Tipo::Esfera { cor, .. } => {
-            pintor.circle_filled(centro, 6.0, cor_de(cor));
+        Tipo::Esfera { .. } => {
+            pintor.circle_stroke(c, 6.0, traco);
         }
         Tipo::Sol { .. } => {
-            let amarelo = Color32::from_rgb(255, 204, 64);
-            pintor.circle_filled(centro, 4.0, amarelo);
-            pintor.circle_stroke(centro, 7.0, egui::Stroke::new(1.0, amarelo));
+            pintor.circle_stroke(c, 3.0, traco);
+            for i in 0..8 {
+                let direcao = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                pintor.line_segment([c + direcao * 5.0, c + direcao * 7.5], traco);
+            }
         }
         Tipo::Camera => {
-            let cinza = Color32::from_gray(180);
-            pintor.rect_filled(
-                caixa(10.0, 8.0).translate(egui::vec2(-2.0, 0.0)),
-                1.0,
-                cinza,
-            );
-            pintor.add(egui::Shape::convex_polygon(
-                vec![
-                    centro + egui::vec2(3.0, 0.0),
-                    centro + egui::vec2(8.0, -4.0),
-                    centro + egui::vec2(8.0, 4.0),
-                ],
-                cinza,
-                egui::Stroke::NONE,
-            ));
+            contorno(-7.0, -4.0, 9.0, 8.0, 1.0);
+            fechada(vec![p(2.0, 0.0), p(7.0, -4.0), p(7.0, 4.0)]);
         }
     }
 }

@@ -97,7 +97,16 @@ pub fn criar_camera(mut commands: Commands, mut gizmos: ResMut<GizmoConfigStore>
         inclinacao: -0.45,
         distancia: 11.0,
     };
-    commands.spawn((Camera3d::default(), camera.transform(), camera));
+    let fundo = Color::srgb_u8(32, 35, 42);
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            clear_color: ClearColorConfig::Custom(fundo),
+            ..default()
+        },
+        camera.transform(),
+        camera,
+    ));
 }
 
 /// Liga só a câmera da aba aberta e a encaixa na área central.
@@ -347,7 +356,7 @@ pub fn desenhar_guias(
     if *aba != Aba::Cena {
         return;
     }
-    let cinza = Color::srgba(0.75, 0.75, 0.75, 0.25);
+    let cinza = Color::srgba(0.62, 0.66, 0.76, 0.14);
     for i in -10..=10 {
         let i = i as f32;
         grade.line(Vec3::new(i, 0.01, -10.0), Vec3::new(i, 0.01, 10.0), cinza);

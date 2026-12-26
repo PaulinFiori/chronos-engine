@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
-use super::{Objetos, hierarquia, inspetor_fisica};
+use super::{Objetos, hierarquia, inspetor_fisica, tema};
 use crate::{
     cena::{Tipo, UsaMaterial, UsaScripts},
     projeto::{Item, Projeto},
@@ -38,7 +38,7 @@ pub fn desenhar(
             ui.horizontal(|ui| {
                 let (area, _) =
                     ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                hierarquia::icone(ui.painter(), area.center(), &tipo);
+                hierarquia::icone(ui.painter(), area.center(), &tipo, tema::DESTAQUE);
                 let mut texto = nome.to_string();
                 let campo = egui::TextEdit::singleline(&mut texto).desired_width(f32::INFINITY);
                 if ui.add(campo).changed() {
@@ -102,7 +102,10 @@ fn editar_scripts(
             ui.label(arquivo);
         });
     }
-    ui.menu_button("+ Adicionar script", |ui| {
+    let botao = egui::Button::new("+ Adicionar script")
+        .fill(Color32::TRANSPARENT)
+        .stroke(egui::Stroke::NONE);
+    let (resposta, _) = egui::containers::menu::MenuButton::from_button(botao).ui(ui, |ui| {
         let livres: Vec<_> = projeto
             .todos(Item::Script)
             .into_iter()
@@ -118,6 +121,7 @@ fn editar_scripts(
             }
         }
     });
+    tracejado(ui.painter(), &resposta);
     if novos != atuais {
         if novos.is_empty() {
             commands.entity(entidade).remove::<UsaScripts>();
@@ -127,12 +131,34 @@ fn editar_scripts(
     }
 }
 
-/// Bloco de componente, com barra de título em toda a largura.
+/// Borda tracejada, para o que acrescenta um item à lista.
+fn tracejado(pintor: &egui::Painter, resposta: &egui::Response) {
+    let area = resposta.rect;
+    let cor = if resposta.hovered() || resposta.has_focus() {
+        tema::DESTAQUE
+    } else {
+        tema::FRACO
+    };
+    let cantos = vec![
+        area.left_top(),
+        area.right_top(),
+        area.right_bottom(),
+        area.left_bottom(),
+        area.left_top(),
+    ];
+    let traco = egui::Stroke::new(1.0, cor);
+    pintor.extend(egui::Shape::dashed_line(&cantos, traco, 4.0, 3.0));
+}
+
+/// Bloco de componente, num cartão que ocupa toda a largura.
 pub fn secao(ui: &mut egui::Ui, titulo: &str, conteudo: impl FnOnce(&mut egui::Ui)) {
-    ui.separator();
-    egui::CollapsingHeader::new(egui::RichText::new(titulo).strong())
-        .default_open(true)
-        .show(ui, conteudo);
+    ui.add_space(4.0);
+    tema::cartao().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::CollapsingHeader::new(tema::titulo(titulo))
+            .default_open(true)
+            .show(ui, conteudo);
+    });
 }
 
 fn nome_do_tipo(tipo: &Tipo) -> &'static str {
@@ -193,7 +219,7 @@ fn linha_vetor(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let texto = egui::Label::new(rotulo).sense(egui::Sense::click());
-        ui.add_sized([58.0, 20.0], texto)
+        ui.add_sized([52.0, 22.0], texto)
             .on_hover_text("Botão direito para resetar")
             .context_menu(|ui| {
                 if ui.button("Resetar").clicked() {
@@ -202,7 +228,7 @@ fn linha_vetor(
                     ui.close();
                 }
             });
-        let largura = ((ui.available_width() - 56.0) / 3.0).max(36.0);
+        let largura = ((ui.available_width() - 48.0) / 3.0).max(36.0);
         let eixos = [
             ("X", &mut vetor.x, Color32::from_rgb(235, 90, 90)),
             ("Y", &mut vetor.y, Color32::from_rgb(110, 200, 100)),
@@ -211,7 +237,13 @@ fn linha_vetor(
         for (eixo, valor, cor) in eixos {
             ui.colored_label(cor, eixo);
             let campo = egui::DragValue::new(valor).speed(passo).max_decimals(2);
-            mudou |= ui.add_sized([largura, 20.0], campo).changed();
+            let resposta = ui.add_sized([largura, 22.0], campo);
+            mudou |= resposta.changed();
+            let faixa = egui::Rect::from_min_size(
+                resposta.rect.min,
+                egui::vec2(2.5, resposta.rect.height()),
+            );
+            ui.painter().rect_filled(faixa, 1.0, cor);
         }
     });
     mudou
