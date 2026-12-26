@@ -152,7 +152,7 @@ impl Colisor {
             Tipo::Capsula {
                 raio, comprimento, ..
             } => (Vec3::new(raio, comprimento / 2.0 + raio, raio), 0.0),
-            Tipo::Sol { .. } | Tipo::Camera => (Vec3::splat(0.5), 0.0),
+            _ => (Vec3::splat(0.5), 0.0),
         };
         let raio = meia.x.max(meia.z);
         let forma = match forma {

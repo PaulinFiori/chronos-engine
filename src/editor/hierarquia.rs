@@ -7,6 +7,7 @@ use bevy_egui::egui::{self, Color32};
 
 use super::{Objetos, Selecionado, tema};
 use crate::{
+    audio::Audio,
     cena::{Cena, Instantaneo, NaCena, Objeto, Tipo, UsaMaterial, UsaScripts},
     fisica::{Colisor, Fisica},
     parentesco::{Pai, descende},
@@ -19,6 +20,7 @@ pub enum Acao {
     Criar(&'static str, Tipo),
     Duplicar(Entity),
     Excluir(Entity),
+    Colar(Vec<Copiado>),
     /// Põe o primeiro dentro do segundo; sem segundo, volta para a raiz da cena.
     Mover(Entity, Option<Entity>),
 }
@@ -101,7 +103,7 @@ pub fn desenhar(
 
     // Buscando, a lista é plana; sem busca, os filhos ficam dentro dos pais.
     let mut filhos: HashMap<Option<u32>, Vec<Item>> = HashMap::new();
-    for (entidade, numero, nome, _, tipo, .., pai) in &lista {
+    for (entidade, numero, nome, _, tipo, .., pai, _) in &lista {
         let pai = pai.map(|p| p.numero).filter(|_| filtro.is_empty());
         filhos.entry(pai).or_default().push(Item {
             entidade: *entidade,
@@ -314,6 +316,17 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
                 pintor.line_segment([c + direcao * 5.0, c + direcao * 7.5], traco);
             }
         }
+        Tipo::Vazio => {
+            fechada(vec![p(0.0, -6.0), p(6.0, 0.0), p(0.0, 6.0), p(-6.0, 0.0)]);
+        }
+        Tipo::LuzPontual { .. } => {
+            pintor.circle_stroke(p(0.0, -2.0), 4.5, traco);
+            linha(vec![p(-2.0, 4.5), p(2.0, 4.5)]);
+            linha(vec![p(-1.5, 7.0), p(1.5, 7.0)]);
+        }
+        Tipo::Holofote { .. } => {
+            fechada(vec![p(-2.0, -6.0), p(2.0, -6.0), p(6.0, 5.0), p(-6.0, 5.0)]);
+        }
         Tipo::Camera => {
             contorno(-7.0, -4.0, 9.0, 8.0, 1.0);
             fechada(vec![p(2.0, 0.0), p(7.0, -4.0), p(7.0, 4.0)]);
@@ -321,7 +334,7 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
     }
 }
 
-fn modelos() -> [(&'static str, Tipo); 5] {
+pub fn modelos() -> [(&'static str, Tipo); 8] {
     let cinza = (180, 180, 180);
     [
         (
@@ -354,6 +367,22 @@ fn modelos() -> [(&'static str, Tipo); 5] {
             },
         ),
         ("Sol", Tipo::Sol { lux: 10_000.0 }),
+        (
+            "Luz pontual",
+            Tipo::LuzPontual {
+                lumens: 1_000_000.0,
+                alcance: 20.0,
+            },
+        ),
+        (
+            "Holofote",
+            Tipo::Holofote {
+                lumens: 1_000_000.0,
+                alcance: 20.0,
+                angulo: 35.0,
+            },
+        ),
+        ("Vazio", Tipo::Vazio),
     ]
 }
 
@@ -367,9 +396,14 @@ pub fn executar(
     match acao {
         Acao::Criar(nome, tipo) => {
             let nome = nome_livre(objetos, &HashSet::new(), nome);
-            let posicao = Transform::from_xyz(0.0, 1.0, 0.0);
+            let mut posicao = Transform::from_xyz(0.0, 1.0, 0.0);
+            // O holofote nasce acima, apontado para o chão.
+            if matches!(tipo, Tipo::Holofote { .. }) {
+                posicao = Transform::from_xyz(0.0, 4.0, 0.0)
+                    .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+            }
             // Como na Unity, as formas já nascem com colisor.
-            let fisica = (!matches!(tipo, Tipo::Sol { .. })).then(|| Fisica {
+            let fisica = tipo.tem_malha().then(|| Fisica {
                 colisores: vec![Colisor::do_tipo(&tipo)],
                 ..default()
             });
@@ -380,58 +414,18 @@ pub fn executar(
             selecionado.0 = Some(novo.id());
         }
         Acao::Duplicar(alvo) => {
-            let Ok(original) = objetos.get(alvo) else {
-                return;
-            };
-            // A cena só aceita uma câmera.
-            if *original.4 == Tipo::Camera {
-                return;
-            }
-            // O objeto e tudo o que está dentro dele, sempre o pai antes do filho.
-            let mut ramo = vec![alvo];
-            let mut i = 0;
-            while i < ramo.len() {
-                if let Ok(pai) = objetos.get(ramo[i]) {
-                    let dentro = objetos.iter().filter(|o| {
-                        *o.4 != Tipo::Camera && o.8.is_some_and(|p| p.numero == pai.1.0)
-                    });
-                    ramo.extend(dentro.map(|o| o.0));
-                }
-                i += 1;
-            }
-            let mut numeros = HashMap::new();
-            let mut usados = HashSet::new();
-            for (numero, &origem) in (ordem.0..).zip(&ramo) {
-                let Ok((_, antigo, nome, transform, tipo, material, scripts, fisica, pai)) =
-                    objetos.get(origem)
-                else {
-                    continue;
-                };
-                numeros.insert(antigo.0, numero);
-                let mut transform = *transform;
-                transform.translation.x += 1.0;
-                let nome = nome_livre(objetos, &usados, nome);
-                usados.insert(nome.clone());
-                let mut copia =
-                    commands.spawn((NaCena(numero), Name::new(nome), transform, tipo.clone()));
-                // A cópia de um filho fica dentro da cópia do pai.
-                if let Some(pai) = pai {
-                    let novo = numeros.get(&pai.numero).copied().unwrap_or(pai.numero);
-                    copia.insert(Pai::novo(novo));
-                }
-                if let Some(material) = material {
-                    copia.insert(UsaMaterial(material.0.clone()));
-                }
-                if let Some(scripts) = scripts {
-                    copia.insert(UsaScripts(scripts.0.clone()));
-                }
-                if let Some(fisica) = fisica {
-                    copia.insert(fisica.clone());
-                }
-                if origem == alvo {
-                    selecionado.0 = Some(copia.id());
-                }
-            }
+            let copiados = copiar(objetos, alvo);
+            colar(commands, objetos, selecionado, ordem.0, &copiados, Vec3::X);
+        }
+        Acao::Colar(copiados) => {
+            colar(
+                commands,
+                objetos,
+                selecionado,
+                ordem.0,
+                &copiados,
+                Vec3::ZERO,
+            );
         }
         Acao::Excluir(alvo) => {
             let Ok(original) = objetos.get(alvo) else {
@@ -471,6 +465,110 @@ pub fn executar(
                 commands.entity(filho).insert(Pai::novo(pai.1.0));
                 selecionado.0 = Some(filho);
             }
+        }
+    }
+}
+
+/// Um objeto guardado para colar ou duplicar.
+#[derive(Clone)]
+pub struct Copiado {
+    numero: u32,
+    nome: String,
+    transform: Transform,
+    tipo: Tipo,
+    material: Option<UsaMaterial>,
+    scripts: Option<UsaScripts>,
+    fisica: Option<Fisica>,
+    pai: Option<u32>,
+    audio: Option<Audio>,
+}
+
+/// O objeto e tudo o que está dentro dele, sempre o pai antes do filho.
+/// A câmera fica de fora: a cena só aceita uma.
+pub fn copiar(objetos: &Objetos, alvo: Entity) -> Vec<Copiado> {
+    let mut ramo = vec![alvo];
+    let mut copiados = Vec::new();
+    let mut i = 0;
+    while i < ramo.len() {
+        if let Ok((_, numero, nome, transform, tipo, material, scripts, fisica, pai, audio)) =
+            objetos.get(ramo[i])
+        {
+            if *tipo != Tipo::Camera {
+                let dentro = objetos
+                    .iter()
+                    .filter(|o| o.8.is_some_and(|p| p.numero == numero.0));
+                ramo.extend(dentro.map(|o| o.0));
+                copiados.push(Copiado {
+                    numero: numero.0,
+                    nome: nome.to_string(),
+                    transform: *transform,
+                    tipo: tipo.clone(),
+                    material: material.cloned(),
+                    scripts: scripts.cloned(),
+                    fisica: fisica.cloned(),
+                    pai: pai.map(|p| p.numero),
+                    audio: audio.cloned(),
+                });
+            }
+        }
+        i += 1;
+    }
+    copiados
+}
+
+/// Esquece o pai que não veio junto na cópia, ao trocar de cena.
+pub fn soltar_da_cena(copiados: &mut [Copiado]) {
+    let numeros: HashSet<u32> = copiados.iter().map(|c| c.numero).collect();
+    for copiado in copiados {
+        copiado.pai = copiado.pai.filter(|pai| numeros.contains(pai));
+    }
+}
+
+fn colar(
+    commands: &mut Commands,
+    objetos: &Objetos,
+    selecionado: &mut Selecionado,
+    primeiro: u32,
+    copiados: &[Copiado],
+    deslocamento: Vec3,
+) {
+    let existentes: HashSet<u32> = objetos.iter().map(|o| o.1.0).collect();
+    let mut numeros = HashMap::new();
+    let mut usados = HashSet::new();
+    for (numero, copiado) in (primeiro..).zip(copiados) {
+        numeros.insert(copiado.numero, numero);
+        let mut transform = copiado.transform;
+        transform.translation += deslocamento;
+        let nome = nome_livre(objetos, &usados, &copiado.nome);
+        usados.insert(nome.clone());
+        let mut novo = commands.spawn((
+            NaCena(numero),
+            Name::new(nome),
+            transform,
+            copiado.tipo.clone(),
+        ));
+        // A cópia de um filho fica dentro da cópia do pai.
+        let pai = copiado.pai.and_then(|pai| {
+            let copia = numeros.get(&pai).copied();
+            copia.or_else(|| existentes.contains(&pai).then_some(pai))
+        });
+        if let Some(pai) = pai {
+            novo.insert(Pai::novo(pai));
+        }
+        if let Some(audio) = &copiado.audio {
+            novo.insert(audio.clone());
+        }
+        if let Some(material) = &copiado.material {
+            novo.insert(material.clone());
+        }
+        if let Some(scripts) = &copiado.scripts {
+            novo.insert(scripts.clone());
+        }
+        if let Some(fisica) = &copiado.fisica {
+            novo.insert(fisica.clone());
+        }
+        if numero == primeiro {
+            selecionado.0 = Some(novo.id());
         }
     }
 }
@@ -597,6 +695,7 @@ mod testes {
             escala: (1.0, 1.0, 1.0),
             tipo: Tipo::Camera,
             fisica: None,
+            audio: None,
         };
         let salvo = Cena {
             objetos: vec![objeto("a", None), objeto("b", None), objeto("c", Some(1))],
@@ -606,5 +705,28 @@ mod testes {
         assert!(alterados(&retrato, Some(&salvo)).is_empty());
         retrato.0[1].1.posicao.0 = 1.0;
         assert_eq!(alterados(&retrato, Some(&salvo)), HashSet::from([2]));
+    }
+
+    #[test]
+    fn recortar_e_colar_traz_o_objeto_com_o_que_estava_dentro() {
+        let mut mundo = World::new();
+        let caixa = modelos()[0].1.clone();
+        let pai = rodar(&mut mundo, Acao::Criar("Caixa", caixa.clone())).unwrap();
+        let filho = rodar(&mut mundo, Acao::Criar("Caixa", caixa)).unwrap();
+        rodar(&mut mundo, Acao::Mover(filho, Some(pai)));
+        let copiados = mundo
+            .run_system_once_with(
+                |In(alvo): In<Entity>, objetos: Objetos| copiar(&objetos, alvo),
+                pai,
+            )
+            .unwrap();
+        rodar(&mut mundo, Acao::Excluir(pai));
+
+        let colado = rodar(&mut mundo, Acao::Colar(copiados)).unwrap();
+        assert_eq!(mundo.get::<Name>(colado).unwrap().as_str(), "Caixa");
+        let numero = mundo.get::<NaCena>(colado).unwrap().0;
+        let mut consulta = mundo.query::<&Pai>();
+        let pais: Vec<u32> = consulta.iter(&mundo).map(|p| p.numero).collect();
+        assert_eq!(pais, [numero]);
     }
 }

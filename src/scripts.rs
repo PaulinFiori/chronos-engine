@@ -70,6 +70,8 @@ pub struct DoObjeto {
     pub velocidade: Vec3,
     pub no_chao: bool,
     pub pedido: PedidoAFisica,
+    /// `obj.tocar_som` (verdadeiro) ou `obj.parar_som`, até o som atender.
+    pub som: Option<bool>,
 }
 
 /// Vale só para o quadro em que foi feito.
@@ -320,6 +322,8 @@ fn rodar(
     }
     obj.insert("no_chao".into(), fisica.no_chao.into());
     obj.insert("teleportar".into(), false.into());
+    obj.insert("tocar_som".into(), false.into());
+    obj.insert("parar_som".into(), false.into());
 
     let (escopo, dt) = (&mut Scope::new(), dt as f64);
     let jogo = || entrada.0.clone();
@@ -362,6 +366,13 @@ fn rodar(
         .get("teleportar")
         .and_then(|v| v.as_bool().ok())
         .unwrap_or(false);
+    let marcado = |chave: &str| depois.get(chave).and_then(|v| v.as_bool().ok()) == Some(true);
+    if marcado("parar_som") {
+        fisica.som = Some(false);
+    }
+    if marcado("tocar_som") {
+        fisica.som = Some(true);
+    }
     Ok(())
 }
 
@@ -462,5 +473,32 @@ mod testes {
     fn laco_infinito_vira_um_erro_so() {
         let (_, erros) = executar("fn atualizar(obj, dt) { loop {} }", 5);
         assert_eq!(erros.len(), 1);
+    }
+
+    #[test]
+    fn o_script_pede_para_tocar_e_parar_o_som() {
+        let pasta = std::env::temp_dir();
+        let pedido = |codigo: &str, nome: &str| {
+            let nome = format!("chronos-som-{}-{nome}.rhai", std::process::id());
+            std::fs::write(pasta.join(&nome), codigo).unwrap();
+            let mut objeto = DoObjeto::default();
+            Scripts::default()
+                .executar(
+                    &pasta,
+                    &nome,
+                    &mut Transform::default(),
+                    &mut objeto,
+                    0.1,
+                    &Entrada::nova(0.1, 1.0, None, &[]),
+                )
+                .unwrap();
+            std::fs::remove_file(pasta.join(nome)).unwrap();
+            objeto.som
+        };
+        let tocar = "fn atualizar(obj, dt) { obj.tocar_som = true; obj }";
+        assert_eq!(pedido(tocar, "tocar"), Some(true));
+        let parar = "fn atualizar(obj, dt) { obj.parar_som = true; obj }";
+        assert_eq!(pedido(parar, "parar"), Some(false));
+        assert_eq!(pedido("fn atualizar(obj, dt) { obj }", "nada"), None);
     }
 }

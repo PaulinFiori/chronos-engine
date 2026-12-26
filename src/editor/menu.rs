@@ -1,131 +1,81 @@
-//! A barra de menus do topo, como na Unity. Os itens ainda não fazem nada:
-//! o clique só devolve o nome, para o Console avisar.
+//! A barra de menus do topo, como na Unity. Aqui só se desenha; quem executa
+//! o `Pedido` é o editor. O que ainda não existe na engine fica desativado.
 
 use bevy_egui::egui;
 
-use super::tema;
+use super::{hierarquia, inspetor_fisica, tema};
+use crate::{
+    cena::Tipo,
+    fisica::Fisica,
+    projeto::{Item, Projeto},
+};
 
-enum Entrada {
-    /// Nome e atalho (vazio quando não há um que já funcione).
-    Item(&'static str, &'static str),
-    Submenu(&'static str, &'static [Entrada]),
-    Separador,
+pub enum Pedido {
+    NovaCena,
+    AbrirCena,
+    Salvar,
+    SalvarComo,
+    Sair,
+    Desfazer,
+    Refazer,
+    Recortar,
+    Copiar,
+    Colar,
+    Duplicar,
+    Excluir,
+    Jogar,
+    Criar(Item),
+    Importar,
+    Atualizar,
+    NovoObjeto(&'static str, Tipo),
+    Fisica(Fisica),
+    Script(String),
+    MostrarProjeto,
+    MostrarConsole,
+    RestaurarLayout,
+    Documentacao,
+    ApiDosScripts,
+    Sobre,
+    Preferencias,
+    Configuracoes,
+    Build,
+    FonteDeAudio,
 }
 
-use Entrada::{Item, Separador, Submenu};
+/// Quais painéis aparecem.
+pub struct Layout {
+    pub hierarquia: bool,
+    pub inspetor: bool,
+    pub projeto: bool,
+    /// Muda ao restaurar, para os painéis voltarem ao tamanho inicial.
+    pub versao: u32,
+}
 
-const MENUS: &[(&str, &[Entrada])] = &[
-    (
-        "Arquivo",
-        &[
-            Item("Nova cena", ""),
-            Item("Abrir cena...", ""),
-            Separador,
-            Item("Salvar", "Ctrl+S"),
-            Item("Salvar como...", ""),
-            Separador,
-            Item("Configurações de build...", ""),
-            Item("Sair", ""),
-        ],
-    ),
-    (
-        "Editar",
-        &[
-            Item("Desfazer", "Ctrl+Z"),
-            Item("Refazer", "Ctrl+Y"),
-            Separador,
-            Item("Recortar", ""),
-            Item("Copiar", ""),
-            Item("Colar", ""),
-            Item("Duplicar", "Ctrl+D"),
-            Item("Excluir", "Del"),
-            Separador,
-            Item("Play", "Ctrl+P"),
-            Item("Preferências...", ""),
-            Item("Configurações do projeto...", ""),
-        ],
-    ),
-    (
-        "Assets",
-        &[
-            Submenu(
-                "Criar",
-                &[
-                    Item("Pasta", ""),
-                    Item("Cena", ""),
-                    Item("Material", ""),
-                    Item("Script", ""),
-                ],
-            ),
-            Item("Importar arquivo...", ""),
-            Item("Atualizar", ""),
-        ],
-    ),
-    (
-        "Objeto",
-        &[
-            Item("Criar vazio", ""),
-            Submenu(
-                "Objeto 3D",
-                &[
-                    Item("Caixa", ""),
-                    Item("Esfera", ""),
-                    Item("Capsula", ""),
-                    Item("Plano", ""),
-                ],
-            ),
-            Submenu(
-                "Luz",
-                &[
-                    Item("Direcional", ""),
-                    Item("Pontual", ""),
-                    Item("Holofote", ""),
-                ],
-            ),
-            Item("Camera", ""),
-        ],
-    ),
-    (
-        "Componente",
-        &[
-            Submenu(
-                "Física",
-                &[
-                    Item("Rigidbody", ""),
-                    Item("Character Controller", ""),
-                    Item("Box Collider", ""),
-                    Item("Sphere Collider", ""),
-                ],
-            ),
-            Submenu("Áudio", &[Item("Fonte de áudio", "")]),
-            Item("Script", ""),
-        ],
-    ),
-    (
-        "Janela",
-        &[
-            Submenu(
-                "Painéis",
-                &[
-                    Item("Hierarquia", ""),
-                    Item("Inspetor", ""),
-                    Item("Projeto", ""),
-                    Item("Console", ""),
-                ],
-            ),
-            Item("Restaurar layout", ""),
-        ],
-    ),
-    (
-        "Ajuda",
-        &[
-            Item("Documentação", ""),
-            Item("API dos scripts", ""),
-            Separador,
-            Item("Sobre a Chronos Engine", ""),
-        ],
-    ),
-];
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            hierarquia: true,
+            inspetor: true,
+            projeto: true,
+            versao: 0,
+        }
+    }
+}
+
+/// O que decide quais itens estão ligados.
+pub struct Contexto<'a> {
+    pub editando: bool,
+    pub pode_salvar: bool,
+    pub desfazer: bool,
+    pub refazer: bool,
+    pub colar: bool,
+    /// Há um build compilando.
+    pub construindo: bool,
+    pub tem_audio: bool,
+    /// Tipo e física do objeto selecionado.
+    pub selecionado: Option<(Tipo, Fisica)>,
+    pub projeto: &'a Projeto,
+}
 
 pub fn moldura() -> egui::Frame {
     egui::Frame::new()
@@ -133,34 +83,148 @@ pub fn moldura() -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(8, 2))
 }
 
-/// Devolve o nome do item clicado.
-pub fn desenhar(ui: &mut egui::Ui) -> Option<&'static str> {
-    let mut clicado = None;
-    egui::MenuBar::new().ui(ui, |ui| {
-        for (nome, entradas) in MENUS {
-            ui.menu_button(*nome, |ui| listar(ui, entradas, &mut clicado));
-        }
-    });
-    clicado
+fn item(
+    ui: &mut egui::Ui,
+    ligado: bool,
+    nome: &str,
+    atalho: &str,
+    pedido: Pedido,
+    saida: &mut Option<Pedido>,
+) {
+    let botao = egui::Button::new(nome).shortcut_text(atalho);
+    if ui.add_enabled(ligado, botao).clicked() {
+        *saida = Some(pedido);
+        ui.close();
+    }
 }
 
-fn listar(ui: &mut egui::Ui, entradas: &[Entrada], clicado: &mut Option<&'static str>) {
-    ui.set_min_width(190.0);
-    for entrada in entradas {
-        match *entrada {
-            Item(nome, atalho) => {
-                let botao = egui::Button::new(nome).shortcut_text(atalho);
-                if ui.add(botao).clicked() {
-                    *clicado = Some(nome);
-                    ui.close();
+fn indisponivel(ui: &mut egui::Ui, nome: &str, motivo: &str) {
+    ui.add_enabled(false, egui::Button::new(nome))
+        .on_disabled_hover_text(motivo);
+}
+
+pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<Pedido> {
+    let mut saida = None;
+    let s = &mut saida;
+    let editando = c.editando;
+    // Objeto selecionado que dá para copiar ou excluir (a câmera não).
+    let objeto = editando
+        && c.selecionado
+            .as_ref()
+            .is_some_and(|(tipo, _)| *tipo != Tipo::Camera);
+    let menu = |ui: &mut egui::Ui, nome: &str, conteudo: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.menu_button(nome, |ui| {
+            ui.set_min_width(210.0);
+            conteudo(ui);
+        });
+    };
+    egui::MenuBar::new().ui(ui, |ui| {
+        menu(ui, "Arquivo", &mut |ui| {
+            item(ui, editando, "Nova cena...", "", Pedido::NovaCena, s);
+            item(ui, editando, "Abrir cena...", "", Pedido::AbrirCena, s);
+            ui.separator();
+            let salvar = editando && c.pode_salvar;
+            item(ui, salvar, "Salvar", "Ctrl+S", Pedido::Salvar, s);
+            item(ui, editando, "Salvar como...", "", Pedido::SalvarComo, s);
+            ui.separator();
+            let build = editando && !c.construindo;
+            item(ui, build, "Build do jogo...", "", Pedido::Build, s);
+            item(ui, editando, "Sair", "", Pedido::Sair, s);
+        });
+        menu(ui, "Editar", &mut |ui| {
+            item(ui, c.desfazer, "Desfazer", "Ctrl+Z", Pedido::Desfazer, s);
+            item(ui, c.refazer, "Refazer", "Ctrl+Y", Pedido::Refazer, s);
+            ui.separator();
+            item(ui, objeto, "Recortar", "Ctrl+X", Pedido::Recortar, s);
+            item(ui, objeto, "Copiar", "Ctrl+C", Pedido::Copiar, s);
+            let colar = editando && c.colar;
+            item(ui, colar, "Colar", "Ctrl+V", Pedido::Colar, s);
+            item(ui, objeto, "Duplicar", "Ctrl+D", Pedido::Duplicar, s);
+            item(ui, objeto, "Excluir", "Del", Pedido::Excluir, s);
+            ui.separator();
+            let play = if editando { "Play" } else { "Parar" };
+            item(ui, true, play, "Ctrl+P", Pedido::Jogar, s);
+            item(ui, editando, "Preferências...", "", Pedido::Preferencias, s);
+            let configurar = "Configurações do projeto...";
+            item(ui, editando, configurar, "", Pedido::Configuracoes, s);
+        });
+        menu(ui, "Assets", &mut |ui| {
+            ui.add_enabled_ui(editando, |ui| {
+                ui.menu_button("Criar", |ui| {
+                    for tipo in [Item::Pasta, Item::Cena, Item::Material, Item::Script] {
+                        item(ui, true, tipo.nome(), "", Pedido::Criar(tipo), s);
+                    }
+                });
+            });
+            item(ui, editando, "Importar arquivo...", "", Pedido::Importar, s);
+            item(ui, editando, "Atualizar", "", Pedido::Atualizar, s);
+        });
+        menu(ui, "Objeto", &mut |ui| {
+            ui.add_enabled_ui(editando, |ui| {
+                let modelos = hierarquia::modelos();
+                let criar =
+                    |ui: &mut egui::Ui, rotulo: &str, nome: &str, s: &mut Option<Pedido>| {
+                        if let Some((nome, tipo)) = modelos.iter().find(|m| m.0 == nome) {
+                            let pedido = Pedido::NovoObjeto(nome, tipo.clone());
+                            item(ui, true, rotulo, "", pedido, s);
+                        }
+                    };
+                criar(ui, "Criar vazio", "Vazio", s);
+                ui.menu_button("Objeto 3D", |ui| {
+                    for nome in ["Caixa", "Esfera", "Capsula", "Plano"] {
+                        criar(ui, nome, nome, s);
+                    }
+                });
+                ui.menu_button("Luz", |ui| {
+                    criar(ui, "Direcional", "Sol", s);
+                    criar(ui, "Pontual", "Luz pontual", s);
+                    criar(ui, "Holofote", "Holofote", s);
+                });
+                indisponivel(ui, "Camera", "A cena tem exatamente uma câmera");
+            });
+        });
+        menu(ui, "Componente", &mut |ui| {
+            let Some((tipo, fisica)) = c.selecionado.as_ref().filter(|_| editando) else {
+                ui.weak("Selecione um objeto.");
+                return;
+            };
+            ui.menu_button("Física", |ui| {
+                let mut nova = fisica.clone();
+                inspetor_fisica::menu(ui, &mut nova, tipo);
+                if nova != *fisica {
+                    *s = Some(Pedido::Fisica(nova));
                 }
-            }
-            Submenu(nome, filhos) => {
-                ui.menu_button(nome, |ui| listar(ui, filhos, clicado));
-            }
-            Separador => {
-                ui.separator();
-            }
-        }
-    }
+            });
+            ui.menu_button("Script", |ui| {
+                let scripts = c.projeto.todos(Item::Script);
+                if scripts.is_empty() {
+                    ui.weak("Crie um script em Assets > Criar.");
+                }
+                for arquivo in scripts {
+                    let pedido = Pedido::Script(arquivo.clone());
+                    item(ui, true, &arquivo, "", pedido, s);
+                }
+            });
+            ui.menu_button("Áudio", |ui| {
+                let livre = !c.tem_audio;
+                item(ui, livre, "Fonte de áudio", "", Pedido::FonteDeAudio, s);
+            });
+        });
+        menu(ui, "Janela", &mut |ui| {
+            ui.checkbox(&mut layout.hierarquia, "Hierarquia");
+            ui.checkbox(&mut layout.inspetor, "Inspetor");
+            ui.checkbox(&mut layout.projeto, "Projeto e Console");
+            ui.separator();
+            item(ui, true, "Ir para Projeto", "", Pedido::MostrarProjeto, s);
+            item(ui, true, "Ir para Console", "", Pedido::MostrarConsole, s);
+            item(ui, true, "Restaurar layout", "", Pedido::RestaurarLayout, s);
+        });
+        menu(ui, "Ajuda", &mut |ui| {
+            item(ui, true, "Documentação", "", Pedido::Documentacao, s);
+            item(ui, true, "API dos scripts", "", Pedido::ApiDosScripts, s);
+            ui.separator();
+            item(ui, true, "Sobre a Chronos Engine", "", Pedido::Sobre, s);
+        });
+    });
+    saida
 }

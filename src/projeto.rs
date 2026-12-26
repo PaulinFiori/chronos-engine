@@ -8,6 +8,8 @@ use std::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::config::ARQUIVO_DO_PROJETO;
+
 #[derive(Resource, Clone)]
 pub struct Projeto {
     pub raiz: PathBuf,
@@ -15,8 +17,10 @@ pub struct Projeto {
 
 impl Default for Projeto {
     fn default() -> Self {
-        let raiz = std::env::var_os("CHRONOS_PROJETO")
-            .map(PathBuf::from)
+        // Um build usa os assets ao lado dele; o editor, os do repositório.
+        let raiz = crate::exportar::pasta_do_jogo()
+            .map(|pasta| pasta.join("assets"))
+            .or_else(|| std::env::var_os("CHRONOS_PROJETO").map(PathBuf::from))
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
         Self { raiz }
     }
@@ -28,6 +32,7 @@ pub enum Item {
     Cena,
     Material,
     Script,
+    Audio,
 }
 
 impl Item {
@@ -37,6 +42,7 @@ impl Item {
             Self::Cena => "Cena",
             Self::Material => "Material",
             Self::Script => "Script",
+            Self::Audio => "Áudio",
         }
     }
 
@@ -45,12 +51,13 @@ impl Item {
             Self::Pasta => None,
             Self::Cena | Self::Material => Some("ron"),
             Self::Script => Some("rhai"),
+            Self::Audio => Some("ogg"),
         }
     }
 
     fn conteudo(self) -> &'static str {
         match self {
-            Self::Pasta => "",
+            Self::Pasta | Self::Audio => "",
             Self::Cena => CENA_NOVA,
             Self::Material => {
                 "(\n    cor: (200, 200, 200),\n    metalico: 0.0,\n    rugosidade: 0.5,\n)\n"
@@ -66,6 +73,7 @@ impl Item {
         }
         match caminho.extension()?.to_str()? {
             "rhai" => Some(Self::Script),
+            "ogg" | "oga" => Some(Self::Audio),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
             "ron" => Some(Self::Cena),
             _ => None,
@@ -147,7 +155,9 @@ impl Projeto {
                 let oculto = p
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().starts_with('.'));
-                !oculto && !p.extension().is_some_and(|e| e == "tmp")
+                // As configurações têm janela própria.
+                let config = p.file_name().is_some_and(|n| n == ARQUIVO_DO_PROJETO);
+                !oculto && !config && !p.extension().is_some_and(|e| e == "tmp")
             })
             .collect();
         itens.sort_by_key(|p| (!p.is_dir(), p.clone()));
@@ -191,6 +201,28 @@ impl Projeto {
         };
         resultado.map_err(|e| e.to_string())?;
         Ok(caminho)
+    }
+
+    /// Copia um arquivo de fora para a pasta do tipo dele, sem sobrescrever.
+    pub fn importar(&self, origem: &Path) -> Result<PathBuf, String> {
+        if !origem.is_file() {
+            return Err(format!("arquivo não encontrado: {}", origem.display()));
+        }
+        let pasta = match Item::de(origem) {
+            Some(Item::Cena) => "cenas",
+            Some(Item::Material) => "materiais",
+            Some(Item::Script) => "scripts",
+            Some(Item::Audio) => "audios",
+            _ => return Err("a engine só usa arquivos .ron, .rhai e .ogg".into()),
+        };
+        let pasta = self.raiz.join(pasta);
+        fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+        let destino = pasta.join(origem.file_name().ok_or("sem nome")?);
+        if destino.exists() {
+            return Err(format!("já existe: {}", self.relativo(&destino)));
+        }
+        fs::copy(origem, &destino).map_err(|e| e.to_string())?;
+        Ok(destino)
     }
 
     /// Move para `.lixeira/`, ao lado de `assets/`, em vez de apagar de vez.
@@ -238,6 +270,12 @@ mod testes {
         assert_eq!(projeto.todos(Item::Material), ["inimigos/vidro.ron"]);
         assert!(projeto.criar(&pasta, Item::Material, "vidro").is_err());
         assert!(projeto.criar(&pasta, Item::Pasta, "../fora").is_err());
+
+        let fora = base.join("pular.rhai");
+        fs::write(&fora, "").unwrap();
+        let importado = projeto.importar(&fora).unwrap();
+        assert_eq!(projeto.relativo(&importado), "scripts/pular.rhai");
+        assert!(projeto.importar(&fora).is_err());
 
         assert!(projeto.excluir(&projeto.raiz).is_err());
         assert!(projeto.excluir(&base).is_err());

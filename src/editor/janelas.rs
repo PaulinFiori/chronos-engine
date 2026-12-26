@@ -1,0 +1,328 @@
+//! Janelas abertas pelos menus.
+
+use std::path::PathBuf;
+
+use bevy_egui::egui;
+
+use super::tema;
+use crate::{
+    config::{ConfigDoProjeto, Preferencias},
+    console::Console,
+    exportar,
+    projeto::{Item, Projeto},
+};
+
+#[derive(Default)]
+pub enum Janela {
+    #[default]
+    Nenhuma,
+    /// O nome digitado.
+    NovaCena(String),
+    AbrirCena,
+    SalvarComo(String),
+    /// O caminho digitado.
+    Importar(String),
+    ConfirmarSaida,
+    Sobre,
+    Documentacao,
+    ApiDosScripts,
+    /// Rascunhos: só valem ao salvar.
+    Preferencias(Preferencias),
+    Configuracoes(ConfigDoProjeto),
+    /// A pasta de saída digitada.
+    Build(String),
+}
+
+impl Janela {
+    pub fn aberta(&self) -> bool {
+        !matches!(self, Self::Nenhuma)
+    }
+}
+
+pub enum Resposta {
+    Abrir(PathBuf),
+    SalvarComo(PathBuf),
+    SalvarESair,
+    Sair,
+    Preferencias(Preferencias),
+    Configuracoes(ConfigDoProjeto),
+    Build(PathBuf),
+}
+
+const DOCUMENTACAO: &str = "Vista da cena
+  Botão direito: girar · Meio: deslizar · Rolagem: aproximar · F: focar
+  T: setas e anéis · W: mover · E: girar (com Ctrl, de 15 em 15 graus)
+
+Hierarquia
+  Arraste um objeto sobre outro para pôr um dentro do outro.
+  Arraste até o nome da cena para tirar de dentro.
+
+Edição
+  Ctrl+S salva · Ctrl+Z desfaz · Ctrl+Y refaz
+  Ctrl+C, Ctrl+X, Ctrl+V: copiar, recortar, colar
+  Ctrl+D duplica · Del exclui
+
+Jogo
+  Ctrl+P: Play e Parar. O que mudar durante o Play é desfeito ao parar.
+
+Áudio
+  Ponha o .ogg no projeto (Assets > Importar) e adicione uma Fonte de áudio.
+  Nos scripts: obj.tocar_som = true e obj.parar_som = true.
+
+Build
+  Arquivo > Build do jogo gera uma pasta com o executável e os assets.
+  A primeira compilação demora alguns minutos.";
+
+/// A seção dos scripts do guia do projeto, para não haver duas cópias.
+fn api_dos_scripts() -> &'static str {
+    let guia = include_str!("../../AGENTS.md");
+    let secao = guia.split("## API dos scripts").nth(1).unwrap_or_default();
+    secao.split("\n## ").next().unwrap_or_default().trim()
+}
+
+/// Campo de texto com Confirmar e Cancelar. Devolve (confirmou, cancelou).
+fn pedir_texto(ui: &mut egui::Ui, texto: &mut String, dica: &str, botao: &str) -> (bool, bool) {
+    let campo = ui.add(
+        egui::TextEdit::singleline(texto)
+            .hint_text(dica)
+            .desired_width(f32::INFINITY),
+    );
+    let mut confirmar = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if !confirmar && !campo.has_focus() && texto.is_empty() {
+        campo.request_focus();
+    }
+    let mut cancelar = false;
+    ui.horizontal(|ui| {
+        confirmar |= ui.button(botao).clicked();
+        cancelar = ui.button("Cancelar").clicked();
+    });
+    (confirmar, cancelar)
+}
+
+pub fn desenhar(
+    ctx: &egui::Context,
+    janela: &mut Janela,
+    projeto: &Projeto,
+    console: &mut Console,
+) -> Option<Resposta> {
+    if !janela.aberta() {
+        return None;
+    }
+    let mut resposta = None;
+    let mut fechar = false;
+    let modal = egui::Modal::new("menu".into())
+        .frame(tema::cartao().inner_margin(12))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            match janela {
+                Janela::Nenhuma => {}
+                Janela::NovaCena(nome) => {
+                    ui.label(tema::titulo("Nova cena"));
+                    let (criar, cancelar) = pedir_texto(ui, nome, "Nome", "Criar");
+                    fechar = cancelar;
+                    if criar {
+                        match criar_cena(projeto, nome) {
+                            Ok(caminho) => resposta = Some(Resposta::Abrir(caminho)),
+                            Err(erro) => console.escrever(format!("Erro: {erro}")),
+                        }
+                        fechar = true;
+                    }
+                }
+                Janela::SalvarComo(nome) => {
+                    ui.label(tema::titulo("Salvar cena como"));
+                    ui.weak("em assets/cenas");
+                    let (salvar, cancelar) = pedir_texto(ui, nome, "Nome", "Salvar");
+                    fechar = cancelar;
+                    if salvar {
+                        // Cria primeiro: valida o nome e nunca sobrescreve outra cena.
+                        match criar_cena(projeto, nome) {
+                            Ok(caminho) => resposta = Some(Resposta::SalvarComo(caminho)),
+                            Err(erro) => console.escrever(format!("Erro: {erro}")),
+                        }
+                        fechar = true;
+                    }
+                }
+                Janela::AbrirCena => {
+                    ui.label(tema::titulo("Abrir cena"));
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for cena in projeto.todos(Item::Cena) {
+                                if ui.button(&cena).clicked() {
+                                    resposta = Some(Resposta::Abrir(projeto.raiz.join(cena)));
+                                    fechar = true;
+                                }
+                            }
+                        });
+                    fechar |= ui.button("Cancelar").clicked();
+                }
+                Janela::Importar(caminho) => {
+                    ui.label(tema::titulo("Importar arquivo"));
+                    ui.weak("Cena ou material (.ron) ou script (.rhai).");
+                    let (importar, cancelar) =
+                        pedir_texto(ui, caminho, "/caminho/do/arquivo", "Importar");
+                    fechar = cancelar;
+                    if importar {
+                        match projeto.importar(&expandir(caminho.trim())) {
+                            Ok(novo) => {
+                                console.escrever(format!("Importado: {}", projeto.relativo(&novo)))
+                            }
+                            Err(erro) => console.escrever(format!("Erro: {erro}")),
+                        }
+                        fechar = true;
+                    }
+                }
+                Janela::ConfirmarSaida => {
+                    ui.label(tema::titulo("Sair sem salvar?"));
+                    ui.label("A cena tem alterações que não foram salvas.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Salvar e sair").clicked() {
+                            resposta = Some(Resposta::SalvarESair);
+                            fechar = true;
+                        }
+                        if ui.button("Sair sem salvar").clicked() {
+                            resposta = Some(Resposta::Sair);
+                        }
+                        fechar |= ui.button("Cancelar").clicked();
+                    });
+                }
+                Janela::Preferencias(p) => {
+                    ui.label(tema::titulo("Preferências"));
+                    ui.weak("Valem para o editor, neste computador.");
+                    ui.add(egui::Slider::new(&mut p.escala, 0.75..=2.0).text("Escala"));
+                    ui.checkbox(&mut p.grade, "Mostrar grade");
+                    let faixa = 0.2..=3.0;
+                    ui.add(
+                        egui::Slider::new(&mut p.sensibilidade, faixa.clone())
+                            .text("Giro da câmera"),
+                    );
+                    ui.add(egui::Slider::new(&mut p.zoom, faixa).text("Zoom da câmera"));
+                    ui.add(
+                        egui::Slider::new(&mut p.passo_do_giro, 1.0..=90.0)
+                            .integer()
+                            .text("Passo do giro com Ctrl"),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Salvar").clicked() {
+                            resposta = Some(Resposta::Preferencias(p.clone()));
+                            fechar = true;
+                        }
+                        if ui.button("Restaurar padrões").clicked() {
+                            *p = Preferencias::default();
+                        }
+                        fechar |= ui.button("Cancelar").clicked();
+                    });
+                }
+                Janela::Configuracoes(c) => {
+                    ui.label(tema::titulo("Configurações do projeto"));
+                    egui::Grid::new("config").num_columns(2).show(ui, |ui| {
+                        ui.label("Nome do jogo");
+                        ui.text_edit_singleline(&mut c.nome);
+                        ui.end_row();
+                        ui.label("Cena inicial");
+                        egui::ComboBox::from_id_salt("cena_inicial")
+                            .selected_text(c.cena_inicial.as_str())
+                            .show_ui(ui, |ui| {
+                                for cena in projeto.todos(Item::Cena) {
+                                    ui.selectable_value(&mut c.cena_inicial, cena.clone(), cena);
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Gravidade (m/s²)");
+                        ui.add(
+                            egui::DragValue::new(&mut c.gravidade)
+                                .speed(0.05)
+                                .range(0.0..=100.0),
+                        );
+                        ui.end_row();
+                        ui.label("Janela do jogo");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut c.largura).range(320..=7680));
+                            ui.label("×");
+                            ui.add(egui::DragValue::new(&mut c.altura).range(240..=4320));
+                        });
+                        ui.end_row();
+                        ui.label("Tela cheia");
+                        ui.checkbox(&mut c.tela_cheia, "");
+                        ui.end_row();
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Salvar").clicked() {
+                            resposta = Some(Resposta::Configuracoes(c.clone()));
+                            fechar = true;
+                        }
+                        fechar |= ui.button("Cancelar").clicked();
+                    });
+                }
+                Janela::Build(pasta) => {
+                    ui.label(tema::titulo("Build do jogo"));
+                    ui.label("Executável e assets, para este sistema operacional.");
+                    ui.weak("Pasta de saída (nova, vazia ou de um build anterior)");
+                    let (construir, cancelar) = pedir_texto(ui, pasta, "/caminho", "Construir");
+                    fechar = cancelar;
+                    if construir {
+                        let destino = expandir(pasta.trim());
+                        let conferido = if destino.is_absolute() {
+                            exportar::conferir_destino(&destino, &projeto.raiz)
+                        } else {
+                            Err("use um caminho completo".to_string())
+                        };
+                        match conferido {
+                            Ok(()) => resposta = Some(Resposta::Build(destino)),
+                            Err(erro) => console.escrever(format!("Erro: {erro}")),
+                        }
+                        fechar = true;
+                    }
+                }
+                Janela::Sobre => {
+                    ui.label(tema::titulo("Chronos Engine"));
+                    ui.label(format!("Versão {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("Engine em Rust sobre Bevy, com física Avian.");
+                    fechar = ui.button("Fechar").clicked();
+                }
+                Janela::Documentacao => {
+                    ui.label(tema::titulo("Documentação"));
+                    ui.label(DOCUMENTACAO);
+                    fechar = ui.button("Fechar").clicked();
+                }
+                Janela::ApiDosScripts => {
+                    ui.set_width(600.0);
+                    ui.label(tema::titulo("API dos scripts"));
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .show(ui, |ui| ui.monospace(api_dos_scripts()));
+                    fechar = ui.button("Fechar").clicked();
+                }
+            }
+        });
+    if fechar || modal.should_close() {
+        *janela = Janela::Nenhuma;
+    }
+    resposta
+}
+
+fn criar_cena(projeto: &Projeto, nome: &str) -> Result<PathBuf, String> {
+    let pasta = projeto.raiz.join("cenas");
+    std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+    projeto.criar(&pasta, Item::Cena, nome)
+}
+
+/// `~/` vale como a pasta do usuário.
+fn expandir(caminho: &str) -> PathBuf {
+    match (caminho.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(resto), Some(casa)) => PathBuf::from(casa).join(resto),
+        _ => PathBuf::from(caminho),
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn a_api_vem_do_guia() {
+        let api = api_dos_scripts();
+        assert!(api.contains("fn atualizar"));
+        assert!(!api.contains("## Armadilhas"));
+    }
+}

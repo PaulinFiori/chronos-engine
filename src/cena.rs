@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    audio::Audio,
+    config::ConfigDoProjeto,
     fisica::Fisica,
     parentesco::{self, Pai},
     projeto::{Material, Projeto},
@@ -46,6 +48,8 @@ pub struct Objeto {
     pub tipo: Tipo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fisica: Option<Fisica>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<Audio>,
 }
 
 /// O antigo campo `papel`, que virou um script.
@@ -95,6 +99,28 @@ pub enum Tipo {
         lux: f32,
     },
     Camera,
+    /// Só um ponto no mundo, para agrupar outros objetos.
+    Vazio,
+    LuzPontual {
+        lumens: f32,
+        alcance: f32,
+    },
+    /// Ilumina em cone, na direção para onde o objeto aponta (-Z).
+    Holofote {
+        lumens: f32,
+        alcance: f32,
+        /// Abertura do cone, em graus, do centro até a borda.
+        angulo: f32,
+    },
+}
+
+impl Tipo {
+    pub fn tem_malha(&self) -> bool {
+        matches!(
+            self,
+            Self::Plano { .. } | Self::Capsula { .. } | Self::Caixa { .. } | Self::Esfera { .. }
+        )
+    }
 }
 
 fn escala_padrao() -> (f32, f32, f32) {
@@ -146,6 +172,8 @@ pub struct ArquivoDaCena {
 #[derive(Message, Clone)]
 pub enum PedidoDeCena {
     Salvar,
+    /// Grava em outro arquivo, que passa a ser o da cena aberta.
+    SalvarComo(PathBuf),
     Carregar,
     Abrir(PathBuf),
     Restaurar(Instantaneo),
@@ -157,7 +185,11 @@ impl Plugin for CenaPlugin {
     fn build(&self, app: &mut App) {
         let caminho = std::env::var_os("CHRONOS_CENA")
             .map(PathBuf::from)
-            .unwrap_or_else(|| Projeto::default().raiz.join("cenas/principal.ron"));
+            .unwrap_or_else(|| {
+                let projeto = Projeto::default();
+                let inicial = ConfigDoProjeto::carregar(&projeto).cena_inicial;
+                projeto.raiz.join(inicial)
+            });
         app.init_resource::<Projeto>()
             .init_resource::<VersaoDosMateriais>();
         app.insert_resource(ArquivoDaCena {
@@ -226,6 +258,7 @@ pub type DadosDaCena<'w, 's> = Query<
         Option<&'static UsaScripts>,
         Option<&'static Fisica>,
         Option<&'static Pai>,
+        Option<&'static Audio>,
     ),
 >;
 
@@ -248,6 +281,15 @@ fn atender_pedidos(
                 let cena = capturar(&objetos).cena();
                 gravar(&arquivo.caminho, &cena).map(|()| {
                     arquivo.salvo = Some(cena);
+                    "Cena salva"
+                })
+            }
+            PedidoDeCena::SalvarComo(caminho) => {
+                let cena = capturar(&objetos).cena();
+                gravar(caminho, &cena).map(|()| {
+                    arquivo.caminho = caminho.clone();
+                    arquivo.salvo = Some(cena);
+                    arquivo.pode_salvar = true;
                     "Cena salva"
                 })
             }
@@ -307,6 +349,10 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
             Some(pai) => alvo.insert(Pai::novo(pai)),
             None => alvo.remove::<Pai>(),
         };
+        match &objeto.audio {
+            Some(audio) => alvo.insert(audio.clone()),
+            None => alvo.remove::<Audio>(),
+        };
         match &objeto.material {
             Some(arquivo) => alvo.insert(UsaMaterial(arquivo.clone())),
             None => alvo.remove::<UsaMaterial>(),
@@ -349,6 +395,9 @@ fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
     ));
     if let Some(pai) = objeto.pai {
         entidade.insert(Pai::novo(pai));
+    }
+    if let Some(audio) = objeto.audio {
+        entidade.insert(audio);
     }
     if let Some(arquivo) = objeto.material {
         entidade.insert(UsaMaterial(arquivo));
@@ -425,6 +474,25 @@ fn aplicar_tipo(
                 ..default()
             }),
             Tipo::Camera => entidade.insert(Camera3d::default()),
+            Tipo::Vazio => &mut entidade,
+            Tipo::LuzPontual { lumens, alcance } => entidade.insert(PointLight {
+                intensity: lumens,
+                range: alcance,
+                shadow_maps_enabled: true,
+                ..default()
+            }),
+            Tipo::Holofote {
+                lumens,
+                alcance,
+                angulo,
+            } => entidade.insert(SpotLight {
+                intensity: lumens,
+                range: alcance,
+                outer_angle: angulo.to_radians(),
+                inner_angle: angulo.to_radians() * 0.8,
+                shadow_maps_enabled: true,
+                ..default()
+            }),
         };
     }
 }
@@ -449,7 +517,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
     let objetos = lista
         .into_iter()
         .map(
-            |(_, ordem, nome, transform, tipo, material, scripts, fisica, pai)| {
+            |(_, ordem, nome, transform, tipo, material, scripts, fisica, pai, audio)| {
                 let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
                 let objeto = Objeto {
                     nome: nome.to_string(),
@@ -465,6 +533,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                     escala: arredondar(transform.scale),
                     tipo: tipo.clone(),
                     fisica: fisica.filter(|f| !f.vazia()).cloned(),
+                    audio: audio.cloned(),
                 };
                 (ordem.0, objeto)
             },
@@ -671,5 +740,40 @@ mod testes {
         std::fs::write(&caminho, format!("(objetos: [{}])", objeto(0))).unwrap();
         assert!(ler(&caminho).unwrap_err().contains("pai"));
         std::fs::remove_file(caminho).unwrap();
+    }
+
+    #[test]
+    fn salvar_como_troca_o_arquivo_e_grava_os_tipos_novos() {
+        let caminho = temporario("antes-de-salvar-como");
+        let outro = temporario("salvar-como");
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("testes/cena.ron");
+        std::fs::copy(original, &caminho).unwrap();
+        let mut app = app_sem_janela(&caminho);
+        app.world_mut().spawn((
+            NaCena(9),
+            Name::new("Foco"),
+            Transform::default(),
+            Audio {
+                arquivo: "audios/passo.ogg".into(),
+                ..default()
+            },
+            Tipo::Holofote {
+                lumens: 100.0,
+                alcance: 5.0,
+                angulo: 30.0,
+            },
+        ));
+
+        pedir(&mut app, PedidoDeCena::SalvarComo(outro.clone()));
+        assert_eq!(app.world().resource::<ArquivoDaCena>().caminho, outro);
+        let salva = ler(&outro).unwrap();
+        assert_eq!(salva.objetos.len(), 6);
+        assert_eq!(
+            salva.objetos[5].audio.as_ref().unwrap().arquivo,
+            "audios/passo.ogg"
+        );
+        assert_eq!(ler(&caminho).unwrap().objetos.len(), 5);
+        std::fs::remove_file(caminho).unwrap();
+        std::fs::remove_file(outro).unwrap();
     }
 }

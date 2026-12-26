@@ -34,6 +34,16 @@ impl Painel {
     pub fn mostrar_console(&mut self) {
         self.console = true;
     }
+
+    pub fn mostrar_projeto(&mut self) {
+        self.console = false;
+    }
+
+    /// Abre a janela de nome para um item novo na pasta selecionada.
+    pub fn criar(&mut self, item: Item, projeto: &Projeto) {
+        let pasta = pasta_de_destino(self, projeto);
+        self.criando = Some((pasta, item, String::new()));
+    }
 }
 
 pub enum Pedido {
@@ -374,6 +384,9 @@ pub fn inspecionar(
         }
         Some(Item::Pasta) => {
             ui.weak("Pasta");
+        }
+        Some(Item::Audio) => {
+            ui.weak("Áudio. Escolha em uma Fonte de áudio de um objeto.");
         }
         None => {
             ui.weak("Este arquivo não é usado pela engine.");

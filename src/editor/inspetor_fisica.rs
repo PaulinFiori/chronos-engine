@@ -18,7 +18,9 @@ pub fn desenhar(
     tipo: &Tipo,
     atual: Option<&Fisica>,
     nomes: &[String],
-) {
+    tem_audio: bool,
+) -> bool {
+    let mut adicionar_audio = false;
     let atual = atual.cloned().unwrap_or_default();
     let mut f = atual.clone();
 
@@ -98,7 +100,15 @@ pub fn desenhar(
 
     ui.separator();
     ui.vertical_centered(|ui| {
-        ui.menu_button("Adicionar componente", |ui| menu(ui, &mut f, tipo));
+        ui.menu_button("Adicionar componente", |ui| {
+            menu(ui, &mut f, tipo);
+            ui.separator();
+            let botao = egui::Button::new("Fonte de áudio");
+            if ui.add_enabled(!tem_audio, botao).clicked() {
+                adicionar_audio = true;
+                ui.close();
+            }
+        });
     });
 
     if f != atual {
@@ -108,9 +118,11 @@ pub fn desenhar(
             commands.entity(entidade).insert(f);
         }
     }
+    adicionar_audio
 }
 
-fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
+/// Os componentes que dá para adicionar; também usado no menu Componente.
+pub fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
     let mut fechar = false;
     let mut item = |ui: &mut egui::Ui, ligado: bool, nome: &str| {
         let clicou = ui.add_enabled(ligado, egui::Button::new(nome)).clicked();
@@ -152,8 +164,7 @@ fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
         Forma::Malha { convexa: true },
     ];
     for forma in formas {
-        let tem_malha = !matches!(tipo, Tipo::Sol { .. } | Tipo::Camera);
-        let pode = tem_malha || !matches!(forma, Forma::Malha { .. });
+        let pode = tipo.tem_malha() || !matches!(forma, Forma::Malha { .. });
         if item(ui, pode, nome_da_forma(forma)) {
             f.colisores.push(Colisor::ajustado(forma, tipo));
         }

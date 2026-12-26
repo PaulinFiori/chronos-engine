@@ -13,6 +13,7 @@ use bevy::{ecs::schedule::ScheduleLabel, ecs::system::SystemParam, prelude::*};
 use super::{Colisor, Corpo, Fisica, Forma, Personagem, TipoDeCorpo, TipoDeJunta};
 use crate::{
     cena::{NaCena, Tipo, UsaScripts},
+    config::ConfigDoProjeto,
     console::Console,
     jogo::{Jogo, PassoDoJogo},
     parentesco::seguir_pais,
@@ -143,11 +144,20 @@ type ParaMontar<'w, 's> = Query<
 >;
 
 /// Cria os corpos, colisores e juntas no começo do Play.
-fn montar(mut commands: Commands, jogo: Res<Jogo>, mut mundo: ResMut<Mundo>, cena: ParaMontar) {
+fn montar(
+    mut commands: Commands,
+    jogo: Res<Jogo>,
+    mut mundo: ResMut<Mundo>,
+    cena: ParaMontar,
+    config: Option<Res<ConfigDoProjeto>>,
+) {
     if !jogo.rodando() || mundo.ativo {
         return;
     }
     mundo.ativo = true;
+    if let Some(config) = config {
+        commands.insert_resource(Gravity(Vec3::NEG_Y * config.gravidade));
+    }
     let mut lista: Vec<_> = cena.iter().collect();
     lista.sort_by_key(|item| item.1.0);
 

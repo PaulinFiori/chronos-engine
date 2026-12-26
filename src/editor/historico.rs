@@ -80,6 +80,7 @@ mod testes {
                 escala: (1.0, 1.0, 1.0),
                 tipo: Tipo::Camera,
                 fisica: None,
+                audio: None,
             },
         )])
     }

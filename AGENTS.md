@@ -30,6 +30,9 @@ cargo fmt      # antes de terminar
 | `src/main.rs` | Monta o app e a captura de tela automática |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha e material a partir dos componentes |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
+| `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
+| `src/config.rs` | Configurações do projeto e preferências do editor |
+| `src/exportar.rs` | Build do jogo (release + assets) |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
 | `src/scripts.rs` | Motor Rhai e o que os scripts enxergam |
 | `src/fisica/mod.rs` | Componente `Fisica` (Rigidbody, colisores, personagem, juntas, força) |
@@ -38,7 +41,8 @@ cargo fmt      # antes de terminar
 | `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
 | `src/console.rs` | Mensagens da aba Console |
 | `src/editor/mod.rs` | Layout, atalhos e comandos |
-| `src/editor/menu.rs` | Barra de menus (itens ainda sem ação) |
+| `src/editor/menu.rs` | Barra de menus: desenha e devolve um `Pedido` |
+| `src/editor/janelas.rs` | Janelas dos menus (abrir, salvar como, importar, ajuda) |
 | `src/editor/barra.rs` | Barra de cima, ícones e destaque do Play |
 | `src/editor/hierarquia.rs` | Lista de objetos; criar, duplicar, excluir |
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
@@ -55,6 +59,9 @@ cargo fmt      # antes de terminar
 assets/cenas/*.ron        cenas (a inicial é principal.ron)
 assets/materiais/*.ron    cor, metalico, rugosidade
 assets/scripts/*.rhai     comportamento dos objetos
+assets/audios/*.ogg       sons das Fontes de áudio
+assets/projeto.ron        nome, cena inicial, gravidade e janela do jogo
+build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
 .lixeira/                 itens excluídos pelo editor (fora do Git)
 ```
@@ -73,11 +80,16 @@ necessidade, e não use esses arquivos como base de testes.
 - `NaCena(n)` marca o que pertence à cena e guarda a ordem.
 - Arquivos `.ron` são alterados por pedidos (`PedidoDeCena`), atendidos em `Last`.
 - Uma cena tem exatamente uma câmera.
+- Item de menu novo: desenhe em `menu.rs` e atenda o `Pedido` em `editor/mod.rs`.
+- Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem
+  o editor, lê os `assets/` vizinhos e dá Play. Nada do jogo pode depender do
+  editor. As preferências ficam em `~/.config/chronos-engine/`.
+- `Ajuda > API dos scripts` mostra a seção de mesmo nome deste arquivo.
 - O `Transform` é sempre o do mundo, inclusive nos filhos; não use `ChildOf` nos
   objetos da cena. O filho recebe o movimento e o giro do pai (não a escala),
   depois da física e em `Last`. No arquivo, `pai` é a posição dele na lista.
 - Campo novo em `Objeto` precisa entrar em: ler, `criar`, `restaurar`,
-  `capturar`, duplicar (hierarquia) e no teste do histórico.
+  `capturar`, copiar e colar (hierarquia) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
 
@@ -104,6 +116,8 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 
 - `obj`: `x`, `y`, `z`, `rot_x`, `rot_y`, `rot_z` (graus, ordem YXZ).
 - `dt`: tempo do mundo, já multiplicado pela escala do tempo.
+- `obj.tocar_som = true` e `obj.parar_som = true`: a Fonte de áudio do objeto
+  (não precisa ter física). O som não muda com a escala do tempo.
 - `escala_do_tempo(0.3)`: câmera lenta (0.05 a 5; volta a 1 a cada Play).
   `jogo.escala` lê o valor atual.
 - `jogo.dt_real`: tempo real (use no que não deve desacelerar, como o jogador).

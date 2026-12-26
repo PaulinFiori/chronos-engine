@@ -6,6 +6,7 @@ use bevy_egui::egui;
 use super::{Objetos, Selecionado};
 use crate::{
     cena::{NaCena, Tipo},
+    config::Preferencias,
     fisica::{Fisica, Forma},
     jogo::Jogo,
 };
@@ -153,7 +154,7 @@ fn meia_medida(tipo: &Tipo) -> Vec3 {
             tamanho: (x, y, z), ..
         } => Vec3::new(x, y, z) / 2.0,
         Tipo::Esfera { raio, .. } => Vec3::splat(raio),
-        Tipo::Sol { .. } | Tipo::Camera => Vec3::splat(0.3),
+        _ => Vec3::splat(0.3),
     }
 }
 
@@ -228,16 +229,20 @@ pub fn usar_mouse(
     arrasto: &mut Arrasto,
     editavel: bool,
     ferramenta: Ferramenta,
+    preferencias: &Preferencias,
 ) {
     let (camera, global) = camera;
-    let ponto = |p: egui::Pos2| Vec2::new(p.x, p.y);
+    // Com a interface ampliada, um ponto do egui vale mais que um da janela.
+    let escala = ui.ctx().zoom_factor();
+    let ponto = |p: egui::Pos2| Vec2::new(p.x, p.y) * escala;
     let raio = |p: egui::Pos2| camera.viewport_to_world(global, ponto(p)).ok();
 
     // Câmera: botão direito gira, botão do meio desliza, rolagem aproxima.
     let delta = resposta.drag_delta();
     if resposta.dragged_by(egui::PointerButton::Secondary) {
-        controle.giro -= delta.x * 0.008;
-        controle.inclinacao = (controle.inclinacao - delta.y * 0.008).clamp(-1.5, 1.5);
+        let giro = 0.008 * preferencias.sensibilidade;
+        controle.giro -= delta.x * giro;
+        controle.inclinacao = (controle.inclinacao - delta.y * giro).clamp(-1.5, 1.5);
     }
     if resposta.dragged_by(egui::PointerButton::Middle) {
         let passo = controle.distancia * 0.0015;
@@ -246,7 +251,8 @@ pub fn usar_mouse(
     }
     if resposta.hovered() {
         let rolagem = ui.input(|i| i.smooth_scroll_delta().y);
-        controle.distancia = (controle.distancia * (-rolagem * 0.003).exp()).clamp(2.0, 80.0);
+        controle.distancia =
+            (controle.distancia * (-rolagem * 0.003 * preferencias.zoom).exp()).clamp(2.0, 80.0);
     }
     *transform_da_camera = controle.transform();
 
@@ -314,9 +320,9 @@ pub fn usar_mouse(
                     if let Ok(centro) = camera.world_to_viewport(global, eixo.origem) {
                         let de_frente = eixo.direcao.dot(global.translation() - eixo.origem) >= 0.0;
                         let mut giro = angulo_do_giro(centro, angulo, ponto(p), de_frente);
-                        // Com Ctrl, gira de 15 em 15 graus.
+                        // Com Ctrl, gira em passos.
                         if ui.input(|i| i.modifiers.ctrl) {
-                            let passo = 15f32.to_radians();
+                            let passo = preferencias.passo_do_giro.max(1.0).to_radians();
                             giro = (giro / passo).round() * passo;
                         }
                         item.3.rotation = Quat::from_axis_angle(eixo.direcao, giro) * rotacao;
@@ -351,13 +357,14 @@ pub fn desenhar_guias(
     selecionado: Res<Selecionado>,
     camera: Single<&Transform, With<CameraDoEditor>>,
     objetos: Query<(Entity, &Transform, &Tipo), With<NaCena>>,
+    preferencias: Res<Preferencias>,
     fisicas: Query<&Fisica>,
 ) {
     if *aba != Aba::Cena {
         return;
     }
     let cinza = Color::srgba(0.62, 0.66, 0.76, 0.14);
-    for i in -10..=10 {
+    for i in (-10..=10).filter(|_| preferencias.grade) {
         let i = i as f32;
         grade.line(Vec3::new(i, 0.01, -10.0), Vec3::new(i, 0.01, 10.0), cinza);
         grade.line(Vec3::new(-10.0, 0.01, i), Vec3::new(10.0, 0.01, i), cinza);
@@ -368,7 +375,7 @@ pub fn desenhar_guias(
             desenhar_colisores(&mut frente, transform, fisica);
         }
         // Sol e câmera não têm malha: sem contorno não dariam para clicar.
-        if !marcado && !matches!(tipo, Tipo::Sol { .. } | Tipo::Camera) {
+        if !marcado && tipo.tem_malha() {
             continue;
         }
         let cor = if marcado {

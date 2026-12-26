@@ -5,6 +5,7 @@ use bevy_egui::egui::{self, Color32};
 
 use super::{Objetos, hierarquia, inspetor_fisica, tema};
 use crate::{
+    audio::Audio,
     cena::{Tipo, UsaMaterial, UsaScripts},
     projeto::{Item, Projeto},
 };
@@ -39,6 +40,7 @@ pub fn desenhar(
         usa_scripts,
         fisica,
         _,
+        audio,
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
@@ -98,7 +100,23 @@ pub fn desenhar(
                 editar_scripts(ui, commands, entidade, atuais, projeto);
             });
 
-            inspetor_fisica::desenhar(ui, commands, entidade, &tipo, fisica, &nomes);
+            if let Some(audio) = audio {
+                let mut novo = audio.clone();
+                let mut remover = false;
+                secao(ui, "Fonte de áudio", |ui| {
+                    remover = editar_audio(ui, &mut novo, projeto);
+                });
+                if remover {
+                    commands.entity(entidade).remove::<Audio>();
+                } else if novo != *audio {
+                    commands.entity(entidade).insert(novo);
+                }
+            }
+
+            let tem_audio = audio.is_some();
+            if inspetor_fisica::desenhar(ui, commands, entidade, &tipo, fisica, &nomes, tem_audio) {
+                commands.entity(entidade).insert(Audio::default());
+            }
         });
 }
 
@@ -186,6 +204,9 @@ fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::Esfera { .. } => "Esfera",
         Tipo::Sol { .. } => "Luz direcional",
         Tipo::Camera => "Camera",
+        Tipo::Vazio => "Objeto vazio",
+        Tipo::LuzPontual { .. } => "Luz pontual",
+        Tipo::Holofote { .. } => "Holofote",
     }
 }
 
@@ -313,8 +334,46 @@ fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
                 );
             });
         }),
-        Tipo::Camera => {}
+        Tipo::LuzPontual { lumens, alcance } => {
+            secao(ui, "Luz", |ui| editar_luz(ui, lumens, alcance));
+        }
+        Tipo::Holofote {
+            lumens,
+            alcance,
+            angulo,
+        } => secao(ui, "Luz", |ui| {
+            editar_luz(ui, lumens, alcance);
+            ui.horizontal(|ui| {
+                ui.label("Ângulo (graus)");
+                ui.add(egui::DragValue::new(angulo).range(1.0..=89.0));
+            });
+        }),
+        Tipo::Camera | Tipo::Vazio => {}
     }
+}
+
+/// Devolve verdadeiro quando pedem para remover o componente.
+fn editar_audio(ui: &mut egui::Ui, audio: &mut Audio, projeto: &Projeto) -> bool {
+    let atual = (!audio.arquivo.is_empty()).then(|| audio.arquivo.clone());
+    if let Some(novo) = escolher(ui, "audio", atual, projeto.todos(Item::Audio)) {
+        audio.arquivo = novo.unwrap_or_default();
+    }
+    ui.add(egui::Slider::new(&mut audio.volume, 0.0..=2.0).text("Volume"));
+    ui.checkbox(&mut audio.ao_iniciar, "Tocar ao iniciar");
+    ui.checkbox(&mut audio.repetir, "Repetir");
+    ui.small_button("✖ Remover componente").clicked()
+}
+
+fn editar_luz(ui: &mut egui::Ui, lumens: &mut f32, alcance: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.label("Intensidade (lúmens)");
+        let campo = egui::DragValue::new(lumens).speed(10_000.0);
+        ui.add(campo.range(0.0..=100_000_000.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Alcance (m)");
+        ui.add(egui::DragValue::new(alcance).speed(0.1).range(0.1..=1000.0));
+    });
 }
 
 /// Lista de arquivos com a opção "Nenhum". Devolve a escolha quando ela muda.
