@@ -2,7 +2,7 @@
 
 Planejamento. **Os itens sem marca ainda não existem.**
 
-1. [Scripts em C#](#1-scripts-em-c)
+1. [Scripts em C#](#1-scripts-em-c) (adiado)
 2. [Chronos Hub](#2-chronos-hub)
 3. [Eventos e scripts como no Godot](#3-eventos-e-scripts-como-no-godot)
 4. [MCP: acesso para IAs](#4-mcp-acesso-para-ias)
@@ -11,6 +11,9 @@ Planejamento. **Os itens sem marca ainda não existem.**
 ---
 
 ## 1. Scripts em C#
+
+**Adiado (26/12/2026):** os scripts continuam em Rhai. Esta seção fica como
+ideia, para rever se o Rhai limitar o jogo.
 
 ### Objetivo
 
@@ -273,15 +276,13 @@ dois, sem fechar o editor.
 ## Ordem sugerida
 
 1. **Hub, fases 1 e 2.** Separar projeto e engine define onde ficam os scripts.
-2. **C#, fases 1 a 3.**
-3. **Hub, fases 3 e 4.**
+2. **Hub, fases 3 e 4.**
 
 A posição do MCP e do tema claro nesta ordem está a decidir.
 
 ## A decidir
 
-- Eventos e variáveis no Inspetor já existem no Rhai; a troca para C# precisa
-  refazê-los em parte.
-- O Rhai continua junto com o C# ou sai?
+- Se o C# voltar: o Rhai continua junto ou sai? Eventos, variáveis no Inspetor
+  e depurador teriam de ser refeitos em parte.
 - O Hub precisa rodar só no Linux ou também no Windows?
 - O `ChronosEdge` passa a ser o primeiro projeto criado pelo Hub?
