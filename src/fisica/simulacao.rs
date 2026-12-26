@@ -15,6 +15,7 @@ use crate::{
     cena::{NaCena, Tipo, UsaScripts},
     console::Console,
     jogo::{Jogo, PassoDoJogo},
+    parentesco::seguir_pais,
     projeto::Projeto,
     scripts::{Alvo, DoObjeto, Entrada, Scripts},
 };
@@ -60,7 +61,7 @@ impl Plugin for FisicaPlugin {
                 FixedUpdate,
                 (
                     montar.before(PassoDoJogo),
-                    (mover, avancar_fisica, devolver, avisar_toques)
+                    (mover, avancar_fisica, devolver, avisar_toques, seguir_pais)
                         .chain()
                         .after(PassoDoJogo),
                 ),

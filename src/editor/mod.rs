@@ -28,6 +28,7 @@ use crate::{
     console::Console,
     fisica::Fisica,
     jogo::Jogo,
+    parentesco::Pai,
     projeto::Projeto,
     scripts::Scripts,
 };
@@ -87,6 +88,7 @@ type Objetos<'w, 's> = Query<
         Option<&'static UsaMaterial>,
         Option<&'static UsaScripts>,
         Option<&'static Fisica>,
+        Option<&'static Pai>,
     ),
     Without<CameraDoEditor>,
 >;

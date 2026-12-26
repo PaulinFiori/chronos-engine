@@ -70,6 +70,7 @@ mod testes {
             0,
             Objeto {
                 nome: nome.into(),
+                pai: None,
                 material: None,
                 scripts: Vec::new(),
                 script: None,

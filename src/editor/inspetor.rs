@@ -24,8 +24,22 @@ pub fn desenhar(
 ) {
     let mut nomes: Vec<String> = objetos.iter().map(|o| o.2.to_string()).collect();
     nomes.sort();
-    let Some((entidade, _, mut nome, mut transform, mut tipo, usa_material, usa_scripts, fisica)) =
-        selecionado.and_then(|e| objetos.get_mut(e).ok())
+    let pai = selecionado
+        .and_then(|e| objetos.get(e).ok())
+        .and_then(|o| o.8)
+        .and_then(|pai| objetos.iter().find(|o| o.1.0 == pai.numero))
+        .map(|o| o.2.to_string());
+    let Some((
+        entidade,
+        _,
+        mut nome,
+        mut transform,
+        mut tipo,
+        usa_material,
+        usa_scripts,
+        fisica,
+        _,
+    )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
         ui.allocate_space(ui.available_size());
@@ -46,6 +60,9 @@ pub fn desenhar(
                 }
             });
             ui.weak(nome_do_tipo(&tipo));
+            if let Some(pai) = &pai {
+                ui.weak(format!("Dentro de {pai}"));
+            }
 
             secao(ui, "Transform", |ui| {
                 editar_transform(ui, entidade, &mut transform, angulos);

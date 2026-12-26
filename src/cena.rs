@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     fisica::Fisica,
+    parentesco::{self, Pai},
     projeto::{Material, Projeto},
 };
 
@@ -20,6 +21,10 @@ pub struct Cena {
 #[serde(deny_unknown_fields)]
 pub struct Objeto {
     pub nome: String,
+    /// Objeto em que este está dentro: a posição dele na lista, contando do zero.
+    /// Na memória (`Instantaneo`) é o número `NaCena`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pai: Option<u32>,
     /// Arquivo de material, relativo a `assets/`. Substitui a cor do `tipo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
@@ -116,8 +121,14 @@ pub struct Instantaneo(pub Vec<(u32, Objeto)>);
 
 impl Instantaneo {
     pub fn cena(&self) -> Cena {
+        // No arquivo o pai é a posição na lista, que não tem os buracos dos números.
+        let indice = |numero: u32| self.0.iter().position(|(n, _)| *n == numero);
+        let objetos = self.0.iter().map(|(_, o)| Objeto {
+            pai: o.pai.and_then(indice).map(|i| i as u32),
+            ..o.clone()
+        });
         Cena {
-            objetos: self.0.iter().map(|(_, o)| o.clone()).collect(),
+            objetos: objetos.collect(),
         }
     }
 }
@@ -158,7 +169,7 @@ impl Plugin for CenaPlugin {
         .add_message::<PedidoDeCena>()
         .add_systems(Startup, pedir_carregamento)
         .add_systems(PreUpdate, aplicar_tipo)
-        .add_systems(Last, atender_pedidos);
+        .add_systems(Last, (parentesco::seguir_pais, atender_pedidos).chain());
     }
 }
 
@@ -177,6 +188,18 @@ fn ler(caminho: &Path) -> Result<Cena, String> {
         .count();
     if cameras != 1 {
         return Err(format!("a cena precisa de 1 câmera, mas tem {cameras}"));
+    }
+    // Um pai que não existe, ou um ciclo, deixaria objetos fora da hierarquia.
+    let pai_de = (0..)
+        .zip(&cena.objetos)
+        .filter_map(|(i, o)| Some((i, o.pai?)))
+        .collect();
+    for (i, objeto) in (0..).zip(&cena.objetos) {
+        if let Some(pai) = objeto.pai {
+            if pai as usize >= cena.objetos.len() || parentesco::descende(&pai_de, pai, i) {
+                return Err(format!("o pai de \"{}\" é inválido", objeto.nome));
+            }
+        }
     }
     Ok(cena)
 }
@@ -202,6 +225,7 @@ pub type DadosDaCena<'w, 's> = Query<
         Option<&'static UsaMaterial>,
         Option<&'static UsaScripts>,
         Option<&'static Fisica>,
+        Option<&'static Pai>,
     ),
 >;
 
@@ -278,6 +302,11 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
         if objeto.tipo != *tipo {
             alvo.insert(objeto.tipo.clone());
         }
+        // Sempre reinserido: esquece onde o pai estava antes de restaurar.
+        match objeto.pai {
+            Some(pai) => alvo.insert(Pai::novo(pai)),
+            None => alvo.remove::<Pai>(),
+        };
         match &objeto.material {
             Some(arquivo) => alvo.insert(UsaMaterial(arquivo.clone())),
             None => alvo.remove::<UsaMaterial>(),
@@ -318,6 +347,9 @@ fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
         transform,
         objeto.tipo,
     ));
+    if let Some(pai) = objeto.pai {
+        entidade.insert(Pai::novo(pai));
+    }
     if let Some(arquivo) = objeto.material {
         entidade.insert(UsaMaterial(arquivo));
     }
@@ -417,10 +449,11 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
     let objetos = lista
         .into_iter()
         .map(
-            |(_, ordem, nome, transform, tipo, material, scripts, fisica)| {
+            |(_, ordem, nome, transform, tipo, material, scripts, fisica, pai)| {
                 let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
                 let objeto = Objeto {
                     nome: nome.to_string(),
+                    pai: pai.map(|p| p.numero),
                     papel: None,
                     material: material.map(|m| m.0.clone()),
                     scripts: scripts.map_or_else(Vec::new, |s| s.0.clone()),
@@ -581,6 +614,62 @@ mod testes {
 
         pedir(&mut app, PedidoDeCena::Salvar);
         assert_eq!(std::fs::read_to_string(&caminho).unwrap(), "(objetos: [");
+        std::fs::remove_file(caminho).unwrap();
+    }
+
+    #[test]
+    fn o_pai_e_salvo_leva_o_filho_e_o_desfazer_nao_move_duas_vezes() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let caminho = temporario("pai");
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("testes/cena.ron");
+        std::fs::copy(original, &caminho).unwrap();
+        let mut app = app_sem_janela(&caminho);
+        let achar = |app: &mut App, nome: &str| {
+            let mut consulta = app.world_mut().query::<(Entity, &Name, &NaCena)>();
+            let item = consulta
+                .iter(app.world())
+                .find(|item| item.1.as_str() == nome)
+                .unwrap();
+            (item.0, item.2.0)
+        };
+        let posicao = |app: &App, e| app.world().get::<Transform>(e).unwrap().translation;
+        let retrato = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|objetos: DadosDaCena| capturar(&objetos))
+                .unwrap()
+        };
+
+        let (jogador, numero) = achar(&mut app, "Jogador");
+        let (camera, _) = achar(&mut app, "Camera");
+        app.world_mut().entity_mut(camera).insert(Pai::novo(numero));
+        app.update();
+        let antes = retrato(&mut app);
+        let inicio = posicao(&app, camera);
+
+        app.world_mut()
+            .get_mut::<Transform>(jogador)
+            .unwrap()
+            .translation
+            .x += 2.0;
+        app.update();
+        assert_eq!(posicao(&app, camera), inicio + Vec3::X * 2.0);
+
+        pedir(&mut app, PedidoDeCena::Salvar);
+        assert_eq!(ler(&caminho).unwrap().objetos[4].pai, Some(1));
+
+        pedir(&mut app, PedidoDeCena::Restaurar(antes.clone()));
+        app.update();
+        assert_eq!(retrato(&mut app), antes);
+        std::fs::remove_file(caminho).unwrap();
+    }
+
+    #[test]
+    fn pai_em_ciclo_e_recusado() {
+        let caminho = temporario("ciclo");
+        let objeto = |pai| format!("(nome: \"a\", pai: Some({pai}), tipo: Camera)");
+        std::fs::write(&caminho, format!("(objetos: [{}])", objeto(0))).unwrap();
+        assert!(ler(&caminho).unwrap_err().contains("pai"));
         std::fs::remove_file(caminho).unwrap();
     }
 }

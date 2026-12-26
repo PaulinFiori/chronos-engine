@@ -102,6 +102,36 @@ fn posicao(app: &App, e: Entity) -> Vec3 {
     app.world().get::<Transform>(e).unwrap().translation
 }
 
+#[test]
+fn filho_acompanha_o_pai_que_o_script_move() {
+    let mut app = app("filho");
+    let pai = cubo(&mut app, "Pai", Vec3::ZERO, None);
+    let filho = objeto(
+        &mut app,
+        "Camera",
+        Vec3::new(0.0, 4.0, 9.0),
+        Tipo::Camera,
+        Fisica::default(),
+    );
+    let numero = app.world().get::<NaCena>(pai).unwrap().0;
+    app.world_mut()
+        .entity_mut(filho)
+        .insert(crate::parentesco::Pai::novo(numero));
+    script(
+        &mut app,
+        pai,
+        "andar.rhai",
+        "fn atualizar(obj, dt) { obj.x += 1.0 * dt; obj }",
+    );
+
+    jogar(&mut app, 120);
+    let esperado = posicao(&app, pai) + Vec3::new(0.0, 4.0, 9.0);
+    // O primeiro quadro só registra onde o pai está.
+    assert!(posicao(&app, filho).distance(esperado) < 0.05);
+    assert!(posicao(&app, pai).x > 1.5);
+    sem_erros(&app);
+}
+
 fn sem_erros(app: &App) {
     let texto = app.world().resource::<Console>().0.join("\n");
     assert!(!texto.contains("Erro"), "{texto}");

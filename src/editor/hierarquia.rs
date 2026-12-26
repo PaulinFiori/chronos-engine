@@ -1,5 +1,7 @@
 //! Lista de objetos da cena: busca, criação, duplicação e exclusão.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
@@ -7,6 +9,7 @@ use super::{Objetos, Selecionado, tema};
 use crate::{
     cena::{NaCena, Tipo, UsaMaterial, UsaScripts},
     fisica::{Colisor, Fisica},
+    parentesco::{Pai, descende},
 };
 
 #[derive(Resource, Default)]
@@ -16,6 +19,8 @@ pub enum Acao {
     Criar(&'static str, Tipo),
     Duplicar(Entity),
     Excluir(Entity),
+    /// Põe o primeiro dentro do segundo; sem segundo, volta para a raiz da cena.
+    Mover(Entity, Option<Entity>),
 }
 
 pub fn desenhar(
@@ -51,6 +56,19 @@ pub fn desenhar(
         .collect();
     lista.sort_by_key(|item| item.1.0);
 
+    // Buscando, a lista é plana; sem busca, os filhos ficam dentro dos pais.
+    let mut filhos: HashMap<Option<u32>, Vec<Item>> = HashMap::new();
+    for (entidade, numero, nome, _, tipo, .., pai) in &lista {
+        let pai = pai.map(|p| p.numero).filter(|_| filtro.is_empty());
+        filhos.entry(pai).or_default().push(Item {
+            entidade: *entidade,
+            numero: numero.0,
+            nome: nome.as_str(),
+            tipo,
+            dentro: pai.is_some(),
+        });
+    }
+
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -58,46 +76,103 @@ pub fn desenhar(
                 ui.weak("Nenhum objeto encontrado.");
             }
             let raiz = egui::CollapsingHeader::new(tema::titulo(cena)).default_open(true);
-            raiz.show(ui, |ui| {
+            let raiz = raiz.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                // Traços da árvore, à esquerda dos filhos.
-                let topo = ui.cursor().top();
-                let guia = ui.cursor().left() - 9.0;
-                let mut fundo = topo;
-                for (entidade, _, nome, _, tipo, ..) in lista {
-                    let marcado = selecionado.0 == Some(entidade);
-                    let linha = linha(ui, nome, tipo, marcado);
-                    fundo = linha.rect.center().y;
-                    let traco = egui::Stroke::new(1.0, tema::BORDA);
-                    ui.painter()
-                        .hline(guia..=linha.rect.left() - 1.0, fundo, traco);
-                    if linha.clicked() || linha.secondary_clicked() {
-                        selecionado.0 = Some(entidade);
-                    }
-                    if *tipo != Tipo::Camera {
-                        linha.context_menu(|ui| {
-                            if ui.button("Duplicar (Ctrl+D)").clicked() {
-                                acao = Some(Acao::Duplicar(entidade));
-                                ui.close();
-                            }
-                            if ui.button("Excluir (Del)").clicked() {
-                                acao = Some(Acao::Excluir(entidade));
-                                ui.close();
-                            }
-                        });
-                    }
-                }
-                let traco = egui::Stroke::new(1.0, tema::BORDA);
-                ui.painter().vline(guia, topo..=fundo, traco);
+                ramo(ui, None, &filhos, selecionado, &mut acao);
             });
+            // Soltar no nome da cena tira o objeto de dentro do pai.
+            if let Some(solto) = raiz.header_response.dnd_release_payload::<Entity>() {
+                acao = Some(Acao::Mover(*solto, None));
+            }
         });
     acao
+}
+
+struct Item<'a> {
+    entidade: Entity,
+    numero: u32,
+    nome: &'a str,
+    tipo: &'a Tipo,
+    dentro: bool,
+}
+
+/// Os objetos que estão dentro de `pai`, cada um seguido dos seus.
+fn ramo(
+    ui: &mut egui::Ui,
+    pai: Option<u32>,
+    filhos: &HashMap<Option<u32>, Vec<Item>>,
+    selecionado: &mut Selecionado,
+    acao: &mut Option<Acao>,
+) {
+    let guia = ui.cursor().left() - 9.0;
+    for item in filhos.get(&pai).into_iter().flatten() {
+        let ramo_aberto = filhos.contains_key(&Some(item.numero));
+        let mut desenhar_linha = |ui: &mut egui::Ui| {
+            let marcado = selecionado.0 == Some(item.entidade);
+            let linha = linha(ui, item.nome, item.tipo, marcado);
+            let traco = egui::Stroke::new(1.0, tema::BORDA);
+            let fim = linha.rect.left() - 1.0;
+            if !ramo_aberto {
+                ui.painter().hline(guia..=fim, linha.rect.center().y, traco);
+            }
+            if linha.clicked() || linha.secondary_clicked() {
+                selecionado.0 = Some(item.entidade);
+            }
+            // Arrastar uma linha para cima de outra põe o objeto dentro dela.
+            linha.dnd_set_drag_payload(item.entidade);
+            if let Some(solto) = linha.dnd_hover_payload::<Entity>() {
+                if *solto != item.entidade {
+                    let borda = egui::Stroke::new(1.0, tema::DESTAQUE);
+                    ui.painter()
+                        .rect_stroke(linha.rect, 4.0, borda, egui::StrokeKind::Inside);
+                }
+            }
+            if let Some(solto) = linha.dnd_release_payload::<Entity>() {
+                *acao = Some(Acao::Mover(*solto, Some(item.entidade)));
+            }
+            let camera = *item.tipo == Tipo::Camera;
+            if camera && !item.dentro {
+                return;
+            }
+            linha.context_menu(|ui| {
+                if item.dentro && ui.button("Tirar do pai").clicked() {
+                    *acao = Some(Acao::Mover(item.entidade, None));
+                    ui.close();
+                }
+                if camera {
+                    return;
+                }
+                if ui.button("Duplicar (Ctrl+D)").clicked() {
+                    *acao = Some(Acao::Duplicar(item.entidade));
+                    ui.close();
+                }
+                if ui.button("Excluir (Del)").clicked() {
+                    *acao = Some(Acao::Excluir(item.entidade));
+                    ui.close();
+                }
+            });
+        };
+        if ramo_aberto {
+            let id = ui.make_persistent_id(("ramo", item.numero));
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
+                .show_header(ui, desenhar_linha)
+                .body(|ui| ramo(ui, Some(item.numero), filhos, selecionado, acao));
+        } else if filhos.len() > 1 {
+            // Há setas na árvore: quem não tem deixa o mesmo espaço, para alinhar.
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().indent);
+                desenhar_linha(ui);
+            });
+        } else {
+            desenhar_linha(ui);
+        }
+    }
 }
 
 /// Uma linha inteira clicável, com o ícone do tipo antes do nome.
 fn linha(ui: &mut egui::Ui, nome: &str, tipo: &Tipo, marcado: bool) -> egui::Response {
     let tamanho = egui::vec2(ui.available_width(), 24.0);
-    let (area, resposta) = ui.allocate_exact_size(tamanho, egui::Sense::click());
+    let (area, resposta) = ui.allocate_exact_size(tamanho, egui::Sense::click_and_drag());
     let fundo = if marcado {
         tema::SELECAO
     } else if resposta.hovered() {
@@ -224,7 +299,7 @@ pub fn executar(
     let ordem = NaCena(objetos.iter().map(|item| item.1.0 + 1).max().unwrap_or(0));
     match acao {
         Acao::Criar(nome, tipo) => {
-            let nome = nome_livre(objetos, nome);
+            let nome = nome_livre(objetos, &HashSet::new(), nome);
             let posicao = Transform::from_xyz(0.0, 1.0, 0.0);
             // Como na Unity, as formas já nascem com colisor.
             let fisica = (!matches!(tipo, Tipo::Sol { .. })).then(|| Fisica {
@@ -238,44 +313,116 @@ pub fn executar(
             selecionado.0 = Some(novo.id());
         }
         Acao::Duplicar(alvo) => {
-            let Ok((_, _, nome, transform, tipo, material, scripts, fisica)) = objetos.get(alvo)
-            else {
+            let Ok(original) = objetos.get(alvo) else {
                 return;
             };
             // A cena só aceita uma câmera.
-            if *tipo == Tipo::Camera {
+            if *original.4 == Tipo::Camera {
                 return;
             }
-            let mut transform = *transform;
-            transform.translation.x += 1.0;
-            let nome = nome_livre(objetos, nome);
-            let mut copia = commands.spawn((ordem, Name::new(nome), transform, tipo.clone()));
-            if let Some(material) = material {
-                copia.insert(UsaMaterial(material.0.clone()));
+            // O objeto e tudo o que está dentro dele, sempre o pai antes do filho.
+            let mut ramo = vec![alvo];
+            let mut i = 0;
+            while i < ramo.len() {
+                if let Ok(pai) = objetos.get(ramo[i]) {
+                    let dentro = objetos.iter().filter(|o| {
+                        *o.4 != Tipo::Camera && o.8.is_some_and(|p| p.numero == pai.1.0)
+                    });
+                    ramo.extend(dentro.map(|o| o.0));
+                }
+                i += 1;
             }
-            if let Some(scripts) = scripts {
-                copia.insert(UsaScripts(scripts.0.clone()));
+            let mut numeros = HashMap::new();
+            let mut usados = HashSet::new();
+            for (numero, &origem) in (ordem.0..).zip(&ramo) {
+                let Ok((_, antigo, nome, transform, tipo, material, scripts, fisica, pai)) =
+                    objetos.get(origem)
+                else {
+                    continue;
+                };
+                numeros.insert(antigo.0, numero);
+                let mut transform = *transform;
+                transform.translation.x += 1.0;
+                let nome = nome_livre(objetos, &usados, nome);
+                usados.insert(nome.clone());
+                let mut copia =
+                    commands.spawn((NaCena(numero), Name::new(nome), transform, tipo.clone()));
+                // A cópia de um filho fica dentro da cópia do pai.
+                if let Some(pai) = pai {
+                    let novo = numeros.get(&pai.numero).copied().unwrap_or(pai.numero);
+                    copia.insert(Pai::novo(novo));
+                }
+                if let Some(material) = material {
+                    copia.insert(UsaMaterial(material.0.clone()));
+                }
+                if let Some(scripts) = scripts {
+                    copia.insert(UsaScripts(scripts.0.clone()));
+                }
+                if let Some(fisica) = fisica {
+                    copia.insert(fisica.clone());
+                }
+                if origem == alvo {
+                    selecionado.0 = Some(copia.id());
+                }
             }
-            if let Some(fisica) = fisica {
-                copia.insert(fisica.clone());
-            }
-            selecionado.0 = Some(copia.id());
         }
         Acao::Excluir(alvo) => {
-            if objetos.get(alvo).is_ok_and(|item| *item.4 != Tipo::Camera) {
-                commands.entity(alvo).despawn();
-                selecionado.0 = None;
+            let Ok(original) = objetos.get(alvo) else {
+                return;
+            };
+            if *original.4 == Tipo::Camera {
+                return;
+            }
+            let pai_de = pais(objetos);
+            for item in objetos {
+                if !descende(&pai_de, item.1.0, original.1.0) {
+                    continue;
+                }
+                // A cena não vive sem câmera: ela só sai de dentro.
+                if *item.4 == Tipo::Camera {
+                    commands.entity(item.0).remove::<Pai>();
+                } else {
+                    commands.entity(item.0).despawn();
+                }
+            }
+            selecionado.0 = None;
+        }
+        Acao::Mover(filho, novo) => {
+            let Ok(item) = objetos.get(filho) else {
+                return;
+            };
+            let Some(novo) = novo else {
+                commands.entity(filho).remove::<Pai>();
+                return;
+            };
+            let Ok(pai) = objetos.get(novo) else {
+                return;
+            };
+            // Ninguém entra em si mesmo nem em algo que está dentro dele.
+            let ja_e = item.8.is_some_and(|p| p.numero == pai.1.0);
+            if !ja_e && !descende(&pais(objetos), pai.1.0, item.1.0) {
+                commands.entity(filho).insert(Pai::novo(pai.1.0));
+                selecionado.0 = Some(filho);
             }
         }
     }
 }
 
+/// O número do pai de cada objeto que está dentro de outro.
+fn pais(objetos: &Objetos) -> HashMap<u32, u32> {
+    objetos
+        .iter()
+        .filter_map(|item| Some((item.1.0, item.8?.numero)))
+        .collect()
+}
+
 /// "Caixa", "Caixa 2", "Caixa 3"...
-fn nome_livre(objetos: &Objetos, base: &str) -> String {
+fn nome_livre(objetos: &Objetos, novos: &HashSet<String>, base: &str) -> String {
     let base = base
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .trim_end();
-    let existe = |nome: &str| objetos.iter().any(|item| item.2.as_str() == nome);
+    let existe =
+        |nome: &str| novos.contains(nome) || objetos.iter().any(|item| item.2.as_str() == nome);
     if !existe(base) {
         return base.to_string();
     }
@@ -335,5 +482,37 @@ mod testes {
         assert_eq!(rodar(&mut mundo, Acao::Duplicar(camera)), None);
         rodar(&mut mundo, Acao::Excluir(camera));
         assert!(mundo.get_entity(camera).is_ok());
+    }
+
+    #[test]
+    fn filhos_vao_junto_e_a_camera_sobrevive_ao_pai() {
+        let mut mundo = World::new();
+        let caixa = modelos()[0].1.clone();
+        let pai = rodar(&mut mundo, Acao::Criar("Caixa", caixa.clone())).unwrap();
+        let filho = rodar(&mut mundo, Acao::Criar("Caixa", caixa)).unwrap();
+        let camera = mundo
+            .spawn((
+                NaCena(9),
+                Name::new("Camera"),
+                Transform::default(),
+                Tipo::Camera,
+            ))
+            .id();
+        rodar(&mut mundo, Acao::Mover(filho, Some(pai)));
+        rodar(&mut mundo, Acao::Mover(camera, Some(filho)));
+        // Um ciclo é recusado.
+        rodar(&mut mundo, Acao::Mover(pai, Some(filho)));
+        assert!(mundo.get::<Pai>(pai).is_none());
+
+        let copia = rodar(&mut mundo, Acao::Duplicar(pai)).unwrap();
+        let numero = mundo.get::<NaCena>(copia).unwrap().0;
+        let mut consulta = mundo.query::<&Pai>();
+        let dentro_da_copia = consulta.iter(&mundo).filter(|p| p.numero == numero);
+        assert_eq!(dentro_da_copia.count(), 1);
+
+        rodar(&mut mundo, Acao::Excluir(pai));
+        assert!(mundo.get_entity(filho).is_err());
+        assert!(mundo.get_entity(camera).is_ok());
+        assert!(mundo.get::<Pai>(camera).is_none());
     }
 }

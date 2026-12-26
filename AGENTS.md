@@ -29,6 +29,7 @@ cargo fmt      # antes de terminar
 |---|---|
 | `src/main.rs` | Monta o app e a captura de tela automática |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha e material a partir dos componentes |
+| `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
 | `src/scripts.rs` | Motor Rhai e o que os scripts enxergam |
 | `src/fisica/mod.rs` | Componente `Fisica` (Rigidbody, colisores, personagem, juntas, força) |
@@ -71,6 +72,9 @@ necessidade, e não use esses arquivos como base de testes.
 - `NaCena(n)` marca o que pertence à cena e guarda a ordem.
 - Arquivos `.ron` são alterados por pedidos (`PedidoDeCena`), atendidos em `Last`.
 - Uma cena tem exatamente uma câmera.
+- O `Transform` é sempre o do mundo, inclusive nos filhos; não use `ChildOf` nos
+  objetos da cena. O filho recebe o movimento e o giro do pai (não a escala),
+  depois da física e em `Last`. No arquivo, `pai` é a posição dele na lista.
 - Campo novo em `Objeto` precisa entrar em: ler, `criar`, `restaurar`,
   `capturar`, duplicar (hierarquia) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo

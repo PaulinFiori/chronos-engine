@@ -5,6 +5,7 @@ mod console;
 mod editor;
 mod fisica;
 mod jogo;
+mod parentesco;
 mod projeto;
 mod scripts;
 
