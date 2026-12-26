@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "chronos_engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "avian3d",
  "base64",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "chronos_hub"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bevy",
  "bevy_egui",
