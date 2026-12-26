@@ -9,10 +9,27 @@
                 tamanho: 20.0,
                 cor: (72, 255, 147),
             ),
+            fisica: Some((
+                colisores: [
+                    (
+                        forma: Malha(
+                            convexa: true,
+                        ),
+                        centro: (0.0, 0.0, 0.0),
+                        gatilho: false,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+            )),
         ),
         (
             nome: "Jogador",
-            scripts: ["scripts/jogador.rhai"],
+            scripts: [
+                "scripts/jogador.rhai",
+            ],
             posicao: (-2.0, 0.9, 0.0),
             rotacao: (0.0, 0.0, 0.0),
             escala: (1.0, 1.0, 1.0),
@@ -21,10 +38,38 @@
                 comprimento: 1.0,
                 cor: (51, 140, 242),
             ),
+            fisica: Some((
+                corpo: Some((
+                    tipo: Dinamico,
+                    massa: 1.0,
+                    arrasto: 0.0,
+                    arrasto_angular: 0.05,
+                    gravidade: 1.0,
+                    deteccao_continua: false,
+                    travar_posicao: (false, false, false),
+                    travar_rotacao: (false, false, false),
+                    velocidade_inicial: (0.0, 0.0, 0.0),
+                )),
+                colisores: [
+                    (
+                        forma: Caixa(
+                            tamanho: (0.8, 1.8, 0.8),
+                        ),
+                        centro: (0.0, 0.0, 0.0),
+                        gatilho: false,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+            )),
         ),
         (
             nome: "Inimigo",
-            scripts: ["scripts/inimigo.rhai"],
+            scripts: [
+                "scripts/inimigo.rhai",
+            ],
             posicao: (2.0, 0.9, 0.0),
             rotacao: (180.0, -25.6714, 180.0),
             escala: (1.0, 1.0, 1.0),
@@ -32,6 +77,32 @@
                 tamanho: (0.9, 1.8, 0.9),
                 cor: (217, 64, 51),
             ),
+            fisica: Some((
+                corpo: Some((
+                    tipo: Dinamico,
+                    massa: 1.0,
+                    arrasto: 0.0,
+                    arrasto_angular: 0.05,
+                    gravidade: 1.0,
+                    deteccao_continua: false,
+                    travar_posicao: (false, false, false),
+                    travar_rotacao: (false, false, false),
+                    velocidade_inicial: (0.0, 0.0, 0.0),
+                )),
+                colisores: [
+                    (
+                        forma: Caixa(
+                            tamanho: (0.9, 1.8, 0.9),
+                        ),
+                        centro: (0.0, 0.0, 0.0),
+                        gatilho: false,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+            )),
         ),
         (
             nome: "Sol",
@@ -44,6 +115,7 @@
         ),
         (
             nome: "Camera",
+            pai: Some(1),
             posicao: (0.0, 4.0, 9.0),
             rotacao: (-19.5731, 0.0, 0.0),
             escala: (1.0, 1.0, 1.0),
