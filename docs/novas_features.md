@@ -118,18 +118,22 @@ instalados. Abrir um projeto abre o editor da Chronos naquele projeto.
 3. O Hub inicia o editor da versão do projeto, apontando para a pasta dele.
 4. O Hub fecha ou minimiza (preferência).
 
+**Situação (26/12/2026):** as fases 1 a 3 estão feitas (`hub/`). Da fase 4, há
+`chronos_engine --instalar <pasta>`; baixar versões continua para depois. O Hub
+foi testado só no Linux.
+
 ### O que precisa mudar na engine
 
-- [ ] **Projeto como pasta própria**, fora do repositório da engine. Hoje, sem
+- [x] **Projeto como pasta própria**, fora do repositório da engine. Hoje, sem
       `CHRONOS_PROJETO`, o editor usa os `assets/` do repositório.
-- [ ] Editor aceitar o projeto na linha de comando, por exemplo
+- [x] Editor aceitar o projeto na linha de comando, por exemplo
       `chronos_engine --projeto ~/Jogos/ChronosEdge`.
-- [ ] Gravar a versão do editor em `projeto.ron`, continuando a ler os antigos.
-- [ ] Modelo de projeto novo (câmera, luz, chão e pastas).
-- [ ] **Build sem o código-fonte.** Hoje o build roda `cargo build` na pasta onde
+- [x] Gravar a versão do editor em `projeto.ron`, continuando a ler os antigos.
+- [x] Modelo de projeto novo (câmera, luz, chão e pastas).
+- [x] **Build sem o código-fonte.** Hoje o build roda `cargo build` na pasta onde
       a engine foi compilada; um editor instalado não pode depender disso.
-- [ ] Instalação de um editor: pasta por versão, com um arquivo dizendo qual é.
-- [ ] Guardar as listas em `~/.config/chronos-engine/`.
+- [x] Instalação de um editor: pasta por versão, com um arquivo dizendo qual é.
+- [x] Guardar as listas em `~/.config/chronos-engine/`.
 
 ### Sugestão técnica
 
@@ -275,8 +279,8 @@ dois, sem fechar o editor.
 
 ## Ordem sugerida
 
-1. **Hub, fases 1 e 2.** Separar projeto e engine define onde ficam os scripts.
-2. **Hub, fases 3 e 4.**
+1. ~~Hub, fases 1 a 3.~~ Feito.
+2. **Hub, fase 4** (baixar versões), quando houver onde publicá-las.
 
 A posição do MCP e do tema claro nesta ordem está a decidir.
 

@@ -1,0 +1,11 @@
+[package]
+name = "chronos_hub"
+version = "0.1.0"
+edition = "2024"
+
+# As mesmas versões do editor, para compilar uma vez só.
+[dependencies]
+bevy = "0.20.1"
+bevy_egui = "0.43.2"
+ron = "0.12.3"
+serde = { version = "1.0.230", features = ["derive"] }

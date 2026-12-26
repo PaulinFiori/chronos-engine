@@ -19,16 +19,25 @@ Features planejadas (C#, Hub, eventos e MCP para IAs) estão em
 ## Comandos
 
 ```sh
-cargo run      # abre o editor
-cargo test     # testes, sem janela
-cargo fmt      # antes de terminar
+cargo run                       # abre o editor nos assets/ do repositório
+cargo build --workspace         # editor e Hub
+cargo run -p chronos_hub        # abre o Hub (compile o editor antes)
+cargo test --workspace          # testes, sem janela
+cargo fmt --all                 # antes de terminar
 ```
+
+Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
+`--novo-projeto <pasta> [--nome X]` e `--instalar <pasta>` (copia o próprio
+executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release).
 
 ## Mapa do código
 
 | Arquivo | Responsabilidade |
 |---|---|
-| `src/main.rs` | Monta o app e a captura de tela automática |
+| `src/main.rs` | Linha de comando, monta o app e a captura de tela automática |
+| `src/inicio.rs` | Argumentos da linha de comando e instalação do editor |
+| `hub/src/main.rs` | Chronos Hub: telas Projetos e Editores (usa o `tema.rs` do editor) |
+| `hub/src/dados.rs` | Listas do Hub e chamadas ao editor, sem interface |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
 | `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
@@ -72,6 +81,9 @@ cargo fmt      # antes de terminar
 
 ## Dados
 
+Um projeto é uma pasta com `assets/` (e, ao lado, `build/` e `.lixeira/`). O
+repositório também vale como projeto.
+
 ```
 assets/cenas/*.ron        cenas (a inicial é principal.ron)
 assets/materiais/*.ron    cor, metalico, rugosidade
@@ -79,7 +91,8 @@ assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
-assets/projeto.ron        nome, cena inicial, gravidade, janela e mapa de entrada
+assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada
+                          e versão do editor
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
 .lixeira/                 itens excluídos pelo editor (fora do Git)
@@ -113,6 +126,11 @@ necessidade, e não use esses arquivos como base de testes.
 - Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem
   o editor, lê os `assets/` vizinhos e dá Play. Nada do jogo pode depender do
   editor. As preferências ficam em `~/.config/chronos-engine/`.
+- O editor instalado não depende do código-fonte: no build ele copia a si mesmo.
+  Só o executável dentro de `target/` roda o `cargo build --release`.
+- O Hub não usa código da engine: cria projetos e lê versões chamando o editor.
+  Abrir com `--projeto` grava `versao_do_editor` no `projeto.ron`. A lista dele
+  fica em `~/.config/chronos-engine/hub.ron`.
 - `Ajuda > API dos scripts` mostra a seção de mesmo nome deste arquivo.
 - O `Transform` é sempre o do mundo, inclusive nos filhos; não use `ChildOf` nos
   objetos da cena. O filho recebe o movimento e o giro do pai (não a escala),
@@ -285,6 +303,9 @@ Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
 `mover`, `girar`). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
 arquivo.
+
+O Hub também aceita `CHRONOS_SCREENSHOT`, com `CHRONOS_HUB` (outra lista) e
+`CHRONOS_HUB_ABA=editores`.
 
 ## Git
 

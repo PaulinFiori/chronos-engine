@@ -1,4 +1,5 @@
-//! Build do jogo: compila em release e junta o executável com os `assets/`.
+//! Build do jogo: junta um executável em release com os `assets/`. O editor
+//! rodando pelo código-fonte compila um; um editor instalado copia a si mesmo.
 //! O executável que encontra o marcador ao lado abre como jogo, sem editor.
 
 use std::{
@@ -36,25 +37,34 @@ pub fn conferir_destino(destino: &Path, assets: &Path) -> Result<(), String> {
 /// Compila em outra thread, para o editor continuar respondendo.
 pub fn iniciar(assets: PathBuf, destino: PathBuf, nome: String) -> Build {
     std::thread::spawn(move || {
+        let atual = std::env::current_exe().map_err(|e| e.to_string())?;
         let engine = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let saida = Command::new("cargo")
-            .args(["build", "--release", "--manifest-path"])
-            .arg(engine.join("Cargo.toml"))
-            .output()
-            .map_err(|e| format!("não foi possível rodar o cargo: {e}"))?;
-        if !saida.status.success() {
-            let erros = String::from_utf8_lossy(&saida.stderr);
-            let fim: Vec<&str> = erros.lines().rev().take(8).collect();
-            let fim: Vec<&str> = fim.into_iter().rev().collect();
-            return Err(fim.join("\n"));
-        }
         let alvo = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| engine.join("target"), PathBuf::from);
-        let executavel = alvo
-            .join("release")
-            .join(format!("chronos_engine{}", std::env::consts::EXE_SUFFIX));
+        let executavel = if engine.join("Cargo.toml").is_file() && atual.starts_with(&alvo) {
+            compilar(engine, &alvo)?
+        } else {
+            atual
+        };
         empacotar(&executavel, &assets, &destino, &nome)
     })
+}
+
+fn compilar(engine: &Path, alvo: &Path) -> Result<PathBuf, String> {
+    let saida = Command::new("cargo")
+        .args(["build", "--release", "--manifest-path"])
+        .arg(engine.join("Cargo.toml"))
+        .output()
+        .map_err(|e| format!("não foi possível rodar o cargo: {e}"))?;
+    if !saida.status.success() {
+        let erros = String::from_utf8_lossy(&saida.stderr);
+        let fim: Vec<&str> = erros.lines().rev().take(8).collect();
+        let fim: Vec<&str> = fim.into_iter().rev().collect();
+        return Err(fim.join("\n"));
+    }
+    Ok(alvo
+        .join("release")
+        .join(format!("chronos_engine{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn empacotar(

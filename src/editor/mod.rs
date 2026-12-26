@@ -861,8 +861,11 @@ fn desenhar_editor(
                 estado.layout.mostrar(Painel::Console);
             }
             Pedido::Build => {
-                let pasta = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("build")
+                // Ao lado de `assets/`, na pasta do projeto.
+                let pasta = estado
+                    .projeto
+                    .raiz
+                    .with_file_name("build")
                     .join(&estado.config.nome);
                 *estado.janela = janelas::Janela::Build(pasta.to_string_lossy().into_owned());
             }

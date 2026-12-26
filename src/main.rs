@@ -8,13 +8,14 @@ mod editor;
 mod entrada;
 mod exportar;
 mod fisica;
+mod inicio;
 mod jogo;
 mod logica;
 mod parentesco;
 mod projeto;
 mod scripts;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, process::ExitCode};
 
 use audio::SomPlugin;
 use bevy::{
@@ -26,10 +27,52 @@ use cena::{CenaPlugin, DadosDaCena, capturar};
 use config::ConfigDoProjeto;
 use editor::EditorPlugin;
 use fisica::FisicaPlugin;
+use inicio::Comando;
 use jogo::{Jogo, JogoPlugin};
 use projeto::Projeto;
 
-fn main() {
+fn main() -> ExitCode {
+    match preparar() {
+        Ok(true) => rodar(),
+        Ok(false) => {}
+        Err(erro) => {
+            eprintln!("Erro: {erro}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Atende a linha de comando. Devolve se é para abrir a janela.
+fn preparar() -> Result<bool, String> {
+    // O jogo exportado não tem comandos: ignora o que vier.
+    if exportar::pasta_do_jogo().is_some() {
+        return Ok(true);
+    }
+    match inicio::interpretar(std::env::args().skip(1))? {
+        Comando::Editor { projeto: None } => return Ok(true),
+        Comando::Editor {
+            projeto: Some(pasta),
+        } => {
+            projeto::abrir_pasta(&pasta)?;
+            let aberto = Projeto::default();
+            if let Err(erro) = ConfigDoProjeto::registrar_versao(&aberto, inicio::VERSAO) {
+                eprintln!("Aviso: versão do editor não anotada no projeto: {erro}");
+            }
+            return Ok(true);
+        }
+        Comando::Versao => println!("{}", inicio::VERSAO),
+        Comando::NovoProjeto { pasta, nome } => projeto::criar_projeto(&pasta, nome.as_deref())?,
+        Comando::Instalar(destino) => {
+            let atual = std::env::current_exe().map_err(|e| e.to_string())?;
+            let pasta = inicio::instalar(&atual, &destino)?;
+            println!("Editor instalado em {}", pasta.display());
+        }
+    }
+    Ok(false)
+}
+
+fn rodar() {
     // Ao lado de um build há o marcador: abre o jogo, sem editor.
     let e_jogo = exportar::pasta_do_jogo().is_some();
     let config = ConfigDoProjeto::carregar(&Projeto::default());
@@ -46,7 +89,7 @@ fn main() {
         }
     } else {
         Window {
-            title: "Chronos Engine".into(),
+            title: format!("{} - Chronos Engine", config.nome),
             ..default()
         }
     };

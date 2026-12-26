@@ -3,12 +3,20 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
 };
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{cena::Tipo, config::ARQUIVO_DO_PROJETO};
+use crate::{
+    cena::Tipo,
+    config::{ARQUIVO_DO_PROJETO, ConfigDoProjeto},
+    inicio,
+};
+
+/// Os `assets/` do projeto dado em `--projeto`; vale para o processo todo.
+static ABERTO: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Resource, Clone)]
 pub struct Projeto {
@@ -20,10 +28,54 @@ impl Default for Projeto {
         // Um build usa os assets ao lado dele; o editor, os do repositório.
         let raiz = crate::exportar::pasta_do_jogo()
             .map(|pasta| pasta.join("assets"))
+            .or_else(|| ABERTO.get().cloned())
             .or_else(|| std::env::var_os("CHRONOS_PROJETO").map(PathBuf::from))
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
         Self { raiz }
     }
+}
+
+/// Abre a pasta de um projeto (a que tem `assets/`) no lugar da padrão.
+pub fn abrir_pasta(pasta: &Path) -> Result<(), String> {
+    // Absoluto: o Bevy leria um caminho relativo a partir de outro lugar.
+    let assets = pasta
+        .join("assets")
+        .canonicalize()
+        .map_err(|_| format!("não há um projeto em {}", pasta.display()))?;
+    let _ = ABERTO.set(assets);
+    Ok(())
+}
+
+/// Projeto novo, com câmera, luz, chão e as pastas. Só numa pasta nova ou vazia.
+pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
+    let erro = |e: std::io::Error| e.to_string();
+    if fs::read_dir(pasta).is_ok_and(|mut itens| itens.next().is_some()) {
+        return Err(format!("a pasta não está vazia: {}", pasta.display()));
+    }
+    let assets = pasta.join("assets");
+    for sub in [
+        "cenas",
+        "materiais",
+        "scripts",
+        "audios",
+        "prefabs",
+        "modelos",
+    ] {
+        fs::create_dir_all(assets.join(sub)).map_err(erro)?;
+    }
+    let nome = nome
+        .map(str::to_string)
+        .or_else(|| Some(pasta.file_name()?.to_string_lossy().into_owned()))
+        .filter(|n| !n.trim().is_empty())
+        .ok_or("dê um nome ao projeto")?;
+    let config = ConfigDoProjeto {
+        nome,
+        versao_do_editor: inicio::VERSAO.into(),
+        ..default()
+    };
+    fs::write(assets.join(&config.cena_inicial), CENA_NOVA).map_err(erro)?;
+    fs::write(pasta.join(".gitignore"), "/build\n/.lixeira\n").map_err(erro)?;
+    config.gravar(&Projeto { raiz: assets })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +429,22 @@ impl Projeto {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn um_projeto_novo_abre_e_nao_sobrescreve() {
+        let pasta = std::env::temp_dir().join(format!("chronos-novo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&pasta);
+        criar_projeto(&pasta, Some("Meu RPG")).unwrap();
+        let projeto = Projeto {
+            raiz: pasta.join("assets"),
+        };
+        let config = ConfigDoProjeto::carregar(&projeto);
+        assert_eq!(config.nome, "Meu RPG");
+        assert_eq!(config.versao_do_editor, inicio::VERSAO);
+        assert!(crate::cena::ler(&projeto.raiz.join(&config.cena_inicial)).is_ok());
+        assert!(criar_projeto(&pasta, None).is_err());
+        fs::remove_dir_all(pasta).unwrap();
+    }
 
     #[test]
     fn cria_sem_sobrescrever_e_exclui_para_a_lixeira() {

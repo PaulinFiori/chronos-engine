@@ -1,0 +1,126 @@
+//! Argumentos da linha de comando: o que o Chronos Hub (ou o terminal) pede ao
+//! editor antes de a janela abrir.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// Arquivo que diz qual é o editor instalado numa pasta.
+pub const ARQUIVO_DO_EDITOR: &str = "editor.ron";
+pub const VERSAO: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, PartialEq)]
+pub enum Comando {
+    /// Sem projeto, vale o `CHRONOS_PROJETO` ou os `assets/` do repositório.
+    Editor {
+        projeto: Option<PathBuf>,
+    },
+    Versao,
+    NovoProjeto {
+        pasta: PathBuf,
+        nome: Option<String>,
+    },
+    Instalar(PathBuf),
+}
+
+pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Comando, String> {
+    let mut argumentos = argumentos.into_iter();
+    let mut comando = Comando::Editor { projeto: None };
+    let mut nome_pedido = None;
+    while let Some(argumento) = argumentos.next() {
+        let mut valor = || {
+            argumentos
+                .next()
+                .ok_or_else(|| format!("falta o valor de {argumento}"))
+        };
+        match argumento.as_str() {
+            "--projeto" => {
+                comando = Comando::Editor {
+                    projeto: Some(valor()?.into()),
+                }
+            }
+            "--versao" => comando = Comando::Versao,
+            "--novo-projeto" => {
+                comando = Comando::NovoProjeto {
+                    pasta: valor()?.into(),
+                    nome: None,
+                }
+            }
+            "--nome" => nome_pedido = Some(valor()?),
+            "--instalar" => comando = Comando::Instalar(valor()?.into()),
+            outro => return Err(format!("argumento desconhecido: {outro}")),
+        }
+    }
+    if let Comando::NovoProjeto { nome, .. } = &mut comando {
+        *nome = nome_pedido;
+    }
+    Ok(comando)
+}
+
+/// Copia `executavel` para `destino/<versão>/` e grava o arquivo que o descreve.
+pub fn instalar(executavel: &Path, destino: &Path) -> Result<PathBuf, String> {
+    let pasta = destino.join(VERSAO);
+    let erro = |e: std::io::Error| e.to_string();
+    let ocupada = fs::read_dir(&pasta).is_ok_and(|mut itens| itens.next().is_some());
+    if ocupada && !pasta.join(ARQUIVO_DO_EDITOR).is_file() {
+        return Err(format!("a pasta não está vazia: {}", pasta.display()));
+    }
+    fs::create_dir_all(&pasta).map_err(erro)?;
+    let nome = format!("chronos_engine{}", std::env::consts::EXE_SUFFIX);
+    let copia = pasta.join(&nome);
+    // Instalar por cima de si mesmo apagaria o próprio executável.
+    if copia.canonicalize().ok() != executavel.canonicalize().ok() {
+        // Um editor aberto não pode ser sobrescrito, mas pode ser trocado.
+        let nova = pasta.join(format!("{nome}.novo"));
+        fs::copy(executavel, &nova).map_err(erro)?;
+        fs::rename(&nova, &copia).map_err(erro)?;
+    }
+    let descricao = format!("(\n    versao: \"{VERSAO}\",\n    executavel: \"{nome}\",\n)\n");
+    fs::write(pasta.join(ARQUIVO_DO_EDITOR), descricao).map_err(erro)?;
+    Ok(pasta)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn de(texto: &[&str]) -> Result<Comando, String> {
+        interpretar(texto.iter().map(|t| t.to_string()))
+    }
+
+    #[test]
+    fn os_argumentos_sao_entendidos() {
+        assert_eq!(de(&[]), Ok(Comando::Editor { projeto: None }));
+        assert_eq!(
+            de(&["--projeto", "/a"]),
+            Ok(Comando::Editor {
+                projeto: Some("/a".into())
+            })
+        );
+        assert_eq!(
+            de(&["--nome", "Jogo", "--novo-projeto", "/b"]),
+            Ok(Comando::NovoProjeto {
+                pasta: "/b".into(),
+                nome: Some("Jogo".into())
+            })
+        );
+        assert!(de(&["--projeto"]).is_err());
+        assert!(de(&["--outra"]).is_err());
+    }
+
+    #[test]
+    fn instalar_cria_uma_pasta_por_versao() {
+        let base = std::env::temp_dir().join(format!("chronos-instalar-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("exe"), "binario").unwrap();
+        let pasta = instalar(&base.join("exe"), &base.join("editores")).unwrap();
+        assert!(pasta.ends_with(VERSAO));
+        assert!(pasta.join(ARQUIVO_DO_EDITOR).is_file());
+        // De novo, por cima.
+        instalar(&base.join("exe"), &base.join("editores")).unwrap();
+        fs::remove_file(pasta.join(ARQUIVO_DO_EDITOR)).unwrap();
+        assert!(instalar(&base.join("exe"), &base.join("editores")).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+}

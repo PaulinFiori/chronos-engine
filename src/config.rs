@@ -27,6 +27,8 @@ pub struct ConfigDoProjeto {
     pub tela_cheia: bool,
     /// Mapa de entrada: as ações que os scripts consultam pelo nome.
     pub acoes: Vec<Acao>,
+    /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
+    pub versao_do_editor: String,
 }
 
 impl Default for ConfigDoProjeto {
@@ -39,6 +41,7 @@ impl Default for ConfigDoProjeto {
             altura: 720,
             tela_cheia: false,
             acoes: acoes_iniciais(),
+            versao_do_editor: String::new(),
         }
     }
 }
@@ -50,6 +53,22 @@ impl ConfigDoProjeto {
 
     pub fn gravar(&self, projeto: &Projeto) -> Result<(), String> {
         gravar(&projeto.raiz.join(ARQUIVO_DO_PROJETO), self)
+    }
+
+    /// Anota qual editor abriu o projeto. Um arquivo que não dá para ler fica
+    /// como está, para não trocar as configurações pelos padrões.
+    pub fn registrar_versao(projeto: &Projeto, versao: &str) -> Result<(), String> {
+        let caminho = projeto.raiz.join(ARQUIVO_DO_PROJETO);
+        let mut config: Self = match std::fs::read_to_string(&caminho) {
+            Ok(texto) => ron::from_str(&texto).map_err(|e| e.to_string())?,
+            Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(erro) => return Err(erro.to_string()),
+        };
+        if config.versao_do_editor == versao {
+            return Ok(());
+        }
+        config.versao_do_editor = versao.into();
+        config.gravar(projeto)
     }
 }
 
@@ -150,6 +169,19 @@ mod testes {
         };
         nova.gravar(&projeto).unwrap();
         assert_eq!(ConfigDoProjeto::carregar(&projeto), nova);
+        ConfigDoProjeto::registrar_versao(&projeto, "9.9.9").unwrap();
+        let lida = ConfigDoProjeto::carregar(&projeto);
+        assert_eq!(
+            (lida.versao_do_editor.as_str(), lida.gravidade),
+            ("9.9.9", 3.0)
+        );
+        // Um arquivo quebrado não é trocado pelos padrões.
+        std::fs::write(raiz.join(ARQUIVO_DO_PROJETO), "(nome:").unwrap();
+        assert!(ConfigDoProjeto::registrar_versao(&projeto, "1.0.0").is_err());
+        assert_eq!(
+            std::fs::read_to_string(raiz.join(ARQUIVO_DO_PROJETO)).unwrap(),
+            "(nome:"
+        );
         std::fs::remove_dir_all(raiz).unwrap();
     }
 }
