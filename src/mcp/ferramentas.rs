@@ -22,8 +22,25 @@ pub struct Contexto<'a> {
     pub mundo: &'a dyn Fn(Consulta) -> Result<Retorno, String>,
 }
 
+/// As que alteram, e se excluem ou substituem algo.
+const QUE_ALTERAM: [(&str, bool); 9] = [
+    ("criar_objeto", false),
+    ("mudar_objeto", true),
+    ("excluir_objetos", true),
+    ("criar_prefab", false),
+    ("escrever_arquivo", true),
+    ("editar_arquivo", true),
+    ("excluir_arquivo", true),
+    ("abrir_cena", false),
+    ("salvar_cena", true),
+];
+
 pub fn lista() -> Vec<Value> {
     let ferramenta = |nome: &str, descricao: &str, propriedades: Value| {
+        let anotacoes = match QUE_ALTERAM.iter().find(|f| f.0 == nome) {
+            Some((_, destroi)) => json!({ "destructiveHint": destroi, "openWorldHint": false }),
+            None => json!({ "readOnlyHint": true, "openWorldHint": false }),
+        };
         json!({
             "name": nome,
             "description": descricao,
@@ -32,12 +49,20 @@ pub fn lista() -> Vec<Value> {
                 "properties": propriedades,
                 "additionalProperties": false,
             },
-            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+            "annotations": anotacoes,
         })
     };
     let inteiro =
         |descricao: &str| json!({ "type": "integer", "minimum": 0, "description": descricao });
     let texto = |descricao: &str| json!({ "type": "string", "description": descricao });
+    let vetor = |descricao: &str| {
+        json!({ "type": "array", "items": { "type": "number" }, "minItems": 3,
+                "maxItems": 3, "description": descricao })
+    };
+    let posicao = || vetor("[x, y, z] no mundo, também nos filhos");
+    let rotacao = || vetor("[x, y, z] em graus, ordem XYZ, como no campo rotacao de ler_objeto");
+    let escala = || vetor("[x, y, z]");
+    let ou_nulo = |tipo: &str, descricao: &str| json!({ "type": [tipo, "null"], "description": format!("{descricao} null remove.") });
     vec![
         ferramenta(
             "estado",
@@ -65,7 +90,7 @@ pub fn lista() -> Vec<Value> {
         ),
         ferramenta(
             "ler_arquivo",
-            "Texto de um arquivo do projeto. Um script com mudanças não salvas vem como está \
+            "Texto de um arquivo do projeto, com a versao dele. Um script com mudanças não salvas vem como está \
              no editor, com nao_salvo: true.",
             json!({
                 "caminho": texto("relativo a assets/, por exemplo scripts/girar.rhai"),
@@ -94,6 +119,88 @@ pub fn lista() -> Vec<Value> {
             "A API dos scripts Rhai da engine.",
             json!({}),
         ),
+        ferramenta(
+            "criar_objeto",
+            "Cria um objeto na cena aberta. Passe um só: tipo, modelo ou prefab. Formas \
+             nascem com colisor.",
+            json!({
+                "tipo": {
+                    "description": "Caixa, Capsula, Plano, Esfera, Sol, Luz pontual, Holofote \
+                                    ou Vazio; ou o tipo completo, como no tipo de ler_objeto: \
+                                    {\"Caixa\": {\"tamanho\": [1,2,1], \"cor\": [200,40,40]}}",
+                },
+                "modelo": texto("modelo .glb ou .gltf, por exemplo modelos/casa.glb"),
+                "prefab": texto("cria uma cópia, por exemplo prefabs/bala.ron"),
+                "nome": texto("se já houver, ganha um número"),
+                "pai": inteiro("id do objeto em que fica dentro"),
+                "posicao": posicao(),
+                "rotacao": rotacao(),
+                "escala": escala(),
+            }),
+        ),
+        ferramenta(
+            "mudar_objeto",
+            "Muda um objeto. Só o que for passado muda; cada componente é substituído inteiro, \
+             no formato que ler_objeto devolve. Mover o pai leva os filhos.",
+            json!({
+                "id": inteiro("id de listar_objetos"),
+                "nome": texto("novo nome"),
+                "pai": ou_nulo("integer", "id do novo pai."),
+                "posicao": posicao(),
+                "rotacao": rotacao(),
+                "escala": escala(),
+                "material": ou_nulo("string", "arquivo de material."),
+                "scripts": ou_nulo("array", "lista de scripts, em ordem."),
+                "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca."),
+                "audio": ou_nulo("object", "arquivo, volume, repetir e ao_iniciar."),
+                "logica": ou_nulo("object", "variaveis, grupos e eventos."),
+            }),
+        ),
+        ferramenta(
+            "excluir_objetos",
+            "Exclui objetos da cena, com o que está dentro deles. A câmera não sai.",
+            json!({ "ids": { "type": "array", "items": { "type": "integer" } } }),
+        ),
+        ferramenta(
+            "criar_prefab",
+            "Guarda um objeto, com o que está dentro, num prefab novo em prefabs/.",
+            json!({ "id": inteiro("id de listar_objetos") }),
+        ),
+        ferramenta(
+            "escrever_arquivo",
+            "Cria ou substitui um .ron ou .rhai. .ron inválido é recusado; script com erro é \
+             gravado e a resposta traz o erro. Mudar um prefab atualiza as cópias dele. A cena \
+             aberta não se escreve por aqui.",
+            json!({
+                "caminho": texto("relativo a assets/"),
+                "conteudo": texto("o arquivo inteiro"),
+                "versao": texto("obrigatória para substituir: a que ler_arquivo devolveu"),
+            }),
+        ),
+        ferramenta(
+            "editar_arquivo",
+            "Troca um trecho, que aparece uma só vez, num .ron ou .rhai.",
+            json!({
+                "caminho": texto("relativo a assets/"),
+                "antigo": texto("o trecho como está"),
+                "novo": texto("o que entra no lugar"),
+            }),
+        ),
+        ferramenta(
+            "excluir_arquivo",
+            "Manda um .ron ou .rhai para a pasta .lixeira do projeto.",
+            json!({ "caminho": texto("relativo a assets/") }),
+        ),
+        ferramenta(
+            "abrir_cena",
+            "Abre outra cena no editor. Recusa se a atual tiver mudanças não salvas.",
+            json!({ "caminho": texto("por exemplo cenas/fase2.ron") }),
+        ),
+        ferramenta(
+            "salvar_cena",
+            "O mesmo que o Ctrl+S: salva a cena aberta e os scripts abertos no editor.",
+            json!({}),
+        ),
     ]
 }
 
@@ -110,6 +217,13 @@ pub fn chamar(nome: &str, argumentos: &Value, contexto: &Contexto) -> Option<Val
         "erros_dos_scripts" => erros_dos_scripts(contexto),
         "capturar_vista" => return Some(capturar_vista(argumentos, contexto).unwrap_or_else(erro)),
         "api_dos_scripts" => Ok(texto(api_dos_scripts().to_string())),
+        _ if QUE_ALTERAM.iter().any(|f| f.0 == nome) => consultar(
+            contexto,
+            Consulta::Alterar {
+                ferramenta: nome.to_string(),
+                argumentos: argumentos.clone(),
+            },
+        ),
         _ => return None,
     };
     Some(resultado.unwrap_or_else(erro))
@@ -240,6 +354,10 @@ fn ler_arquivo(argumentos: &Value, contexto: &Contexto) -> Result<Value, String>
     });
     if nao_salvo {
         info["aviso"] = json!("este é o texto do editor, com mudanças ainda não salvas no disco");
+    }
+    if !nao_salvo {
+        // Para o escrever_arquivo saber o que está substituindo.
+        info["versao"] = json!(arquivos::versao(completo.as_bytes()));
     }
     if cortado {
         info["linha_cortada"] = json!(true);

@@ -43,6 +43,12 @@ const CENTRO: f32 = 7.0;
 #[derive(Resource, Default)]
 pub struct Arrasto(Option<Gesto>);
 
+impl Arrasto {
+    pub fn ativo(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 struct Gesto {
     origem: Vec3,
     pegada: Pegada,

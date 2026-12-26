@@ -12,10 +12,14 @@ use bevy::prelude::*;
 use serde_json::{Value, json};
 
 use super::{Acesso, Mcp, arquivos, atender};
+
+#[path = "testes_escrita.rs"]
+mod escrita;
 use crate::{
-    cena::{self, ArquivoDaCena, Cena},
+    cena::{self, ArquivoDaCena, Cena, VersaoDosMateriais},
     config::ConfigDoProjeto,
     console::Console,
+    editor::historico::Historico,
     fisica::Mundo,
     jogo::Jogo,
     projeto::Projeto,
@@ -99,6 +103,8 @@ impl Teste {
         mundo.init_resource::<Mundo>();
         mundo.init_resource::<Scripts>();
         mundo.init_resource::<Console>();
+        mundo.init_resource::<Historico>();
+        mundo.init_resource::<VersaoDosMateriais>();
         let mut mcp = Mcp::novo(None);
         mcp.acesso.porta = 0;
         mcp.ligar(&projeto);
@@ -365,12 +371,29 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| {
-            assert_eq!(f["annotations"]["readOnlyHint"], true);
-            f["name"].as_str().unwrap()
-        })
+        .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(nomes.len(), 9);
+    assert_eq!(nomes.len(), 18);
+    for ferramenta in r["result"]["tools"].as_array().unwrap() {
+        let nome = ferramenta["name"].as_str().unwrap();
+        let anotacoes = &ferramenta["annotations"];
+        let le = anotacoes["readOnlyHint"] == true;
+        let destroi = anotacoes["destructiveHint"] == true;
+        let altera = [
+            "criar_objeto",
+            "criar_prefab",
+            "abrir_cena",
+            "mudar_objeto",
+            "excluir_objetos",
+            "escrever_arquivo",
+            "editar_arquivo",
+            "excluir_arquivo",
+            "salvar_cena",
+        ];
+        assert_eq!(le, !altera.contains(&nome), "{nome}");
+        let destrutivas = &altera[3..];
+        assert_eq!(destroi, destrutivas.contains(&nome), "{nome}");
+    }
     assert!(r["result"]["ttlMs"].is_number() && r["result"]["cacheScope"] == "private");
     let (status, r) = t.rpc("resources/list", json!({}));
     assert_eq!((status, &r["error"]["code"]), (404, &json!(-32601)));

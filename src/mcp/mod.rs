@@ -1,11 +1,13 @@
-//! Servidor MCP: deixa uma IA ver o projeto pelo editor aberto, só leitura.
-//! Começa desligado, escuta só em `127.0.0.1` e não existe no build do jogo.
+//! Servidor MCP: deixa uma IA ver e, com permissão, alterar o projeto pelo
+//! editor aberto. Começa desligado e só de leitura, escuta só em `127.0.0.1` e
+//! não existe no build do jogo.
 //!
 //! As requisições chegam em threads próprias (`servidor.rs`). O que depende do
 //! mundo do Bevy vai por um canal e é atendido no fim do quadro (`atender`),
 //! sem o editor nunca esperar.
 
-mod arquivos;
+pub(crate) mod arquivos;
+mod escrita;
 mod ferramentas;
 mod mundo;
 mod protocolo;
@@ -22,7 +24,10 @@ use std::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{config::Preferencias, console::Console, projeto::Projeto};
+use crate::{
+    cena::CenaNoFimDoQuadro, config::Preferencias, console::Console, editor::prefab::Copias,
+    projeto::Projeto,
+};
 use servidor::Servidor;
 
 pub const PORTA_PADRAO: u16 = 41737;
@@ -93,9 +98,26 @@ fn novo_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// O que uma ferramenta deixou para o editor fazer no quadro seguinte.
+#[derive(Default)]
+pub struct ParaOEditor {
+    pub salvar_scripts: bool,
+    /// Cópias de prefab a perguntar, depois de salvar.
+    pub perguntas: Option<Vec<(u32, String)>>,
+    /// Outra cena foi aberta: a seleção não vale mais.
+    pub cena_trocada: bool,
+}
+
 #[derive(Resource)]
 pub struct Mcp {
     pub acesso: Acesso,
+    /// "Permitir alterações": nunca é gravado.
+    pub permitir_alteracoes: bool,
+    /// Por que não dá para alterar agora; o editor diz a cada quadro.
+    pub ocupado: Option<&'static str>,
+    pub para_o_editor: ParaOEditor,
+    /// Cópias de prefab que uma ferramenta já atualizou.
+    pub propagadas: Copias,
     /// Por que não ligou, da última vez.
     pub erro: Option<String>,
     arquivo: Option<PathBuf>,
@@ -107,6 +129,10 @@ impl Mcp {
     fn novo(arquivo: Option<PathBuf>) -> Self {
         Self {
             acesso: arquivo.as_deref().map_or_else(Acesso::default, Acesso::ler),
+            permitir_alteracoes: false,
+            ocupado: None,
+            para_o_editor: ParaOEditor::default(),
+            propagadas: Copias::new(),
             erro: None,
             arquivo,
             nao_salvos: NaoSalvos::default(),
@@ -144,6 +170,7 @@ impl Mcp {
 
     pub fn desligar(&mut self) {
         self.servidor = None;
+        self.permitir_alteracoes = false;
         self.erro = None;
     }
 
@@ -199,7 +226,7 @@ impl Plugin for McpPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Mcp::novo(arquivo_do_acesso()))
             .add_systems(Startup, ligar_pelo_ambiente)
-            .add_systems(Last, atender);
+            .add_systems(Last, atender.after(CenaNoFimDoQuadro));
     }
 }
 

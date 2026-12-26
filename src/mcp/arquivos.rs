@@ -1,8 +1,9 @@
-//! Leitura dos arquivos do projeto. Nada fora de `assets/`: nem por `..`, nem
-//! por caminho absoluto, nem por link simbólico.
+//! Leitura e escrita dos arquivos do projeto. Nada fora de `assets/`: nem por
+//! `..`, nem por caminho absoluto, nem por link simbólico.
 
 use std::{
     fs,
+    io::Write,
     path::{Component, Path, PathBuf},
 };
 
@@ -53,6 +54,63 @@ pub fn ler_texto(raiz: &Path, relativo: &str) -> Result<String, String> {
     }
     let bytes = fs::read(caminho).map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|_| format!("não é um arquivo de texto: {relativo}"))
+}
+
+/// Onde escrever: só `.ron` e `.rhai`, dentro de `raiz`, existindo ou não.
+/// O arquivo em si não pode ser um link.
+pub fn destino(raiz: &Path, relativo: &str) -> Result<PathBuf, String> {
+    let relativo = normalizar(relativo)?;
+    let extensao = Path::new(&relativo).extension().and_then(|e| e.to_str());
+    if !matches!(extensao, Some("ron" | "rhai")) {
+        return Err(format!("só dá para escrever .ron e .rhai: \"{relativo}\""));
+    }
+    let real = dunce::canonicalize(raiz).map_err(|e| e.to_string())?;
+    let fora = || format!("o caminho leva para fora do projeto: {relativo}");
+    let mut atual = raiz.to_path_buf();
+    let mut partes = relativo.split('/').peekable();
+    while let Some(parte) = partes.next() {
+        atual.push(parte);
+        // Daqui para a frente nada existe, então não há link a seguir.
+        let Ok(dados) = fs::symlink_metadata(&atual) else {
+            continue;
+        };
+        let e_o_arquivo = partes.peek().is_none();
+        if e_o_arquivo && !dados.is_file() {
+            return Err(format!("não é um arquivo comum: {relativo}"));
+        }
+        if !dunce::canonicalize(&atual).is_ok_and(|c| c.starts_with(&real)) {
+            return Err(fora());
+        }
+    }
+    Ok(atual)
+}
+
+/// Grava por um temporário novo e renomeia: nunca fica pela metade nem segue
+/// um link deixado no lugar.
+pub fn gravar(caminho: &Path, dados: &[u8]) -> Result<(), String> {
+    let erro = |e: std::io::Error| e.to_string();
+    let pasta = caminho.parent().ok_or("caminho sem pasta")?;
+    let nome = caminho.file_name().ok_or("caminho sem nome")?;
+    fs::create_dir_all(pasta).map_err(erro)?;
+    let temporario = pasta.join(format!(".{}.mcp-tmp", nome.to_string_lossy()));
+    let _ = fs::remove_file(&temporario);
+    let mut arquivo = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporario)
+        .map_err(erro)?;
+    arquivo.write_all(dados).map_err(erro)?;
+    drop(arquivo);
+    fs::rename(&temporario, caminho).map_err(erro)
+}
+
+/// Identifica o conteúdo de um arquivo (FNV-1a), para não substituir o que
+/// mudou desde que foi lido.
+pub fn versao(dados: &[u8]) -> String {
+    let soma = dados.iter().fold(0xcbf2_9ce4_8422_2325_u64, |soma, &b| {
+        (soma ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    format!("{soma:016x}-{}", dados.len())
 }
 
 pub struct Arquivo {

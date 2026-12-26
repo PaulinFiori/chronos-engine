@@ -9,7 +9,7 @@ use std::{
         mpsc,
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -237,6 +237,8 @@ impl Compartilhado {
         let pedido = Pedido {
             consulta,
             resposta: envia,
+            // Com folga, para nada ser alterado depois do aviso de demora.
+            prazo: Instant::now() + PRAZO - Duration::from_secs(1),
         };
         let parado = || "o servidor foi desligado".to_string();
         self.pedidos.send(pedido).map_err(|_| parado())?;

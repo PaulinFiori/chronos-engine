@@ -1,6 +1,7 @@
-//! O que se lê do mundo do Bevy, no fim do quadro. Nada aqui altera a cena.
+//! O que as ferramentas pedem ao mundo do Bevy, no fim do quadro. Aqui só se
+//! lê; o que altera está em `escrita.rs`.
 
-use std::{collections::HashMap, sync::mpsc};
+use std::{collections::HashMap, sync::mpsc, time::Instant};
 
 use bevy::{
     ecs::system::RunSystemOnce,
@@ -12,7 +13,7 @@ use image::DynamicImage;
 use rhai::Dynamic;
 use serde_json::{Map, Value, json};
 
-use super::Mcp;
+use super::{Mcp, escrita};
 use crate::{
     cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar},
     config::ConfigDoProjeto,
@@ -34,6 +35,11 @@ pub enum Consulta {
     /// As últimas mensagens do Console.
     Console(usize),
     Vista,
+    /// Uma ferramenta que altera o projeto.
+    Alterar {
+        ferramenta: String,
+        argumentos: Value,
+    },
 }
 
 pub struct Vista {
@@ -52,10 +58,16 @@ pub enum Retorno {
 pub struct Pedido {
     pub consulta: Consulta,
     pub resposta: mpsc::SyncSender<Result<Retorno, String>>,
+    /// Depois disso, quem pediu já desistiu: não se altera mais nada.
+    pub prazo: Instant,
 }
 
 pub fn atender(world: &mut World, pedido: Pedido) {
-    let Pedido { consulta, resposta } = pedido;
+    let Pedido {
+        consulta,
+        resposta,
+        prazo,
+    } = pedido;
     let resultado = match consulta {
         // A imagem só chega daqui a alguns quadros.
         Consulta::Vista => match pedir_captura(world, resposta.clone()) {
@@ -66,6 +78,15 @@ pub fn atender(world: &mut World, pedido: Pedido) {
         Consulta::Objetos => objetos(world),
         Consulta::Objeto { id, nome } => objeto(world, id, nome.as_deref()),
         Consulta::Console(ultimas) => Ok(console(world, ultimas)),
+        Consulta::Alterar {
+            ferramenta,
+            argumentos,
+        } => {
+            if Instant::now() > prazo {
+                return;
+            }
+            escrita::executar(world, &ferramenta, &argumentos)
+        }
     };
     // Quem pediu pode já ter desistido.
     let _ = resposta.send(resultado.map(Retorno::Json));
@@ -117,7 +138,7 @@ fn pedir_captura(
     Ok(())
 }
 
-fn retrato(world: &mut World) -> Result<(Instantaneo, HashMap<u32, Entity>), String> {
+pub(super) fn retrato(world: &mut World) -> Result<(Instantaneo, HashMap<u32, Entity>), String> {
     world
         .run_system_once(|objetos: DadosDaCena| {
             let entidades = objetos.iter().map(|o| (o.1.0, o.0)).collect();
@@ -168,6 +189,9 @@ fn estado(world: &mut World) -> Value {
         .map(|t| t.keys().cloned().collect())
         .unwrap_or_default();
     json!({
+        "alteracoes_permitidas": world
+            .get_resource::<Mcp>()
+            .is_some_and(|m| m.permitir_alteracoes),
         "projeto": world.resource::<ConfigDoProjeto>().nome,
         "cena": projeto.relativo(&arquivo.caminho),
         "cena_salva": arquivo.salvo.as_ref() == Some(&editada.cena()),

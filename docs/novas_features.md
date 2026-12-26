@@ -232,9 +232,9 @@ própria engine, com o editor aberto.
 ### O que a IA precisa poder fazer
 
 - [x] Listar os objetos da cena e ler os componentes de cada um.
-- [ ] Criar, mudar e excluir objetos e componentes.
+- [x] Criar, mudar e excluir objetos e componentes.
 - [x] Ler scripts, materiais, prefabs, cenas e `projeto.ron`.
-- [ ] Criar e alterar esses arquivos.
+- [x] Criar e alterar esses arquivos.
 - [ ] Dar Play, pausar, avançar um quadro e parar.
 - [x] Ler o Console e os erros dos scripts.
 - [x] Capturar a imagem da vista.
@@ -242,16 +242,17 @@ própria engine, com o editor aberto.
 
 ### Pontos de atenção
 
-- [ ] O que a IA mudar deve entrar no desfazer do editor.
+- [x] O que a IA mudar deve entrar no desfazer do editor.
 - [x] Só aceitar conexões deste computador, e ligar apenas quando o usuário quiser.
-- [ ] Excluir manda para a `.lixeira`, como no editor.
+- [x] Excluir manda para a `.lixeira`, como no editor.
 - [x] O servidor não roda no build do jogo.
 
 ### Fases
 
 1. ~~Só leitura: cena, arquivos, Console e captura.~~ Feito (26/12/2026); como
    conectar está no `AGENTS.md`. **Não foi usado no Windows.**
-2. Edição de objetos e arquivos.
+2. ~~Edição de objetos e arquivos.~~ Feito (26/12/2026). **Não foi usada no
+   Windows.**
 3. Controle do Play.
 
 **Pronto quando:** uma IA monta um objeto com script, dá Play e confere o
@@ -317,7 +318,7 @@ o build.
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
 2. ~~Publicar versões (índice e pacotes).~~ Feito: GitHub Releases.
-3. **MCP**: fase 1 feita; faltam a edição e o controle do Play.
+3. **MCP**: fases 1 e 2 feitas; falta o controle do Play.
 4. **Jogos 2D**.
 
 ## A decidir

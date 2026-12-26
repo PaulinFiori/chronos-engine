@@ -1,0 +1,671 @@
+//! As ferramentas que alteram, o desfazer delas e as recusas.
+
+use std::fs;
+
+use bevy::{ecs::system::RunSystemOnce, prelude::*};
+use serde_json::{Value, json};
+
+use super::{Teste, retrato_dos_arquivos};
+use crate::{
+    cena::{self, ArquivoDaCena, DadosDaCena, Instantaneo, VersaoDosMateriais, capturar},
+    config::ConfigDoProjeto,
+    console::Console,
+    editor::historico::{self, Historico},
+    jogo::{Jogo, Modo},
+    mcp::Mcp,
+    parentesco,
+    projeto::Projeto,
+};
+
+/// Um prefab de duas peças, na origem.
+const TORRE: &str = r#"(objetos: [
+    (nome: "Torre", tipo: Caixa(tamanho: (1.0, 1.0, 1.0), cor: (9, 9, 9)),
+     prefab: Some((arquivo: "prefabs/torre.ron", parte: 0))),
+    (nome: "Topo", pai: Some(0), posicao: (0.0, 1.0, 0.0), tipo: Vazio,
+     prefab: Some((arquivo: "prefabs/torre.ron", parte: 1))),
+])"#;
+
+fn editando() -> Teste {
+    let mut t = Teste::novo();
+    t.mundo.resource_mut::<Mcp>().permitir_alteracoes = true;
+    t
+}
+
+fn cena_atual(t: &mut Teste) -> Instantaneo {
+    t.mundo
+        .run_system_once(|objetos: DadosDaCena| capturar(&objetos))
+        .unwrap()
+}
+
+fn gravar(t: &Teste, caminho: &str, texto: &str) {
+    let destino = t.pasta.assets().join(caminho);
+    fs::create_dir_all(destino.parent().unwrap()).unwrap();
+    fs::write(destino, texto).unwrap();
+}
+
+fn ler(t: &Teste, caminho: &str) -> String {
+    fs::read_to_string(t.pasta.assets().join(caminho)).unwrap()
+}
+
+fn existe(t: &Teste, caminho: &str) -> bool {
+    t.pasta.assets().join(caminho).exists()
+}
+
+/// O que o Ctrl+Z e o Ctrl+Y do editor fazem. Devolve os avisos.
+fn voltar(t: &mut Teste, desfazendo: bool) -> Vec<String> {
+    let atual = cena_atual(t);
+    let mut historico = t.mundo.resource_mut::<Historico>();
+    historico.observar(atual);
+    let volta = if desfazendo {
+        historico.desfazer()
+    } else {
+        historico.refazer()
+    }
+    .expect("há o que voltar");
+    if let Some(cena) = volta.cena {
+        t.mundo
+            .run_system_once_with(
+                |In(cena): In<Instantaneo>, mut commands: Commands, objetos: DadosDaCena| {
+                    cena::restaurar(&mut commands, &objetos, &cena);
+                },
+                cena,
+            )
+            .unwrap();
+    }
+    t.mundo.run_system_once(parentesco::seguir_pais).unwrap();
+    let projeto = t.mundo.resource::<Projeto>().clone();
+    historico::trocar_arquivos(&projeto, &volta.arquivos, desfazendo, |_| None).1
+}
+
+fn desfazer(t: &mut Teste) {
+    assert_eq!(voltar(t, true), Vec::<String>::new());
+}
+
+fn refazer(t: &mut Teste) {
+    assert_eq!(voltar(t, false), Vec::<String>::new());
+}
+
+fn objeto(t: &mut Teste, id: u64) -> Value {
+    t.dados("ler_objeto", json!({ "id": id }))
+}
+
+fn passos(t: &Teste) -> bool {
+    t.mundo.resource::<Historico>().pode_desfazer()
+}
+
+/// Uma chamada de cada ferramenta que altera.
+fn todas() -> Vec<(&'static str, Value)> {
+    vec![
+        ("criar_objeto", json!({ "tipo": "Caixa" })),
+        ("mudar_objeto", json!({ "id": 0, "nome": "Outra" })),
+        ("excluir_objetos", json!({ "ids": [0] })),
+        ("criar_prefab", json!({ "id": 0 })),
+        (
+            "escrever_arquivo",
+            json!({ "caminho": "scripts/novo.rhai", "conteudo": "" }),
+        ),
+        (
+            "editar_arquivo",
+            json!({ "caminho": "scripts/anda.rhai", "antigo": "obj\n", "novo": "" }),
+        ),
+        ("excluir_arquivo", json!({ "caminho": "scripts/anda.rhai" })),
+        ("abrir_cena", json!({ "caminho": "cenas/principal.ron" })),
+        ("salvar_cena", json!({})),
+    ]
+}
+
+#[test]
+fn sem_permissao_no_play_ou_com_o_editor_ocupado_nada_muda() {
+    let mut t = Teste::novo();
+    gravar(&t, "cenas/principal.ron", super::CENA);
+    let arquivos = retrato_dos_arquivos(&t.pasta.assets());
+    let cena = cena_atual(&mut t);
+    let recusadas = |t: &mut Teste, motivo: &str| {
+        for (nome, argumentos) in todas() {
+            let erro = t.recusa(nome, argumentos);
+            assert!(erro.contains(motivo), "{nome}: {erro}");
+        }
+    };
+    assert_eq!(t.dados("estado", json!({}))["alteracoes_permitidas"], false);
+    recusadas(&mut t, "Permitir alterações");
+
+    t.mundo.resource_mut::<Mcp>().permitir_alteracoes = true;
+    for modo in [Modo::Jogando, Modo::Pausado] {
+        t.mundo.resource_mut::<Jogo>().modo = modo;
+        recusadas(&mut t, "Play");
+    }
+    t.mundo.resource_mut::<Jogo>().modo = Modo::Editando;
+
+    t.mundo.resource_mut::<Mcp>().ocupado = Some("há uma janela aberta no editor");
+    recusadas(&mut t, "janela aberta");
+    t.mundo.resource_mut::<Mcp>().ocupado = None;
+
+    assert_eq!(retrato_dos_arquivos(&t.pasta.assets()), arquivos);
+    assert_eq!(cena_atual(&mut t), cena);
+    assert!(!passos(&t));
+
+    // Desligar o servidor tira a permissão.
+    t.mundo.resource_mut::<Mcp>().desligar();
+    assert!(!t.mundo.resource::<Mcp>().permitir_alteracoes);
+}
+
+#[test]
+fn criar_objeto_por_tipo_modelo_e_prefab_cada_um_e_um_passo() {
+    let mut t = editando();
+    gravar(&t, "prefabs/torre.ron", TORRE);
+    gravar(&t, "modelos/casa.gltf", "{}");
+    let antes = cena_atual(&mut t);
+
+    let caixa = t.dados(
+        "criar_objeto",
+        json!({ "tipo": "Caixa", "pai": 0, "posicao": [5, 1, 0] }),
+    );
+    assert_eq!(
+        (&caixa["id"], &caixa["nome"]),
+        (&json!(3), &json!("Caixa 2"))
+    );
+    let lido = objeto(&mut t, 3);
+    assert_eq!(lido["posicao"], json!([5.0, 1.0, 0.0]));
+    assert_eq!(lido["pai"], 0);
+    assert!(lido["fisica"]["colisores"].is_array());
+
+    let cor = json!({ "Esfera": { "raio": 2.0, "cor": [1, 2, 3] } });
+    let bola = t.dados("criar_objeto", json!({ "tipo": cor, "nome": "Bola" }));
+    assert_eq!(objeto(&mut t, bola["id"].as_u64().unwrap())["tipo"], cor);
+
+    let casa = t.dados("criar_objeto", json!({ "modelo": "modelos/casa.gltf" }));
+    assert_eq!(casa["nome"], "casa");
+
+    let torre = t.dados(
+        "criar_objeto",
+        json!({ "prefab": "prefabs/torre.ron", "posicao": [10, 0, 0], "nome": "Guarita" }),
+    );
+    assert_eq!(torre["ids_criados"].as_array().unwrap().len(), 2);
+    let topo = t.dados("ler_objeto", json!({ "nome": "Topo" }));
+    // O de dentro acompanha a raiz.
+    assert_eq!(topo["posicao"], json!([10.0, 1.0, 0.0]));
+    assert_eq!(topo["prefab"]["parte"], 1);
+
+    for _ in 0..4 {
+        desfazer(&mut t);
+    }
+    assert_eq!(cena_atual(&mut t), antes);
+    assert!(!passos(&t));
+    refazer(&mut t);
+    assert_eq!(cena_atual(&mut t).0.len(), antes.0.len() + 1);
+
+    for argumentos in [
+        json!({}),
+        json!({ "tipo": "Caixa", "modelo": "modelos/casa.gltf" }),
+        json!({ "tipo": "Camera" }),
+        json!({ "tipo": "Cubo" }),
+        json!({ "tipo": { "Esfera": { "raio": -1.0, "cor": [1, 2, 3] } } }),
+        json!({ "modelo": "modelos/nada.glb" }),
+        json!({ "prefab": "cenas/principal.ron" }),
+        json!({ "tipo": "Caixa", "pai": 99 }),
+        json!({ "tipo": "Caixa", "cor": 1 }),
+    ] {
+        t.recusa("criar_objeto", argumentos);
+    }
+    assert_eq!(cena_atual(&mut t).0.len(), antes.0.len() + 1);
+}
+
+#[test]
+fn mudar_objeto_poe_e_tira_componentes_e_o_pai_leva_os_filhos() {
+    let mut t = editando();
+    gravar(
+        &t,
+        "materiais/metal.ron",
+        "(cor: (1, 1, 1), metalico: 1.0, rugosidade: 0.2)",
+    );
+    gravar(&t, "audios/passo.ogg", "x");
+    let antes = cena_atual(&mut t);
+
+    t.dados(
+        "mudar_objeto",
+        json!({
+            "id": 0,
+            "nome": "Base",
+            "posicao": [11, 2, 3],
+            "material": "materiais/metal.ron",
+            "scripts": ["scripts/anda.rhai", "scripts/ruim.rhai"],
+            "fisica": { "corpo": { "massa": 3.0 } },
+            "audio": { "arquivo": "audios/passo.ogg", "volume": 0.5 },
+            "logica": { "grupos": ["inimigos"] },
+        }),
+    );
+    let lido = objeto(&mut t, 0);
+    assert_eq!(lido["nome"], "Base");
+    assert_eq!(lido["material"], "materiais/metal.ron");
+    assert_eq!(lido["fisica"]["corpo"]["massa"], 3.0);
+    assert_eq!(lido["audio"]["volume"], 0.5);
+    assert_eq!(lido["logica"]["grupos"], json!(["inimigos"]));
+    // O filho estava na origem e o pai andou 10 em x.
+    assert_eq!(objeto(&mut t, 2)["posicao"], json!([10.0, 0.0, 0.0]));
+
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": 0, "material": null, "scripts": null, "fisica": null,
+                "audio": null, "logica": null }),
+    );
+    let lido = objeto(&mut t, 0);
+    for campo in ["material", "scripts", "fisica", "audio", "logica"] {
+        assert!(lido[campo].is_null(), "{campo}: {lido}");
+    }
+    t.dados("mudar_objeto", json!({ "id": 2, "pai": null }));
+    assert!(objeto(&mut t, 2)["pai"].is_null());
+
+    desfazer(&mut t);
+    assert_eq!(objeto(&mut t, 2)["pai"], 0);
+    desfazer(&mut t);
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+    refazer(&mut t);
+    assert_eq!(objeto(&mut t, 2)["posicao"], json!([10.0, 0.0, 0.0]));
+    desfazer(&mut t);
+
+    // Um argumento ruim recusa a chamada inteira.
+    for argumentos in [
+        json!({ "id": 0 }),
+        json!({ "id": 99, "nome": "x" }),
+        json!({ "id": 0, "nome": " " }),
+        json!({ "id": 0, "nome": "x", "pai": 2 }),
+        json!({ "id": 0, "pai": 0 }),
+        json!({ "id": 0, "nome": "x", "material": "materiais/nada.ron" }),
+        json!({ "id": 1, "material": "materiais/metal.ron" }),
+        json!({ "id": 0, "scripts": ["materiais/metal.ron"] }),
+        json!({ "id": 0, "fisica": { "asas": true } }),
+        json!({ "id": 0, "escala": [0, 1, 1] }),
+        json!({ "id": 0, "posicao": [1, 2] }),
+        json!({ "id": 0, "tipo": "Camera" }),
+    ] {
+        t.recusa("mudar_objeto", argumentos);
+    }
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+#[test]
+fn excluir_leva_os_filhos_e_nunca_a_camera() {
+    let mut t = editando();
+    let antes = cena_atual(&mut t);
+    t.recusa("excluir_objetos", json!({ "ids": [1] }));
+    t.recusa("excluir_objetos", json!({ "ids": [0, 1] }));
+    t.recusa("excluir_objetos", json!({ "ids": [] }));
+    t.recusa("excluir_objetos", json!({ "ids": [99] }));
+    assert_eq!(cena_atual(&mut t), antes);
+
+    let r = t.dados("excluir_objetos", json!({ "ids": [0] }));
+    assert_eq!(r["excluidos"], json!([0, 2]));
+    assert_eq!(cena_atual(&mut t).0.len(), 1);
+    assert!(
+        t.mundo
+            .resource::<Console>()
+            .0
+            .iter()
+            .any(|m| m == "IA: excluiu Caixa")
+    );
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+#[test]
+fn a_edicao_da_pessoa_fica_num_passo_so_dela() {
+    let mut t = editando();
+    let antes = cena_atual(&mut t);
+    t.mundo.resource_mut::<Historico>().observar(antes.clone());
+    // A pessoa mexeu e o editor ainda não anotou.
+    let mut consulta = t.mundo.query::<(&Name, &mut Transform)>();
+    for (nome, mut transform) in consulta.iter_mut(&mut t.mundo) {
+        if nome.as_str() == "Camera" {
+            transform.translation.x = 7.0;
+        }
+    }
+    let da_pessoa = cena_atual(&mut t);
+    t.dados("mudar_objeto", json!({ "id": 0, "nome": "Da IA" }));
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), da_pessoa);
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+#[test]
+fn criar_prefab_grava_o_arquivo_e_o_desfazer_o_leva_para_a_lixeira() {
+    let mut t = editando();
+    let antes = cena_atual(&mut t);
+    let r = t.dados("criar_prefab", json!({ "id": 0 }));
+    assert_eq!(r["caminho"], "prefabs/Caixa.ron");
+    assert!(ler(&t, "prefabs/Caixa.ron").contains("parte"));
+    assert_eq!(objeto(&mut t, 2)["prefab"]["parte"], 1);
+    t.recusa("criar_prefab", json!({ "id": 1 }));
+
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+    assert!(!existe(&t, "prefabs/Caixa.ron"));
+    assert!(t.pasta.0.join(".lixeira/1-Caixa.ron").exists());
+    refazer(&mut t);
+    assert!(existe(&t, "prefabs/Caixa.ron"));
+    assert_eq!(objeto(&mut t, 0)["prefab"]["parte"], 0);
+}
+
+#[test]
+fn escrever_e_editar_conferem_o_conteudo_e_a_versao() {
+    let mut t = editando();
+    let novo = |caminho: &str, conteudo: &str| json!({ "caminho": caminho, "conteudo": conteudo });
+    let r = t.dados(
+        "escrever_arquivo",
+        novo("scripts/nova/pula.rhai", "fn atualizar(obj) { obj }"),
+    );
+    assert_eq!(r["criado"], true);
+    assert!(r["erro_de_sintaxe"].is_null());
+
+    // Substituir exige a versão lida, e ela precisa ser a de agora.
+    let substituir = novo("scripts/anda.rhai", "// novo");
+    assert!(t.recusa("escrever_arquivo", substituir).contains("versao"));
+    let lido = t.ferramenta("ler_arquivo", json!({ "caminho": "scripts/anda.rhai" }));
+    let info: Value = serde_json::from_str(lido["content"][0]["text"].as_str().unwrap()).unwrap();
+    let original = ler(&t, "scripts/anda.rhai");
+    gravar(&t, "scripts/anda.rhai", "// mexeram");
+    let mut pedido = novo("scripts/anda.rhai", "// novo");
+    pedido["versao"] = info["versao"].clone();
+    assert!(
+        t.recusa("escrever_arquivo", pedido.clone())
+            .contains("mudou")
+    );
+    gravar(&t, "scripts/anda.rhai", &original);
+    let r = t.dados("escrever_arquivo", pedido.clone());
+    assert_eq!(ler(&t, "scripts/anda.rhai"), "// novo");
+
+    // Script com erro é gravado e o erro volta.
+    let mut pedido = novo("scripts/anda.rhai", "fn a() {\n let = 1;\n}");
+    pedido["versao"] = r["versao"].clone();
+    let r = t.dados("escrever_arquivo", pedido);
+    assert_eq!(r["erro_de_sintaxe"]["linha"], 2);
+    assert!(ler(&t, "scripts/anda.rhai").contains("let = 1"));
+
+    let editar =
+        |antigo: &str| json!({ "caminho": "scripts/anda.rhai", "antigo": antigo, "novo": "2" });
+    t.recusa("editar_arquivo", editar("nada disso"));
+    t.recusa("editar_arquivo", editar("\n"));
+    t.recusa("editar_arquivo", editar(""));
+    t.dados("editar_arquivo", editar("1"));
+    assert!(ler(&t, "scripts/anda.rhai").contains("let = 2"));
+
+    desfazer(&mut t);
+    assert!(ler(&t, "scripts/anda.rhai").contains("let = 1"));
+    desfazer(&mut t);
+    desfazer(&mut t);
+    assert_eq!(ler(&t, "scripts/anda.rhai"), original);
+    desfazer(&mut t);
+    assert!(!existe(&t, "scripts/nova/pula.rhai"));
+    refazer(&mut t);
+    assert!(existe(&t, "scripts/nova/pula.rhai"));
+
+    for (caminho, conteudo) in [
+        ("materiais/ruim.ron", "(cor: (1, 1"),
+        (
+            "materiais/ruim.ron",
+            "(objetos: [(nome: \"c\", tipo: Camera)])",
+        ),
+        ("cenas/sem.ron", "(objetos: [])"),
+        (
+            "cenas/duas.ron",
+            "(objetos: [(nome: \"a\", tipo: Camera), (nome: \"b\", tipo: Camera)])",
+        ),
+        (
+            "cenas/ciclo.ron",
+            "(objetos: [(nome: \"a\", tipo: Camera, pai: Some(0))])",
+        ),
+        (
+            "prefabs/solto.ron",
+            "(objetos: [(nome: \"a\", tipo: Vazio)])",
+        ),
+        ("projeto.ron", "(nome: 1)"),
+    ] {
+        let mut pedido = novo(caminho, conteudo);
+        if existe(&t, caminho) {
+            pedido["versao"] = json!(arquivos_versao(&t, caminho));
+        }
+        t.recusa("escrever_arquivo", pedido);
+        assert!(
+            !existe(&t, caminho) || caminho == "projeto.ron",
+            "{caminho}"
+        );
+    }
+    assert_eq!(ler(&t, "projeto.ron"), "(nome: \"Teste\")");
+}
+
+fn arquivos_versao(t: &Teste, caminho: &str) -> String {
+    crate::mcp::arquivos::versao(ler(t, caminho).as_bytes())
+}
+
+#[test]
+fn projeto_e_material_valem_na_hora() {
+    let mut t = editando();
+    let mut pedido = json!({ "caminho": "projeto.ron", "conteudo": "(nome: \"Outro\")" });
+    pedido["versao"] = json!(arquivos_versao(&t, "projeto.ron"));
+    t.dados("escrever_arquivo", pedido);
+    assert_eq!(t.mundo.resource::<ConfigDoProjeto>().nome, "Outro");
+
+    let versao = t.mundo.resource::<VersaoDosMateriais>().0;
+    let material = "(cor: (1, 1, 1), metalico: 0.0, rugosidade: 0.5)";
+    t.dados(
+        "escrever_arquivo",
+        json!({ "caminho": "materiais/a.ron", "conteudo": material }),
+    );
+    assert!(t.mundo.resource::<VersaoDosMateriais>().0 > versao);
+}
+
+#[test]
+fn nada_se_escreve_fora_de_assets_nem_em_script_nao_salvo() {
+    let mut t = editando();
+    let escrever = |caminho: &str| json!({ "caminho": caminho, "conteudo": "// x" });
+    let absoluto = t.pasta.0.join("fora.rhai").to_string_lossy().into_owned();
+    for caminho in [
+        "../fora.rhai",
+        "scripts/../../fora.rhai",
+        absoluto.as_str(),
+        ".oculto.rhai",
+        "scripts/a.txt",
+        "projeto",
+        "",
+    ] {
+        t.recusa("escrever_arquivo", escrever(caminho));
+        t.recusa("excluir_arquivo", json!({ "caminho": caminho }));
+    }
+    assert!(!t.pasta.0.join("fora.rhai").exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let assets = t.pasta.assets();
+        gravar(&t, "dentro.txt", "intacto");
+        fs::write(t.pasta.0.join("alvo.rhai"), "SEGREDO").unwrap();
+        symlink(t.pasta.0.join("alvo.rhai"), assets.join("atalho.rhai")).unwrap();
+        symlink(t.pasta.0.join("nada.rhai"), assets.join("solto.rhai")).unwrap();
+        symlink(assets.join("dentro.txt"), assets.join("disfarce.rhai")).unwrap();
+        symlink(&t.pasta.0, assets.join("fora")).unwrap();
+        for caminho in [
+            "atalho.rhai",
+            "solto.rhai",
+            "disfarce.rhai",
+            "fora/alvo.rhai",
+            "fora/novo/x.rhai",
+        ] {
+            t.recusa("escrever_arquivo", escrever(caminho));
+            t.recusa("excluir_arquivo", json!({ "caminho": caminho }));
+        }
+        assert_eq!(ler(&t, "dentro.txt"), "intacto");
+        assert_eq!(
+            fs::read_to_string(t.pasta.0.join("alvo.rhai")).unwrap(),
+            "SEGREDO"
+        );
+        assert!(!t.pasta.0.join("nada.rhai").exists());
+        assert!(!t.pasta.0.join("novo").exists());
+        // Um link no lugar do temporário não é seguido.
+        symlink(
+            t.pasta.0.join("alvo.rhai"),
+            assets.join("scripts/.novo.rhai.mcp-tmp"),
+        )
+        .unwrap();
+        t.dados("escrever_arquivo", escrever("scripts/novo.rhai"));
+        assert_eq!(
+            fs::read_to_string(t.pasta.0.join("alvo.rhai")).unwrap(),
+            "SEGREDO"
+        );
+        // Nem pela pasta dos prefabs sai um arquivo.
+        symlink(&t.pasta.0, assets.join("prefabs")).unwrap();
+        t.recusa("criar_prefab", json!({ "id": 0 }));
+        assert!(!t.pasta.0.join("Caixa.ron").exists());
+    }
+
+    // A cena aberta e o projeto.
+    let cena = "cenas/principal.ron";
+    assert!(
+        t.recusa("excluir_arquivo", json!({ "caminho": cena }))
+            .contains("cena aberta")
+    );
+    t.recusa("escrever_arquivo", escrever(cena));
+    t.recusa("excluir_arquivo", json!({ "caminho": "projeto.ron" }));
+
+    let textos = [("scripts/anda.rhai".to_string(), "meu".to_string())];
+    t.mundo
+        .resource::<Mcp>()
+        .publicar_nao_salvos(textos.into_iter().collect());
+    let antes = ler(&t, "scripts/anda.rhai");
+    for (nome, argumentos) in todas() {
+        if argumentos["caminho"] == "scripts/anda.rhai" {
+            assert!(t.recusa(nome, argumentos).contains("não salvas"), "{nome}");
+        }
+    }
+    assert_eq!(ler(&t, "scripts/anda.rhai"), antes);
+}
+
+#[test]
+fn excluir_arquivo_vai_para_a_lixeira_e_volta() {
+    let mut t = editando();
+    let antes = ler(&t, "scripts/anda.rhai");
+    t.dados("excluir_arquivo", json!({ "caminho": "scripts/anda.rhai" }));
+    assert!(!existe(&t, "scripts/anda.rhai"));
+    assert!(t.pasta.0.join(".lixeira/1-anda.rhai").exists());
+    t.recusa("excluir_arquivo", json!({ "caminho": "scripts/anda.rhai" }));
+    desfazer(&mut t);
+    assert_eq!(ler(&t, "scripts/anda.rhai"), antes);
+    refazer(&mut t);
+    assert!(!existe(&t, "scripts/anda.rhai"));
+}
+
+#[test]
+fn desfazer_nao_passa_por_cima_do_que_mudou_depois() {
+    let mut t = editando();
+    t.dados(
+        "escrever_arquivo",
+        json!({ "caminho": "scripts/a.rhai", "conteudo": "// da IA" }),
+    );
+    gravar(&t, "scripts/a.rhai", "// meu");
+    let avisos = voltar(&mut t, true);
+    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert!(avisos[0].contains("mudou depois"));
+    assert_eq!(ler(&t, "scripts/a.rhai"), "// meu");
+    let avisos = voltar(&mut t, false);
+    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert_eq!(ler(&t, "scripts/a.rhai"), "// meu");
+}
+
+#[test]
+fn abrir_recusa_cena_nao_salva_e_salvar_grava_so_quando_pedem() {
+    let mut t = editando();
+    gravar(
+        &t,
+        "cenas/fase2.ron",
+        "(objetos: [(nome: \"C2\", tipo: Camera)])",
+    );
+    gravar(&t, "cenas/ruim.ron", "(objetos: [])");
+    let disco = ler(&t, "cenas/principal.ron");
+
+    t.dados("mudar_objeto", json!({ "id": 0, "nome": "Mudei" }));
+    assert_eq!(ler(&t, "cenas/principal.ron"), disco);
+    let abrir = json!({ "caminho": "cenas/fase2.ron" });
+    assert!(t.recusa("abrir_cena", abrir.clone()).contains("não salvas"));
+
+    t.dados("salvar_cena", json!({}));
+    assert!(ler(&t, "cenas/principal.ron").contains("Mudei"));
+    assert_eq!(t.dados("estado", json!({}))["cena_salva"], true);
+    assert!(t.mundo.resource::<Mcp>().para_o_editor.salvar_scripts);
+
+    t.recusa("abrir_cena", json!({ "caminho": "cenas/ruim.ron" }));
+    t.recusa("abrir_cena", json!({ "caminho": "../segredo.txt" }));
+    t.dados(
+        "escrever_arquivo",
+        json!({ "caminho": "scripts/a.rhai", "conteudo": "" }),
+    );
+    t.dados("abrir_cena", abrir);
+    assert_eq!(t.dados("estado", json!({}))["cena"], "cenas/fase2.ron");
+    assert_eq!(cena_atual(&mut t).0.len(), 1);
+    assert!(t.mundo.resource::<Mcp>().para_o_editor.cena_trocada);
+    // A cena anterior não volta; o arquivo criado ainda se desfaz.
+    desfazer(&mut t);
+    assert!(!existe(&t, "scripts/a.rhai"));
+    assert!(!passos(&t));
+    assert_eq!(cena_atual(&mut t).0.len(), 1);
+
+    t.mundo.resource_mut::<ArquivoDaCena>().pode_salvar = false;
+    t.recusa("salvar_cena", json!({}));
+}
+
+#[test]
+fn mudar_um_prefab_atualiza_as_copias_e_um_desfazer_volta_tudo() {
+    let mut t = editando();
+    gravar(&t, "prefabs/torre.ron", TORRE);
+    for x in [0, 10] {
+        t.dados(
+            "criar_objeto",
+            json!({ "prefab": "prefabs/torre.ron", "posicao": [x, 0, 0] }),
+        );
+    }
+    // A segunda cópia tem a escala dela.
+    let segunda = t.dados("ler_objeto", json!({ "nome": "Torre 2" }))["id"].clone();
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": segunda, "escala": [2, 2, 2] }),
+    );
+    t.dados("salvar_cena", json!({}));
+    t.mundo.resource_mut::<Mcp>().ocupado = None;
+    // A mesma cópia, também em outra cena.
+    let outra = ler(&t, "cenas/principal.ron");
+    gravar(&t, "cenas/outra.ron", &outra);
+    let cena_antes = cena_atual(&mut t);
+
+    let mudado = TORRE
+        .replace("cor: (9, 9, 9)", "cor: (7, 7, 7)")
+        .replace("(0.0, 1.0, 0.0)", "(0.0, 3.0, 0.0)");
+    let r = t.dados(
+        "editar_arquivo",
+        json!({ "caminho": "prefabs/torre.ron", "antigo": TORRE, "novo": mudado }),
+    );
+    assert_eq!(r["cenas_alteradas"], json!(["cenas/outra.ron"]));
+    let torre = |t: &mut Teste, nome: &str| t.dados("ler_objeto", json!({ "nome": nome }));
+    for nome in ["Torre", "Torre 2"] {
+        assert_eq!(
+            torre(&mut t, nome)["tipo"]["Caixa"]["cor"],
+            json!([7, 7, 7])
+        );
+    }
+    assert_eq!(torre(&mut t, "Torre 2")["escala"], json!([2.0, 2.0, 2.0]));
+    assert_eq!(torre(&mut t, "Topo 2")["posicao"], json!([10.0, 3.0, 0.0]));
+    assert!(ler(&t, "cenas/outra.ron").contains("(7, 7, 7)"));
+    // A aberta não é salva sozinha, e salvar não pergunta do que já foi feito.
+    assert_eq!(ler(&t, "cenas/principal.ron"), outra);
+    let r = t.dados("salvar_cena", json!({}));
+    assert!(r["aviso"].is_null(), "{r}");
+
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), cena_antes);
+    assert_eq!(ler(&t, "prefabs/torre.ron"), TORRE);
+    assert_eq!(ler(&t, "cenas/outra.ron"), outra);
+    refazer(&mut t);
+    assert!(ler(&t, "cenas/outra.ron").contains("(7, 7, 7)"));
+    assert_eq!(
+        torre(&mut t, "Torre")["tipo"]["Caixa"]["cor"],
+        json!([7, 7, 7])
+    );
+}

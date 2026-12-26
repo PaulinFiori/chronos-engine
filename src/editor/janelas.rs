@@ -383,10 +383,7 @@ fn acesso_para_ias(
     console: &mut Console,
 ) -> bool {
     ui.label(tema::titulo("Acesso para IAs (MCP)"));
-    ui.label(
-        "Uma IA deste computador lê a cena, os arquivos, o Console e a vista. \
-         Ela não altera nada.",
-    );
+    ui.label("Uma IA deste computador lê a cena, os arquivos, o Console e a vista.");
     tema::linha(ui);
     let cores = tema::paleta();
     ui.horizontal(|ui| {
@@ -411,6 +408,21 @@ fn acesso_para_ias(
     }
     if let Some(erro) = &mcp.erro {
         ui.colored_label(cores.erro, erro);
+    }
+    if mcp.ativo() {
+        let antes = mcp.permitir_alteracoes;
+        ui.checkbox(&mut mcp.permitir_alteracoes, "Permitir alterações");
+        ui.weak(
+            "A IA pode criar, mudar e excluir objetos e arquivos de assets/. \
+             Ctrl+Z desfaz. Volta a ficar desligado quando o editor fecha.",
+        );
+        if antes != mcp.permitir_alteracoes {
+            console.escrever(if antes {
+                "MCP: só leitura"
+            } else {
+                "MCP: alterações permitidas"
+            });
+        }
     }
     if mcp.ativo() {
         tema::linha(ui);

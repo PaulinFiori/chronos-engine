@@ -197,7 +197,12 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
 
 /// O prefab lido do arquivo, e onde a raiz dele fica.
 pub fn ler(caminho: &Path) -> Result<(Modelo, Transform), String> {
-    let lista = lista_de(&cena::ler_objetos(caminho)?);
+    de_cena(&cena::ler_objetos(caminho)?)
+}
+
+/// Como `ler`, de uma cena já interpretada.
+pub fn de_cena(cena: &Cena) -> Result<(Modelo, Transform), String> {
+    let lista = lista_de(cena);
     let instancia = instancias(&lista)
         .into_iter()
         .find(|i| i.raiz() == 0)
@@ -406,6 +411,11 @@ pub fn gravar(
     modelo: &Modelo,
     raiz: &Transform,
 ) -> Result<(), String> {
+    cena::gravar(caminho, &em_cena(arquivo, modelo, raiz)?)
+}
+
+/// O modelo como o arquivo de prefab o guarda.
+fn em_cena(arquivo: &str, modelo: &Modelo, raiz: &Transform) -> Result<Cena, String> {
     let base = Objeto {
         nome: modelo.get(&0).ok_or("prefab sem raiz")?.nome.clone(),
         pai: None,
@@ -434,24 +444,39 @@ pub fn gravar(
     };
     aplicar(&mut lista, &instancia, modelo, modelo);
     // A raiz primeiro e o pai antes do filho já valem pela ordem de criação.
-    cena::gravar(caminho, &Instantaneo(lista).cena())
+    Ok(Instantaneo(lista).cena())
 }
 
 /// Guarda o objeto `raiz` (com o que está dentro) num prefab novo em
 /// `assets/prefabs/`, e devolve o que cada objeto passa a ser.
-pub fn criar(
+pub fn criar(projeto: &Projeto, lista: &Lista, raiz: u32) -> Result<Criado, String> {
+    let (arquivo, ligacoes, cena) = preparar(projeto, lista, raiz)?;
+    let caminho = projeto.raiz.join(&arquivo);
+    let pasta = caminho.parent().ok_or("sem pasta")?;
+    std::fs::create_dir_all(pasta).map_err(|e| e.to_string())?;
+    cena::gravar(&caminho, &cena)?;
+    Ok((arquivo, ligacoes))
+}
+
+/// O arquivo novo e o que cada objeto passa a ser.
+type Criado = (String, Vec<(u32, DoPrefab)>);
+
+/// Como `criar`, sem gravar: quem chama escreve a cena no arquivo devolvido.
+pub fn preparar(
     projeto: &Projeto,
     lista: &Lista,
     raiz: u32,
-) -> Result<(String, Vec<(u32, DoPrefab)>), String> {
+) -> Result<(String, Vec<(u32, DoPrefab)>, Cena), String> {
     let objeto = objeto_de(lista, raiz).ok_or("objeto não encontrado")?;
     if objeto.tipo == Tipo::Camera {
         return Err("a câmera não vira prefab".into());
     }
     let pasta = projeto.raiz.join("prefabs");
-    std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
-    let nome = objeto.nome.replace(['/', '\\'], "-");
+    let nome = objeto.nome.replace(['/', '\\', ':'], "-");
     let nome = nome.trim_start_matches('.');
+    if nome.is_empty() {
+        return Err("dê um nome ao objeto antes".into());
+    }
     let caminho = (1..)
         .map(|n| match n {
             1 => pasta.join(format!("{nome}.ron")),
@@ -481,18 +506,33 @@ pub fn criar(
         numeros,
     };
     let posicao = transform_de(objeto);
-    gravar(
-        &caminho,
-        &arquivo,
-        &modelo(&ligada, &instancia, 0),
-        &posicao,
-    )?;
-    Ok((arquivo, ligacoes))
+    let cena = em_cena(&arquivo, &modelo(&ligada, &instancia, 0), &posicao)?;
+    Ok((arquivo, ligacoes, cena))
+}
+
+/// Cópias que a IA acabou de propagar: nome da raiz, prefab e como ficaram.
+pub type Copias = Vec<(String, String, Modelo)>;
+
+pub fn copias(lista: &Lista, arquivo: &str) -> Copias {
+    instancias(lista)
+        .iter()
+        .filter(|i| i.arquivo == arquivo)
+        .filter_map(|i| {
+            let nome = objeto_de(lista, i.raiz())?.nome.clone();
+            Some((nome, i.arquivo.clone(), modelo(lista, i, 0)))
+        })
+        .collect()
 }
 
 /// As cópias que este salvamento alterou e que ficaram diferentes do prefab.
-/// `salvo` é a cena antes de salvar.
-pub fn alteradas(projeto: &Projeto, atual: &Lista, salvo: Option<&Cena>) -> Vec<(u32, String)> {
+/// `salvo` é a cena antes de salvar. As `propagadas` que continuam iguais não
+/// contam.
+pub fn alteradas(
+    projeto: &Projeto,
+    atual: &Lista,
+    salvo: Option<&Cena>,
+    propagadas: &Copias,
+) -> Vec<(u32, String)> {
     let salvo = salvo.map(lista_de).unwrap_or_default();
     let anteriores = instancias(&salvo);
     instancias(atual)
@@ -508,6 +548,12 @@ pub fn alteradas(projeto: &Projeto, atual: &Lista, salvo: Option<&Cena>) -> Vec<
             }
             // A mesma cópia no último salvamento é a que tem o mesmo nome.
             let nome = objeto_de(atual, i.raiz()).map(|o| &o.nome);
+            let ja_propagada = propagadas.iter().any(|(n, a, m)| {
+                Some(n) == nome && *a == i.arquivo && !diferem(&modelo(atual, i, 0), m)
+            });
+            if ja_propagada {
+                return false;
+            }
             anteriores
                 .iter()
                 .find(|a| {
@@ -549,7 +595,13 @@ pub fn outras_cenas(projeto: &Projeto, aberta: &Path) -> Vec<std::path::PathBuf>
 }
 
 /// Põe nas cópias de `lista` o que mudou de `antigo` para `novo`.
-fn atualizar(lista: &mut Lista, arquivo: &str, antigo: &Modelo, novo: &Modelo, menos: Option<u32>) {
+pub fn atualizar(
+    lista: &mut Lista,
+    arquivo: &str,
+    antigo: &Modelo,
+    novo: &Modelo,
+    menos: Option<u32>,
+) {
     let proximo = novo.keys().chain(antigo.keys()).max().map_or(0, |p| p + 1);
     for instancia in instancias(lista) {
         if instancia.arquivo != arquivo || Some(instancia.raiz()) == menos {
@@ -672,15 +724,15 @@ mod testes {
         // A raiz e o filho andam juntos: continua igual ao prefab.
         lista[2].1.posicao.0 += 5.0;
         lista[3].1.posicao.0 += 5.0;
-        assert!(alteradas(&projeto, &lista, Some(&salvo)).is_empty());
+        assert!(alteradas(&projeto, &lista, Some(&salvo), &Vec::new()).is_empty());
         lista[3].1.escala = (2.0, 2.0, 2.0);
         assert_eq!(
-            alteradas(&projeto, &lista, Some(&salvo)),
+            alteradas(&projeto, &lista, Some(&salvo), &Vec::new()),
             [(2, arquivo.clone())]
         );
         // Depois de salvar sem propagar, não pergunta de novo.
         let salvo = Instantaneo(lista.clone()).cena();
-        assert!(alteradas(&projeto, &lista, Some(&salvo)).is_empty());
+        assert!(alteradas(&projeto, &lista, Some(&salvo), &Vec::new()).is_empty());
         std::fs::remove_dir_all(projeto.raiz).unwrap();
     }
 

@@ -31,6 +31,11 @@ impl Painel {
         self.selecionado.as_deref()
     }
 
+    /// Se a janela de criar ou de excluir está aberta.
+    pub fn com_janela(&self) -> bool {
+        self.criando.is_some() || self.excluindo.is_some()
+    }
+
     pub fn selecionar(&mut self, caminho: PathBuf) {
         self.selecionado = Some(caminho);
     }

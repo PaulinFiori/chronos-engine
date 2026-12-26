@@ -70,6 +70,8 @@ pub struct Contexto<'a> {
     pub projeto: &'a Projeto,
     /// O servidor MCP está ligado.
     pub mcp_ativo: bool,
+    /// E pode alterar o projeto.
+    pub mcp_altera: bool,
 }
 
 pub fn moldura() -> egui::Frame {
@@ -250,17 +252,18 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
         if c.mcp_ativo {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let cores = tema::paleta();
-                let texto = egui::RichText::new("MCP ativo")
+                let (nome, fundo, dica) = if c.mcp_altera {
+                    let dica = "Uma IA pode ler e alterar o projeto. Clique para ver.";
+                    ("MCP: edição", cores.erro, dica)
+                } else {
+                    let dica = "Uma IA pode ler o projeto. Clique para ver.";
+                    ("MCP: leitura", cores.destaque, dica)
+                };
+                let texto = egui::RichText::new(nome)
                     .strong()
                     .color(cores.texto_no_destaque);
-                let aviso = egui::Button::new(texto)
-                    .fill(cores.destaque)
-                    .corner_radius(10);
-                if ui
-                    .add(aviso)
-                    .on_hover_text("Uma IA pode ler o projeto. Clique para ver.")
-                    .clicked()
-                {
+                let aviso = egui::Button::new(texto).fill(fundo).corner_radius(10);
+                if ui.add(aviso).on_hover_text(dica).clicked() {
                     *s = Some(Pedido::Mcp);
                 }
             });

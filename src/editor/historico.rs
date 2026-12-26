@@ -2,15 +2,38 @@
 
 use bevy::prelude::*;
 
-use crate::cena::Instantaneo;
+use crate::{cena::Instantaneo, mcp::arquivos, projeto::Projeto};
 
 const LIMITE: usize = 200;
+
+/// Um arquivo que um passo da IA criou, mudou ou excluiu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Troca {
+    /// Relativo a `assets/`.
+    pub caminho: String,
+    /// `None` é o arquivo não existir.
+    pub antes: Option<Vec<u8>>,
+    pub depois: Option<Vec<u8>>,
+}
+
+struct Passo {
+    /// A cena para onde o passo leva; `None` se ele só mexeu em arquivos.
+    cena: Option<Instantaneo>,
+    arquivos: Vec<Troca>,
+}
+
+/// O que um Ctrl+Z ou Ctrl+Y devolve para o editor aplicar.
+#[derive(Default)]
+pub struct Volta {
+    pub cena: Option<Instantaneo>,
+    pub arquivos: Vec<Troca>,
+}
 
 #[derive(Resource, Default)]
 pub struct Historico {
     pub atual: Option<Instantaneo>,
-    passado: Vec<Instantaneo>,
-    futuro: Vec<Instantaneo>,
+    passado: Vec<Passo>,
+    futuro: Vec<Passo>,
     ressincronizar: bool,
 }
 
@@ -29,12 +52,47 @@ impl Historico {
             return;
         }
         if let Some(anterior) = self.atual.replace(novo) {
-            self.passado.push(anterior);
-            if self.passado.len() > LIMITE {
-                self.passado.remove(0);
-            }
-            self.futuro.clear();
+            self.empilhar(Passo {
+                cena: Some(anterior),
+                arquivos: Vec::new(),
+            });
         }
+    }
+
+    /// Um passo inteiro de uma vez: a cena depois dele e os arquivos que
+    /// mudaram. Antes, `observar` fecha a edição que estava em andamento.
+    pub fn registrar(&mut self, depois: Instantaneo, arquivos: Vec<Troca>) {
+        let mudou = !depois.0.is_empty() && self.atual.as_ref() != Some(&depois);
+        let cena = if mudou {
+            self.atual.replace(depois)
+        } else {
+            None
+        };
+        if cena.is_some() || !arquivos.is_empty() {
+            self.empilhar(Passo { cena, arquivos });
+        }
+    }
+
+    fn empilhar(&mut self, passo: Passo) {
+        self.passado.push(passo);
+        if self.passado.len() > LIMITE {
+            self.passado.remove(0);
+        }
+        self.futuro.clear();
+    }
+
+    /// Outra cena: o que mexia na anterior não vale mais. Os passos que só
+    /// mexeram em arquivos continuam.
+    pub fn trocar_de_cena(&mut self) {
+        self.atual = None;
+        self.ressincronizar = false;
+        self.passado.retain(|p| p.cena.is_none());
+        self.futuro.retain(|p| p.cena.is_none());
+    }
+
+    /// A cena foi relida do disco por um desfazer: não é uma edição nova.
+    pub fn reler(&mut self) {
+        self.ressincronizar = true;
     }
 
     pub fn pode_desfazer(&self) -> bool {
@@ -45,19 +103,80 @@ impl Historico {
         !self.futuro.is_empty()
     }
 
-    pub fn desfazer(&mut self) -> Option<Instantaneo> {
-        let alvo = self.passado.pop()?;
-        self.futuro.extend(self.atual.replace(alvo.clone()));
-        self.ressincronizar = true;
-        Some(alvo)
+    pub fn desfazer(&mut self) -> Option<Volta> {
+        let passo = self.passado.pop()?;
+        let (volta, inverso) = self.aplicar(passo);
+        self.futuro.push(inverso);
+        Some(volta)
     }
 
-    pub fn refazer(&mut self) -> Option<Instantaneo> {
-        let alvo = self.futuro.pop()?;
-        self.passado.extend(self.atual.replace(alvo.clone()));
-        self.ressincronizar = true;
-        Some(alvo)
+    pub fn refazer(&mut self) -> Option<Volta> {
+        let passo = self.futuro.pop()?;
+        let (volta, inverso) = self.aplicar(passo);
+        self.passado.push(inverso);
+        Some(volta)
     }
+
+    fn aplicar(&mut self, passo: Passo) -> (Volta, Passo) {
+        let mut anterior = None;
+        if let Some(alvo) = &passo.cena {
+            anterior = self.atual.replace(alvo.clone());
+            self.ressincronizar = true;
+        }
+        let volta = Volta {
+            cena: passo.cena,
+            arquivos: passo.arquivos.clone(),
+        };
+        let inverso = Passo {
+            cena: anterior,
+            arquivos: passo.arquivos,
+        };
+        (volta, inverso)
+    }
+}
+
+/// Leva os arquivos de um passo para antes ou depois dele. Um arquivo que
+/// mudou desde então não é sobrescrito. `proibido` diz por que não mexer num
+/// caminho. Devolve o que mudou no disco e os avisos para o Console.
+pub fn trocar_arquivos(
+    projeto: &Projeto,
+    trocas: &[Troca],
+    desfazendo: bool,
+    proibido: impl Fn(&str) -> Option<String>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut mudados, mut avisos) = (Vec::new(), Vec::new());
+    for troca in trocas {
+        let (esperado, alvo) = if desfazendo {
+            (&troca.depois, &troca.antes)
+        } else {
+            (&troca.antes, &troca.depois)
+        };
+        let nome = &troca.caminho;
+        let resultado = arquivos::destino(&projeto.raiz, nome).and_then(|caminho| {
+            let atual = std::fs::read(&caminho).ok();
+            if atual == *alvo {
+                return Ok(false);
+            }
+            if atual != *esperado {
+                return Err("mudou depois e ficou como está".to_string());
+            }
+            if let Some(motivo) = proibido(nome) {
+                return Err(motivo);
+            }
+            match alvo {
+                Some(bytes) => arquivos::gravar(&caminho, bytes)?,
+                // Nada é apagado de vez.
+                None => drop(projeto.excluir(&caminho)?),
+            }
+            Ok(true)
+        });
+        match resultado {
+            Ok(true) => mudados.push(nome.clone()),
+            Ok(false) => {}
+            Err(erro) => avisos.push(format!("{nome}: {erro}")),
+        }
+    }
+    (mudados, avisos)
 }
 
 #[cfg(test)]
@@ -93,15 +212,49 @@ mod testes {
         historico.observar(retrato("a"));
         historico.observar(retrato("b"));
 
-        assert_eq!(historico.desfazer(), Some(retrato("a")));
+        let cena = |volta: Option<Volta>| volta.and_then(|v| v.cena);
+        assert_eq!(cena(historico.desfazer()), Some(retrato("a")));
         historico.observar(retrato("a"));
-        assert_eq!(historico.refazer(), Some(retrato("b")));
+        assert_eq!(cena(historico.refazer()), Some(retrato("b")));
         historico.observar(retrato("b"));
 
         historico.desfazer();
         historico.observar(retrato("a"));
         historico.observar(retrato("c"));
         assert!(!historico.pode_refazer());
-        assert_eq!(historico.desfazer(), Some(retrato("a")));
+        assert_eq!(cena(historico.desfazer()), Some(retrato("a")));
+    }
+
+    #[test]
+    fn passos_de_arquivo_entram_na_mesma_pilha() {
+        let troca = |nome: &str| Troca {
+            caminho: nome.into(),
+            antes: None,
+            depois: Some(b"x".to_vec()),
+        };
+        let mut historico = Historico::default();
+        historico.observar(retrato("a"));
+        historico.registrar(retrato("a"), vec![troca("um.rhai")]);
+        historico.observar(retrato("b"));
+        historico.registrar(retrato("c"), vec![troca("dois.rhai")]);
+
+        let volta = historico.desfazer().unwrap();
+        assert_eq!(volta.cena, Some(retrato("b")));
+        assert_eq!(volta.arquivos, [troca("dois.rhai")]);
+        historico.observar(retrato("b"));
+        assert_eq!(historico.desfazer().unwrap().cena, Some(retrato("a")));
+        historico.observar(retrato("a"));
+        // Só arquivo: a cena não é restaurada.
+        let volta = historico.desfazer().unwrap();
+        assert!(volta.cena.is_none());
+        assert_eq!(volta.arquivos, [troca("um.rhai")]);
+        assert!(!historico.pode_desfazer());
+
+        historico.refazer();
+        historico.refazer();
+        historico.observar(retrato("b"));
+        historico.trocar_de_cena();
+        assert_eq!(historico.desfazer().unwrap().arquivos, [troca("um.rhai")]);
+        assert!(!historico.pode_desfazer() && historico.pode_refazer());
     }
 }

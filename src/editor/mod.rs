@@ -9,8 +9,8 @@ mod completar;
 mod dobras;
 mod eventos;
 mod externo;
-mod hierarquia;
-mod historico;
+pub(crate) mod hierarquia;
+pub(crate) mod historico;
 mod icones;
 mod inspetor;
 mod inspetor_fisica;
@@ -20,10 +20,10 @@ pub(crate) mod janelas;
 mod menu;
 mod orientacao;
 mod paineis;
-mod prefab;
+pub(crate) mod prefab;
 mod realce;
 mod script;
-mod selecao;
+pub(crate) mod selecao;
 pub mod tema;
 pub(crate) mod vista;
 
@@ -101,7 +101,7 @@ fn criar_camera_da_interface(mut commands: Commands, mut config: ResMut<EguiGlob
     ));
 }
 
-type Objetos<'w, 's> = Query<
+pub(crate) type Objetos<'w, 's> = Query<
     'w,
     's,
     (
@@ -224,6 +224,7 @@ fn desenhar_editor(
         estado.layout.mostrar(Painel::Console);
     }
 
+    atender_o_mcp(&mut estado);
     let retrato = capturar(&cena.p0());
     // `CHRONOS_FERRAMENTA=escalar` (ou tudo, mover, girar) também.
     // `CHRONOS_SELECIONAR=Jogador`, `CHRONOS_ARQUIVO=materiais/metal.ron` e `CHRONOS_JOGAR=1` ajudam nas capturas automáticas.
@@ -470,6 +471,7 @@ fn desenhar_editor(
         fisica,
         projeto: &estado.projeto,
         mcp_ativo: estado.mcp.ativo(),
+        mcp_altera: estado.mcp.permitir_alteracoes,
     };
     let mut do_menu = None;
     // Cantos e frestas entre os painéis: só se sabe onde fica a vista depois
@@ -1043,7 +1045,7 @@ fn desenhar_editor(
         } else {
             estado.selecionado.limpar();
             // O desfazer da cena anterior não vale na nova.
-            *estado.historico = Historico::default();
+            estado.historico.trocar_de_cena();
             hierarquia::soltar_da_cena(&mut estado.copiados);
             pedidos.write(PedidoDeCena::Abrir(caminho));
         }
@@ -1066,13 +1068,13 @@ fn desenhar_editor(
             pedidos.write(PedidoDeCena::Carregar);
         }
         Some(Comando::Desfazer) if editando => {
-            if let Some(cena) = estado.historico.desfazer() {
-                pedidos.write(PedidoDeCena::Restaurar(cena));
+            if let Some(volta) = estado.historico.desfazer() {
+                voltar(&mut estado, volta, true, &arquivo, alterada, &mut pedidos);
             }
         }
         Some(Comando::Refazer) if editando => {
-            if let Some(cena) = estado.historico.refazer() {
-                pedidos.write(PedidoDeCena::Restaurar(cena));
+            if let Some(volta) = estado.historico.refazer() {
+                voltar(&mut estado, volta, false, &arquivo, alterada, &mut pedidos);
             }
         }
         Some(Comando::Jogar) => {
@@ -1155,7 +1157,75 @@ fn desenhar_editor(
         .map(|(caminho, texto)| (projeto.relativo(caminho), texto.to_string()))
         .collect();
     estado.mcp.publicar_nao_salvos(textos);
+    // Uma janela ou um arrasto em andamento: as ferramentas esperam.
+    let janela_aberta =
+        estado.janela.aberta() || estado.painel.com_janela() || !estado.perguntas.is_empty();
+    let arrastando = !mouse_solto || estado.arrasto.ativo() || *estado.salvar_de_novo;
+    estado.mcp.ocupado = if janela_aberta {
+        Some("há uma janela aberta no editor")
+    } else if arrastando {
+        Some("há uma edição em andamento no editor (clique ou arrasto)")
+    } else {
+        None
+    };
     Ok(())
+}
+
+/// O que uma ferramenta do MCP deixou para o editor terminar.
+fn atender_o_mcp(estado: &mut Estado) {
+    let pedido = std::mem::take(&mut estado.mcp.para_o_editor);
+    if pedido.cena_trocada {
+        estado.selecionado.limpar();
+        hierarquia::soltar_da_cena(&mut estado.copiados);
+    }
+    if pedido.salvar_scripts {
+        salvar_scripts(estado);
+    }
+    if let Some(perguntas) = pedido.perguntas {
+        *estado.perguntas = perguntas;
+    }
+}
+
+/// Aplica um Ctrl+Z ou Ctrl+Y: a cena e os arquivos que a IA mudou.
+fn voltar(
+    estado: &mut Estado,
+    volta: historico::Volta,
+    desfazendo: bool,
+    arquivo: &ArquivoDaCena,
+    alterada: bool,
+    pedidos: &mut MessageWriter<PedidoDeCena>,
+) {
+    if let Some(cena) = volta.cena {
+        pedidos.write(PedidoDeCena::Restaurar(cena));
+    }
+    if volta.arquivos.is_empty() {
+        return;
+    }
+    let aberta = estado.projeto.relativo(&arquivo.caminho);
+    let (mudados, avisos) =
+        historico::trocar_arquivos(&estado.projeto, &volta.arquivos, desfazendo, |nome| {
+            (alterada && nome == aberta)
+                .then(|| "é a cena aberta, com mudanças não salvas".to_string())
+        });
+    for aviso in avisos {
+        estado.console.escrever(format!("Aviso: {aviso}"));
+        estado.layout.mostrar(Painel::Console);
+    }
+    if mudados.is_empty() {
+        return;
+    }
+    estado.scripts.limpar();
+    estado.versao.0 += 1;
+    if mudados
+        .iter()
+        .any(|c| c == crate::config::ARQUIVO_DO_PROJETO)
+    {
+        *estado.config = ConfigDoProjeto::carregar(&estado.projeto);
+    }
+    if mudados.contains(&aberta) {
+        pedidos.write(PedidoDeCena::Carregar);
+        estado.historico.reler();
+    }
 }
 
 /// (script, função) que recebem algum evento da cena.
@@ -1245,7 +1315,8 @@ fn salvar_scripts(estado: &mut Estado) {
 
 /// Guarda as cópias de prefab que este salvamento alterou.
 fn perguntar(estado: &mut Estado, retrato: &Instantaneo, salvo: Option<&Cena>) {
-    *estado.perguntas = prefab::alteradas(&estado.projeto, &retrato.0, salvo);
+    let propagadas = &estado.mcp.propagadas;
+    *estado.perguntas = prefab::alteradas(&estado.projeto, &retrato.0, salvo, propagadas);
 }
 
 fn salve_antes(estado: &mut Estado) {

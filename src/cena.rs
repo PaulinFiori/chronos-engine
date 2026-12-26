@@ -262,6 +262,10 @@ pub enum PedidoDeCena {
 
 pub struct CenaPlugin;
 
+/// Onde a cena é salva, aberta e restaurada, em `Last`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CenaNoFimDoQuadro;
+
 impl Plugin for CenaPlugin {
     fn build(&self, app: &mut App) {
         let caminho = std::env::var_os("CHRONOS_CENA")
@@ -283,7 +287,12 @@ impl Plugin for CenaPlugin {
         .add_systems(Startup, pedir_carregamento)
         .add_systems(PreUpdate, aplicar_tipo)
         .add_systems(Update, medir_modelos)
-        .add_systems(Last, (parentesco::seguir_pais, atender_pedidos).chain());
+        .add_systems(
+            Last,
+            (parentesco::seguir_pais, atender_pedidos)
+                .chain()
+                .in_set(CenaNoFimDoQuadro),
+        );
     }
 }
 
@@ -307,7 +316,11 @@ pub fn ler(caminho: &Path) -> Result<Cena, String> {
 /// Lê a lista de objetos sem exigir câmera, para os prefabs.
 pub fn ler_objetos(caminho: &Path) -> Result<Cena, String> {
     let texto = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
-    let mut cena: Cena = ron::from_str(&texto).map_err(|e| e.to_string())?;
+    interpretar(&texto)
+}
+
+pub fn interpretar(texto: &str) -> Result<Cena, String> {
+    let mut cena: Cena = ron::from_str(texto).map_err(|e| e.to_string())?;
     cena.objetos.iter_mut().for_each(Objeto::atualizar_formato);
     // Um pai que não existe, ou um ciclo, deixaria objetos fora da hierarquia.
     let pai_de = (0..)
@@ -324,12 +337,17 @@ pub fn ler_objetos(caminho: &Path) -> Result<Cena, String> {
     Ok(cena)
 }
 
-/// Grava em um arquivo temporário e renomeia, para nunca deixar a cena pela metade.
-pub fn gravar(caminho: &Path, cena: &Cena) -> Result<(), String> {
+/// A cena no formato do arquivo.
+pub fn texto(cena: &Cena) -> Result<String, String> {
     let formato = ron::ser::PrettyConfig::default().struct_names(false);
     let texto = ron::ser::to_string_pretty(cena, formato).map_err(|e| e.to_string())?;
+    Ok(texto + "\n")
+}
+
+/// Grava em um arquivo temporário e renomeia, para nunca deixar a cena pela metade.
+pub fn gravar(caminho: &Path, cena: &Cena) -> Result<(), String> {
     let temporario = caminho.with_extension("ron.tmp");
-    std::fs::write(&temporario, texto + "\n").map_err(|e| e.to_string())?;
+    std::fs::write(&temporario, texto(cena)?).map_err(|e| e.to_string())?;
     std::fs::rename(&temporario, caminho).map_err(|e| e.to_string())
 }
 
@@ -417,7 +435,7 @@ fn atender_pedidos(
 }
 
 /// Altera os objetos no lugar, para a seleção e as câmeras não serem recriadas.
-fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantaneo) {
+pub fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantaneo) {
     let mut faltando: Vec<_> = retrato.0.iter().collect();
     for (entidade, ordem, _, _, tipo, ..) in objetos {
         let achado = faltando.iter().position(|(n, o)| {

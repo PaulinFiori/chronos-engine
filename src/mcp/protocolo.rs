@@ -9,8 +9,10 @@ use super::ferramentas::{self, Contexto};
 const ATUAL: &str = "2026-07-28";
 /// Revisões com `initialize`, a mais nova primeiro.
 const ANTIGAS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
-const INSTRUCOES: &str = "Editor da Chronos Engine aberto, em modo só leitura: \
-    nenhuma ferramenta altera cena, arquivo ou o Play. Os caminhos são relativos a assets/.";
+const INSTRUCOES: &str = "Editor da Chronos Engine aberto. As ferramentas que alteram só \
+    funcionam se a pessoa marcar \"Permitir alterações\" no editor; cada chamada entra no \
+    desfazer dela. A cena não é salva sozinha: use salvar_cena. O Play não pode ser \
+    controlado. Os caminhos são relativos a assets/.";
 
 const METADADO: &str = "io.modelcontextprotocol/";
 
