@@ -73,6 +73,11 @@ Scripts
   Ctrl+F busca · F3 próximo · Ctrl+H substitui · Ctrl+L vai à linha ·
   Ctrl+K comenta · Tab e Shift+Tab indentam · Ctrl+W fecha.
   O autocompletar abre ao digitar (ou Ctrl+Espaço); Enter ou Tab aceita.
+  Alt+Cima e Alt+Baixo movem linhas · Ctrl+Shift+D duplica · Ctrl+Shift+K apaga.
+  Ctrl+Shift+F busca e substitui em todos os scripts · F1 mostra a ajuda da
+  função sob o cursor · Ctrl+Shift+[ dobra o bloco e Ctrl+Shift+] o desdobra
+  (ou clique na seta da margem) · Ctrl+F2 marca a linha; F2 e Shift+F2 vão aos marcadores.
+  O ícone ao lado do objeto, na Hierarquia, abre o script dele.
   Clique à esquerda do número da linha para um ponto de parada: o jogo
   pausa e F9, F10 e F11 percorrem os passos; F12 continua.
 
@@ -105,7 +110,7 @@ Build
   A primeira compilação demora alguns minutos.";
 
 /// A seção dos scripts do guia do projeto, para não haver duas cópias.
-fn api_dos_scripts() -> &'static str {
+pub(super) fn api_dos_scripts() -> &'static str {
     let guia = include_str!("../../AGENTS.md");
     let secao = guia.split("## API dos scripts").nth(1).unwrap_or_default();
     secao.split("\n## ").next().unwrap_or_default().trim()
@@ -304,6 +309,8 @@ pub fn desenhar(
                         ui.end_row();
                     });
                     tema::linha(ui);
+                    scripts_globais(ui, &mut c.scripts_globais, projeto);
+                    tema::linha(ui);
                     mapa_de_entrada(ui, &mut c.acoes);
                     ui.horizontal(|ui| {
                         if ui.button("Salvar").clicked() {
@@ -358,6 +365,57 @@ pub fn desenhar(
         *janela = Janela::Nenhuma;
     }
     resposta
+}
+
+/// Scripts sem objeto, na ordem em que rodam.
+fn scripts_globais(ui: &mut egui::Ui, globais: &mut Vec<String>, projeto: &Projeto) {
+    ui.label(tema::titulo("Scripts globais"));
+    ui.weak("Valem em todas as cenas. Os valores deles: jogo.global.nome.");
+    let mut remover = None;
+    let mut subir = None;
+    egui::ScrollArea::vertical()
+        .id_salt("scripts_globais")
+        .max_height(110.0)
+        .show(ui, |ui| {
+            for (i, arquivo) in globais.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("✖").on_hover_text("Tirar").clicked() {
+                        remover = Some(i);
+                    }
+                    let subindo = egui::Button::new("⏶").small();
+                    if ui
+                        .add_enabled(i > 0, subindo)
+                        .on_hover_text("Rodar antes")
+                        .clicked()
+                    {
+                        subir = Some(i);
+                    }
+                    ui.label(arquivo);
+                });
+            }
+        });
+    if let Some(i) = subir {
+        globais.swap(i - 1, i);
+    }
+    if let Some(i) = remover {
+        globais.remove(i);
+    }
+    ui.menu_button("+ Script global", |ui| {
+        let livres: Vec<String> = projeto
+            .todos(Item::Script)
+            .into_iter()
+            .filter(|s| !globais.contains(s))
+            .collect();
+        if livres.is_empty() {
+            ui.weak("Crie um script em Assets > Criar.");
+        }
+        for arquivo in livres {
+            if ui.button(&arquivo).clicked() {
+                globais.push(arquivo);
+                ui.close();
+            }
+        }
+    });
 }
 
 /// As ações que os scripts consultam em `jogo.acao.nome`.

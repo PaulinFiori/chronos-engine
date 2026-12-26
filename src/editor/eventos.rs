@@ -101,6 +101,9 @@ impl Painel {
             }
         }
         eventos.extend(DA_ENGINE.map(|(e, n)| (e.to_string(), n.to_string())));
+        if objeto.9.is_some() {
+            eventos.push(("ao_terminar_som".into(), "Som terminou".into()));
+        }
         for acao in acoes {
             eventos.push((
                 format!("ao_apertar:{}", acao.nome),

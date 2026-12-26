@@ -1,10 +1,12 @@
 //! Editor: menus e barra no topo; o resto são painéis encaixáveis (`paineis.rs`).
 
+mod ajuda;
 mod alcas;
 mod arquivos;
 mod arrastar;
 mod barra;
 mod completar;
+mod dobras;
 mod eventos;
 mod externo;
 mod hierarquia;
@@ -44,7 +46,7 @@ use crate::{
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
     exportar,
-    fisica::Fisica,
+    fisica::{Fisica, Mundo},
     jogo::{Jogo, Modo},
     logica::Logica,
     parentesco::Pai,
@@ -136,6 +138,7 @@ struct Estado<'w, 's> {
     console: ResMut<'w, Console>,
     versao: ResMut<'w, VersaoDosMateriais>,
     scripts: ResMut<'w, Scripts>,
+    mundo: ResMut<'w, Mundo>,
     preparado: Local<'s, bool>,
     /// O tema desta sessão: o gravado, ou o de `CHRONOS_TEMA` até trocarem.
     tema: Local<'s, tema::Tema>,
@@ -260,6 +263,32 @@ fn desenhar_editor(
             .and_then(|v| v.parse().ok())
         {
             estado.codigo.marcar_ponto(linha);
+        }
+        // `CHRONOS_JANELA=configuracoes` abre uma janela de menu.
+        if std::env::var("CHRONOS_JANELA").is_ok_and(|n| n == "configuracoes") {
+            *estado.janela = janelas::Janela::Configuracoes(estado.config.clone());
+        }
+        // `CHRONOS_MARCADOR=3`, `CHRONOS_BUSCAR=obj` e `CHRONOS_AJUDA=raio`, no
+        // painel Script.
+        if let Some(linha) = std::env::var("CHRONOS_MARCADOR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            estado.codigo.marcar_linha(linha);
+        }
+        if let Some(linha) = std::env::var("CHRONOS_DOBRAR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            estado.codigo.dobrar_linha(linha);
+        }
+        if let Ok(texto) = std::env::var("CHRONOS_BUSCAR") {
+            estado.codigo.procurar_por(&texto, &estado.projeto);
+            estado.layout.mostrar(Painel::Script);
+        }
+        if let Ok(nome) = std::env::var("CHRONOS_AJUDA") {
+            estado.codigo.mostrar_ajuda(nome);
+            estado.layout.mostrar(Painel::Script);
         }
         if std::env::var_os("CHRONOS_JOGAR").is_some() {
             comando = Some(Comando::Jogar);
@@ -428,6 +457,7 @@ fn desenhar_editor(
         desfazer: editando && estado.historico.pode_desfazer(),
         refazer: editando && estado.historico.pode_refazer(),
         colar: !estado.copiados.is_empty(),
+        colisores_no_play: estado.preferencias.colisores_no_play,
         construindo: estado.build.is_some(),
         selecionado: !estado.selecionado.vazio(),
         objeto,
@@ -550,7 +580,10 @@ fn desenhar_editor(
             });
         }
         Painel::Inspetor => {
-            ui.add_enabled_ui(editando, |ui| {
+            // No Play os objetos continuam editáveis; os arquivos, não.
+            let arquivo_aberto =
+                estado.selecionado.vazio() && estado.painel.selecionado().is_some();
+            ui.add_enabled_ui(editando || !arquivo_aberto, |ui| {
                 // Sem objeto selecionado, o inspetor mostra o arquivo escolhido no Projeto.
                 if estado.selecionado.vazio() && estado.painel.selecionado().is_some() {
                     let pedido = arquivos::inspecionar(
@@ -565,14 +598,37 @@ fn desenhar_editor(
                     }
                 } else {
                     let area = ui.clip_rect();
+                    let alvos = estado.selecionado.todos();
+                    let antes: Vec<(Entity, Vec3)> = cena
+                        .p1()
+                        .iter_many(alvos)
+                        .flatten()
+                        .map(|o| (o.0, o.3.translation))
+                        .collect();
+                    let play = match estado.selecionado.principal() {
+                        Some(e) if !editando => Some(estado.mundo.estados.entry(e).or_default()),
+                        _ => None,
+                    };
                     let fonte = inspetor::desenhar(
                         ui,
                         &mut commands,
                         &mut cena.p1(),
-                        estado.selecionado.todos(),
+                        alvos,
                         &mut estado.angulos,
                         &estado.projeto,
+                        play,
                     );
+                    if !editando {
+                        let objetos = cena.p1();
+                        for (entidade, posicao) in antes {
+                            if objetos
+                                .get(entidade)
+                                .is_ok_and(|o| o.3.translation != posicao)
+                            {
+                                estado.mundo.teleportar(entidade);
+                            }
+                        }
+                    }
                     let arrastado = arrastar::arrastado(ui.ctx()).filter(|_| editando);
                     let alvos = estado.selecionado.todos();
                     if let Some((item, caminho)) = arrastado {
@@ -878,6 +934,12 @@ fn desenhar_editor(
             Pedido::Tema(novo) => {
                 *estado.tema = novo;
                 estado.preferencias.tema = novo;
+                if let Err(erro) = estado.preferencias.gravar() {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                }
+            }
+            Pedido::ColisoresNoPlay(mostrar) => {
+                estado.preferencias.colisores_no_play = mostrar;
                 if let Err(erro) = estado.preferencias.gravar() {
                     estado.console.escrever(format!("Erro: {erro}"));
                 }

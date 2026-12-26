@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use bevy::time::TimeUpdateStrategy;
+use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
 use super::*;
 use crate::cena::Tipo;
@@ -619,4 +619,266 @@ fn ponto_de_parada_pausa_o_jogo_e_guarda_os_passos() {
             .contains(&("b".into(), "2".into()))
     );
     assert_eq!(posicao(&app, a).x, 2.0);
+}
+
+fn configurar_globais(app: &mut App, arquivos: &[(&str, &str)]) {
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    for (nome, codigo) in arquivos {
+        std::fs::write(raiz.join(nome), codigo).unwrap();
+    }
+    app.insert_resource(ConfigDoProjeto {
+        scripts_globais: arquivos.iter().map(|a| a.0.to_string()).collect(),
+        ..default()
+    });
+}
+
+fn do_global(app: &App, nome: &str) -> String {
+    app.world().resource::<Scripts>().global(nome)
+}
+
+#[test]
+fn globais_rodam_antes_e_sao_lidos_e_mudados_por_qualquer_script() {
+    let mut app = app("globais");
+    configurar_globais(
+        &mut app,
+        &[(
+            "placar.rhai",
+            "fn variaveis() { #{ pontos: 10, lista: \"\" } }
+             fn ao_iniciar(obj) { obj.quadros = 0; a_cada(0.1, \"tique\"); }
+             fn atualizar(obj, dt, jogo) { obj.quadros += 1; jogo.global.lista += \"g\"; }
+             fn tique(obj) { obj.tiques = if obj.tiques == () { 1 } else { obj.tiques + 1 }; }",
+        )],
+    );
+    let a = cubo(&mut app, "A", Vec3::ZERO, None);
+    script(
+        &mut app,
+        a,
+        "a.rhai",
+        "fn atualizar(obj, dt, jogo) {
+             jogo.global.pontos += 1;
+             jogo.global.lista += \"o\";
+             obj.x = jogo.global.quadros;
+             obj
+         }",
+    );
+    jogar(&mut app, 30);
+    let quadros: i64 = do_global(&app, "quadros").parse().unwrap();
+    assert!(quadros >= 28, "{quadros}");
+    assert_eq!(do_global(&app, "pontos"), (10 + quadros).to_string());
+    assert!(do_global(&app, "lista").starts_with("gogo"));
+    assert!(posicao(&app, a).x >= 27.0);
+    assert!(do_global(&app, "tiques").parse::<i64>().unwrap() >= 3);
+    sem_erros(&app);
+
+    // Cada Play começa do zero.
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Editando;
+    app.update();
+    jogar(&mut app, 2);
+    assert!(do_global(&app, "pontos").parse::<i64>().unwrap() <= 12);
+}
+
+/// Como o `app`, mas com a cena lida de arquivo, para o Parar restaurar.
+fn app_com_cena(pasta: &str, cenas: &[(&str, &str)]) -> App {
+    let raiz = std::env::temp_dir().join(format!("chronos-cena-{}-{pasta}", std::process::id()));
+    std::fs::create_dir_all(raiz.join("cenas")).unwrap();
+    for (nome, texto) in cenas {
+        std::fs::write(raiz.join(nome), texto).unwrap();
+    }
+    let primeira = raiz.join(cenas[0].0);
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ))
+    .init_resource::<Assets<StandardMaterial>>()
+    .init_resource::<ButtonInput<KeyCode>>()
+    .insert_resource(Projeto { raiz })
+    .add_plugins((crate::cena::CenaPlugin, JogoPlugin, FisicaPlugin))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1.0 / 60.0,
+    )));
+    app.world_mut()
+        .resource_mut::<crate::cena::ArquivoDaCena>()
+        .caminho = primeira;
+    app.finish();
+    app.cleanup();
+    app.update();
+    app
+}
+
+const CENA_A: &str = "(objetos: [
+    (nome: \"Camera\", tipo: Camera),
+    (nome: \"A\", tipo: Vazio, scripts: [\"a.rhai\"]),
+])";
+const CENA_B: &str = "(objetos: [
+    (nome: \"Camera\", tipo: Camera),
+    (nome: \"B\", tipo: Vazio, scripts: [\"b.rhai\"]),
+    (nome: \"Filho\", pai: Some(1), tipo: Vazio),
+])";
+
+#[test]
+fn trocar_cena_descarta_timers_e_estado_e_o_parar_volta() {
+    let mut app = app_com_cena("troca", &[("cenas/a.ron", CENA_A), ("cenas/b.ron", CENA_B)]);
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    std::fs::write(
+        raiz.join("a.rhai"),
+        "fn ao_iniciar(obj) { obj.x = 7.0; depois(0.5, \"velho\"); obj }
+         fn velho(obj) { print(\"timer antigo\"); obj }
+         fn atualizar(obj, dt, jogo) {
+             jogo.global.pontos += 1;
+             if jogo.global.pontos == 3 { trocar_cena(\"cenas/b.ron\"); }
+             obj
+         }",
+    )
+    .unwrap();
+    std::fs::write(
+        raiz.join("b.rhai"),
+        "fn ao_iniciar(obj) { print(\"novo \" + obj.x); obj }",
+    )
+    .unwrap();
+    configurar_globais(&mut app, &[("g.rhai", "fn variaveis() { #{ pontos: 0 } }")]);
+    let salva = app
+        .world()
+        .resource::<crate::cena::ArquivoDaCena>()
+        .salvo
+        .clone();
+    let antes = app
+        .world_mut()
+        .run_system_once(|o: crate::cena::DadosDaCena| crate::cena::capturar(&o))
+        .unwrap();
+    app.world_mut()
+        .resource_mut::<Jogo>()
+        .iniciar(antes.clone());
+    for _ in 0..60 {
+        app.update();
+    }
+    assert_eq!(nomes(&mut app), ["B", "Camera", "Filho"]);
+    assert_eq!(do_global(&app, "pontos"), "3");
+    let console = app.world().resource::<Console>().0.join("\n");
+    assert!(console.contains("B: novo 0"), "{console}");
+    assert!(!console.contains("timer antigo"), "{console}");
+    sem_erros(&app);
+
+    app.world_mut()
+        .run_system_once(
+            |mut jogo: ResMut<Jogo>, mut pedidos: MessageWriter<PedidoDeCena>| {
+                jogo.parar(&mut pedidos);
+            },
+        )
+        .unwrap();
+    app.update();
+    let depois = app
+        .world_mut()
+        .run_system_once(|o: crate::cena::DadosDaCena| crate::cena::capturar(&o))
+        .unwrap();
+    assert_eq!(depois, antes);
+    let arquivo = app.world().resource::<crate::cena::ArquivoDaCena>();
+    assert_eq!(arquivo.salvo, salva);
+    assert!(arquivo.caminho.ends_with("cenas/a.ron"));
+}
+
+#[test]
+fn trocar_para_cena_que_nao_existe_so_avisa() {
+    let mut app = app("sem-cena");
+    let a = cubo(&mut app, "A", Vec3::ZERO, None);
+    script(
+        &mut app,
+        a,
+        "a.rhai",
+        "fn ao_iniciar(obj) { trocar_cena(\"cenas/nada.ron\"); obj }",
+    );
+    jogar(&mut app, 5);
+    assert_eq!(nomes(&mut app), ["A"]);
+    let console = app.world().resource::<Console>().0.join("\n");
+    assert!(
+        console.contains("Erro ao trocar para cenas/nada.ron"),
+        "{console}"
+    );
+}
+
+#[test]
+fn o_fim_do_som_chama_o_script_e_as_ligacoes() {
+    let mut app = app("fim-do-som");
+    let radio = cubo(&mut app, "Radio", Vec3::ZERO, None);
+    let luz = cubo(&mut app, "Luz", Vec3::X * 5.0, None);
+    script(
+        &mut app,
+        radio,
+        "radio.rhai",
+        "fn ao_terminar_som(obj) { print(\"acabou\"); obj }",
+    );
+    script(
+        &mut app,
+        luz,
+        "luz.rhai",
+        "fn acender(obj, outro) { print(\"acesa por \" + outro); obj }",
+    );
+    app.world_mut().entity_mut(radio).insert(Logica {
+        eventos: vec![Ligacao {
+            evento: "ao_terminar_som".into(),
+            alvo: "Luz".into(),
+            funcao: "acender".into(),
+            args: Vec::new(),
+        }],
+        ..default()
+    });
+    jogar(&mut app, 2);
+    app.world()
+        .resource::<Scripts>()
+        .pedir(crate::scripts::Pedido::SomTerminou(radio));
+    jogar(&mut app, 2);
+    let console = app.world().resource::<Console>().0.join("\n");
+    assert!(console.contains("Radio: acabou"), "{console}");
+    assert!(console.contains("Luz: acesa por Radio"), "{console}");
+    sem_erros(&app);
+}
+
+#[test]
+fn mudar_a_escala_ou_a_fisica_no_play_refaz_o_corpo() {
+    let mut app = app("remontar");
+    let piso = chao(&mut app);
+    let solto = cubo(&mut app, "Caixa", Vec3::Y * 2.0, Some(Corpo::default()));
+    let preso = cubo(
+        &mut app,
+        "Presa",
+        Vec3::new(8.0, 5.0, 0.0),
+        Some(Corpo::default()),
+    );
+    app.world_mut()
+        .get_mut::<Fisica>(preso)
+        .unwrap()
+        .juntas
+        .push(Junta {
+            tipo: TipoDeJunta::Fixa,
+            com: None,
+            ancora: (0.0, 0.0, 0.0),
+        });
+    jogar(&mut app, 120);
+    assert!((posicao(&app, solto).y - 0.5).abs() < 0.03);
+
+    app.world_mut().get_mut::<Transform>(solto).unwrap().scale = Vec3::splat(3.0);
+    app.world_mut().get_mut::<Transform>(preso).unwrap().scale = Vec3::splat(2.0);
+    jogar(&mut app, 180);
+    assert!(
+        (posicao(&app, solto).y - 1.5).abs() < 0.05,
+        "{}",
+        posicao(&app, solto)
+    );
+    // A junta foi refeita com o corpo novo.
+    assert!(
+        (posicao(&app, preso).y - 5.0).abs() < 0.1,
+        "{}",
+        posicao(&app, preso)
+    );
+
+    // Sem o colisor do chão, a caixa cai.
+    app.world_mut()
+        .get_mut::<Fisica>(piso)
+        .unwrap()
+        .colisores
+        .clear();
+    jogar(&mut app, 120);
+    assert!(posicao(&app, solto).y < 0.0, "{}", posicao(&app, solto));
 }

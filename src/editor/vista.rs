@@ -16,7 +16,7 @@ use super::{
 use crate::{
     cena::{Limites, NaCena, Tipo},
     config::Preferencias,
-    fisica::{Fisica, Forma},
+    fisica::{Colisor, Fisica, Forma},
     jogo::Jogo,
     projeto::Item,
 };
@@ -379,6 +379,26 @@ pub fn desenhar_guias(
     fisicas: Query<&Fisica>,
     limites: Query<&Limites>,
 ) {
+    // No Play os colisores de todos aparecem nas duas abas, se pedido.
+    let todos = jogo.rodando() && preferencias.colisores_no_play;
+    if todos {
+        for (entidade, transform, tipo) in &objetos {
+            let Ok(fisica) = fisicas.get(entidade) else {
+                continue;
+            };
+            desenhar_colisores(&mut frente, transform, fisica);
+            // O colisor de malha tem a forma do objeto: mostra a caixa dele.
+            let de_malha = |c: &Colisor| matches!(c.forma, Forma::Malha { .. });
+            if fisica.colisores.iter().any(de_malha)
+                && let Some(caixa) = caixa(tipo, limites.get(entidade).ok())
+            {
+                let cantos = cantos(transform, caixa);
+                for (a, b) in arestas() {
+                    frente.line(cantos[a], cantos[b], VERDE_DO_COLISOR);
+                }
+            }
+        }
+    }
     if *aba != Aba::Cena {
         return;
     }
@@ -390,7 +410,7 @@ pub fn desenhar_guias(
     }
     for (entidade, transform, tipo) in &objetos {
         let marcado = selecionado.contem(entidade);
-        if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado) {
+        if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado && !todos) {
             desenhar_colisores(&mut frente, transform, fisica);
         }
         if !marcado {
@@ -410,9 +430,11 @@ pub fn desenhar_guias(
     }
 }
 
+const VERDE_DO_COLISOR: Color = Color::srgb(0.35, 0.95, 0.45);
+
 /// Contorno verde dos colisores, como na Unity.
 fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica: &Fisica) {
-    let verde = Color::srgb(0.35, 0.95, 0.45);
+    let verde = VERDE_DO_COLISOR;
     let escala = transform.scale.abs();
     let horizontal = escala.x.max(escala.z);
     let em = |centro: Vec3| {
@@ -445,8 +467,10 @@ fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica
             Forma::Malha { .. } => {}
         }
     }
+    // A cápsula do personagem usa as medidas dele, sem a escala.
     if let Some(p) = fisica.personagem {
-        gizmos.primitive_3d(&capsula(p.raio, p.altura), em(Vec3::ZERO), verde);
+        let forma = Capsule3d::new(p.raio, (p.altura - 2.0 * p.raio).max(0.0));
+        gizmos.primitive_3d(&forma, em(Vec3::ZERO), verde);
     }
     for junta in &fisica.juntas {
         gizmos.sphere(em(junta.ancora.into()), 0.08, Color::srgb(1.0, 0.9, 0.2));

@@ -45,6 +45,7 @@ pub enum Pedido {
     Configuracoes,
     Build,
     FonteDeAudio,
+    ColisoresNoPlay(bool),
 }
 
 /// O que decide quais itens estão ligados.
@@ -54,6 +55,7 @@ pub struct Contexto<'a> {
     pub desfazer: bool,
     pub refazer: bool,
     pub colar: bool,
+    pub colisores_no_play: bool,
     /// Há um build compilando.
     pub construindo: bool,
     /// Há objetos selecionados.
@@ -213,6 +215,10 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                 }
             }
             ui.separator();
+            let mut colisores = c.colisores_no_play;
+            if ui.checkbox(&mut colisores, "Colisores no Play").changed() {
+                *s = Some(Pedido::ColisoresNoPlay(colisores));
+            }
             item(ui, true, "Ir para Projeto", "", Pedido::MostrarProjeto, s);
             item(ui, true, "Ir para Console", "", Pedido::MostrarConsole, s);
             item(ui, true, "Restaurar layout", "", Pedido::RestaurarLayout, s);

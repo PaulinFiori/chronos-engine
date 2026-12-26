@@ -17,6 +17,7 @@ use crate::{
     fisica::Mundo,
     jogo::{Jogo, Modo},
     projeto::Projeto,
+    scripts::{Pedido, Scripts},
 };
 
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -47,6 +48,7 @@ struct Som(Entity);
 #[derive(Default)]
 struct Estado {
     tocando_o_jogo: bool,
+    cenas_trocadas: u32,
     carregados: HashMap<String, Option<Handle<AudioSource>>>,
 }
 
@@ -82,6 +84,7 @@ fn tocar(
     mut fontes: ResMut<Assets<AudioSource>>,
     objetos: Query<(Entity, &Audio)>,
     sons: Query<(Entity, &Som, Option<&AudioSink>)>,
+    scripts: Res<Scripts>,
     mut estado: Local<Estado>,
 ) {
     if !jogo.rodando() {
@@ -102,6 +105,15 @@ fn tocar(
         }
     }
 
+    // Na cena nova, o que era da antiga cala e o "ao iniciar" vale de novo.
+    if std::mem::replace(&mut estado.cenas_trocadas, jogo.cenas_trocadas) != jogo.cenas_trocadas {
+        for (som, ..) in &sons {
+            commands.entity(som).despawn();
+        }
+        estado.tocando_o_jogo = false;
+        return;
+    }
+
     let inicio = !std::mem::replace(&mut estado.tocando_o_jogo, true);
     for (objeto, audio) in &objetos {
         let pedido = mundo.estados.get_mut(&objeto).and_then(|e| e.som.take());
@@ -111,6 +123,14 @@ fn tocar(
             for (som, dono, _) in &sons {
                 if dono.0 == objeto {
                     commands.entity(som).despawn();
+                }
+            }
+        } else {
+            // Só o fim natural avisa: `parar_som` passa pelo caso de cima.
+            for (som, dono, saida) in &sons {
+                if dono.0 == objeto && saida.is_some_and(AudioSinkPlayback::empty) {
+                    commands.entity(som).despawn();
+                    scripts.pedir(Pedido::SomTerminou(objeto));
                 }
             }
         }
@@ -133,7 +153,8 @@ fn tocar(
         let modo = if audio.repetir {
             PlaybackMode::Loop
         } else {
-            PlaybackMode::Despawn
+            // Quem descarta é este sistema, para avisar que terminou.
+            PlaybackMode::Once
         };
         commands.spawn((
             Som(objeto),

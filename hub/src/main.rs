@@ -1,7 +1,9 @@
 //! Chronos Hub: a lista de projetos e de editores. Abrir um projeto inicia o
 //! editor da versão dele, apontando para a pasta.
 
+mod baixar;
 mod dados;
+mod versoes;
 // O tema é o do editor; o Hub não usa todas as peças.
 #[allow(dead_code)]
 #[path = "../../src/editor/tema.rs"]
@@ -15,6 +17,7 @@ use std::{
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
+    window::RequestRedraw,
     winit::WinitSettings,
 };
 use bevy_egui::{
@@ -60,6 +63,7 @@ struct Hub {
     /// Erro ou notícia da última ação.
     mensagem: String,
     abertos: Vec<Child>,
+    versoes: versoes::Versoes,
 }
 
 impl Hub {
@@ -77,14 +81,16 @@ impl Hub {
             Ok("editores") => Aba::Editores,
             _ => Aba::Projetos,
         };
-        Self {
+        let mut hub = Self {
             tema: Tema::do_ambiente().unwrap_or(lista.tema),
             lista,
             arquivo,
             aba,
             mensagem: aviso.unwrap_or_default(),
             ..default()
-        }
+        };
+        versoes::do_ambiente(&mut hub);
+        hub
     }
 
     fn gravar(&mut self) {
@@ -145,7 +151,7 @@ fn main() {
     .add_systems(Startup, |mut commands: Commands| {
         commands.spawn(Camera2d);
     })
-    .add_systems(Update, vigiar_editores)
+    .add_systems(Update, (vigiar_editores, acompanhar_downloads))
     .add_systems(EguiPrimaryContextPass, desenhar);
 
     // `CHRONOS_SCREENSHOT=hub.png` salva uma imagem e fecha.
@@ -182,6 +188,14 @@ fn vigiar_editores(mut hub: ResMut<Hub>) {
         });
     if let Some(status) = falha {
         hub.mensagem = format!("O editor saiu com erro ({status}).");
+    }
+}
+
+/// Com o índice ou um pacote a caminho, a tela precisa continuar se redesenhando.
+fn acompanhar_downloads(mut hub: ResMut<Hub>, mut redesenhar: MessageWriter<RequestRedraw>) {
+    if hub.versoes.ocupado() {
+        redesenhar.write(RequestRedraw);
+        versoes::acompanhar(&mut hub);
     }
 }
 
@@ -272,10 +286,11 @@ fn desenhar(
     janelas(ctx, &mut hub);
     if abrir.is_some_and(|indice| hub.abrir(indice)) {
         match hub.lista.ao_abrir {
-            AoAbrir::Minimizar => janela.set_minimized(true),
-            AoAbrir::Fechar => {
+            // Fechar agora interromperia o download.
+            AoAbrir::Fechar if !hub.versoes.ocupado() => {
                 sair.write(AppExit::Success);
             }
+            _ => janela.set_minimized(true),
         }
     }
     Ok(())
@@ -784,23 +799,19 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
         ui.add_space(16.0);
     });
 
-    if hub.lista.editores.is_empty() {
-        centralizar(ui, |ui| {
-            estado_vazio(
-                ui,
-                "Nenhum editor instalado",
-                "Instale um com: chronos_engine --instalar <pasta> ou adicione um executável.",
-            );
-        });
-        return;
-    }
-
     let (mut remover, mut padrao) = (None, None);
     egui::ScrollArea::vertical()
         .id_salt("lista_editores")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             centralizar(ui, |ui| {
+                if hub.lista.editores.is_empty() {
+                    estado_vazio(
+                        ui,
+                        "Nenhum editor instalado",
+                        "Baixe uma versão abaixo ou adicione um executável.",
+                    );
+                }
                 for editor in &hub.lista.editores {
                     let existe = editor.executavel.is_file();
                     let e_padrao = editor.versao == hub.lista.padrao;
@@ -875,6 +886,7 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
                         });
                     ui.add_space(8.0);
                 }
+                versoes::desenhar(ui, hub);
                 ui.add_space(16.0);
             });
         });

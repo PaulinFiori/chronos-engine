@@ -2,12 +2,13 @@
 
 use bevy::prelude::*;
 use bevy_egui::egui;
+use rhai::{Array, Dynamic};
 
 use super::inspetor::secao;
 use crate::{
     logica::{Logica, Valor},
     projeto::{Item, Projeto},
-    scripts::{Campo, Declaracao, declaracoes},
+    scripts::{Campo, Declaracao, DoObjeto, declaracoes, para_dynamic},
 };
 
 pub fn desenhar(
@@ -18,14 +19,12 @@ pub fn desenhar(
     scripts: &[String],
     projeto: &Projeto,
     nomes: &[String],
+    jogando: bool,
 ) {
     let mut logica = atual.cloned().unwrap_or_default();
-    let declaradas: Vec<Declaracao> = scripts
-        .iter()
-        .filter_map(|a| std::fs::read_to_string(projeto.raiz.join(a)).ok())
-        .flat_map(|codigo| declaracoes(&codigo))
-        .collect();
-    if !declaradas.is_empty() {
+    let declaradas = declaradas(scripts, projeto);
+    // No Play, os scripts já não leem daqui: valem as variáveis de `do_play`.
+    if !declaradas.is_empty() && !jogando {
         secao(ui, "Variáveis", |ui| {
             for declarada in &declaradas {
                 variavel(ui, &mut logica, declarada, projeto, nomes);
@@ -40,6 +39,82 @@ pub fn desenhar(
             commands.entity(entidade).insert(logica);
         }
     }
+}
+
+fn declaradas(scripts: &[String], projeto: &Projeto) -> Vec<Declaracao> {
+    scripts
+        .iter()
+        .filter_map(|a| std::fs::read_to_string(projeto.raiz.join(a)).ok())
+        .flat_map(|codigo| declaracoes(&codigo))
+        .collect()
+}
+
+/// As variáveis como estão agora no Play (o que os scripts puseram no `obj`).
+pub fn do_play(
+    ui: &mut egui::Ui,
+    estado: &mut DoObjeto,
+    scripts: &[String],
+    projeto: &Projeto,
+    nomes: &[String],
+) {
+    if estado.variaveis.is_empty() {
+        return;
+    }
+    let declaradas = declaradas(scripts, projeto);
+    secao(ui, "Variáveis no Play", |ui| {
+        for (nome, atual) in estado.variaveis.iter_mut() {
+            let declarada = declaradas.iter().find(|d| d.nome == nome.as_str());
+            ui.horizontal(|ui| {
+                ui.label(nome.as_str());
+                let Some((mut valor, declarada)) = editavel(nome, atual, declarada) else {
+                    ui.monospace(format!("{atual:?}"));
+                    return;
+                };
+                let antes = valor.clone();
+                campo(ui, &mut valor, &declarada, projeto, nomes);
+                if valor != antes {
+                    *atual = para_dynamic(&valor);
+                }
+            });
+        }
+    });
+}
+
+/// O valor de uma variável como o Inspetor edita. `None` só dá para ver.
+fn editavel(
+    nome: &str,
+    atual: &Dynamic,
+    declarada: Option<&Declaracao>,
+) -> Option<(Valor, Declaracao)> {
+    let cor = || {
+        let lista = atual.read_lock::<Array>()?;
+        let canal = |i: usize| u8::try_from(lista.get(i)?.as_int().ok()?).ok();
+        (lista.len() == 3).then_some(())?;
+        Some(Valor::Cor(canal(0)?, canal(1)?, canal(2)?))
+    };
+    let valor = if let Ok(b) = atual.as_bool() {
+        Valor::Logico(b)
+    } else if let Ok(n) = atual.as_int() {
+        Valor::Inteiro(n)
+    } else if let Ok(n) = atual.as_float() {
+        Valor::Numero(n)
+    } else if let Ok(texto) = atual.clone().into_string() {
+        Valor::Texto(texto)
+    } else if declarada.is_some_and(|d| matches!(d.padrao, Valor::Cor(..))) {
+        cor()?
+    } else {
+        return None;
+    };
+    // O tipo pode ter mudado no meio do Play: aí o campo especial não serve.
+    let declarada = declarada
+        .filter(|d| std::mem::discriminant(&d.padrao) == std::mem::discriminant(&valor))
+        .cloned()
+        .unwrap_or_else(|| Declaracao {
+            nome: nome.to_string(),
+            padrao: valor.clone(),
+            campo: Campo::Simples,
+        });
+    Some((valor, declarada))
 }
 
 fn variavel(
@@ -166,4 +241,26 @@ fn grupos(ui: &mut egui::Ui, entidade: Entity, grupos: &mut Vec<String>) {
         novo.clear();
     }
     ui.data_mut(|d| d.insert_temp(id, novo));
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn as_variaveis_do_play_viram_campos_do_tipo_certo() {
+        let de = |v: Dynamic, d: Option<&Declaracao>| editavel("a", &v, d).map(|v| v.0);
+        assert_eq!(de(2_i64.into(), None), Some(Valor::Inteiro(2)));
+        assert_eq!(de(true.into(), None), Some(Valor::Logico(true)));
+        assert_eq!(de("oi".into(), None), Some(Valor::Texto("oi".into())));
+        let cor = para_dynamic(&Valor::Cor(1, 2, 3));
+        assert_eq!(de(cor.clone(), None), None);
+        let declarada = Declaracao {
+            nome: "a".into(),
+            padrao: Valor::Cor(0, 0, 0),
+            campo: Campo::Simples,
+        };
+        assert_eq!(de(cor, Some(&declarada)), Some(Valor::Cor(1, 2, 3)));
+        assert_eq!(de(Dynamic::UNIT, None), None);
+    }
 }

@@ -7,7 +7,7 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-const DA_ENGINE: [&str; 27] = [
+pub const DA_ENGINE: [&str; 29] = [
     "atualizar",
     "ao_iniciar",
     "ao_destruir",
@@ -15,6 +15,8 @@ const DA_ENGINE: [&str; 27] = [
     "ao_sair_colisao",
     "ao_entrar_gatilho",
     "ao_sair_gatilho",
+    "ao_terminar_som",
+    "trocar_cena",
     "variaveis",
     "raio",
     "escala_do_tempo",
@@ -62,7 +64,8 @@ const DO_OBJ: [&str; 24] = [
     "destruir",
     "nome",
 ];
-const DO_JOGO: [&str; 9] = [
+const DO_JOGO: [&str; 10] = [
+    "global",
     "dt_real",
     "tecla",
     "apertou",
@@ -123,6 +126,16 @@ pub fn sugerir(
             lista
         }
         Some("jogo") => textos(&DO_JOGO),
+        // Os valores globais que este script já usa.
+        Some("jogo.global") => texto
+            .match_indices("global.")
+            .map(|(i, m)| {
+                texto[i + m.len()..]
+                    .chars()
+                    .take_while(|&c| letra(c))
+                    .collect()
+            })
+            .collect(),
         Some("jogo.tecla" | "jogo.apertou") => TECLAS.iter().map(|t| t.0.to_string()).collect(),
         Some("jogo.acao" | "jogo.apertou_acao" | "jogo.soltou_acao") => acoes.to_vec(),
         Some("jogo.mouse") => textos(&DO_MOUSE),

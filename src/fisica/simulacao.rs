@@ -35,6 +35,8 @@ struct Ligacao {
     colisores: Vec<(Entity, Colisor, Collider)>,
     personagem: Option<Personagem>,
     travar_posicao: (bool, bool, bool),
+    /// Com o que o corpo foi montado; mudou no Inspetor, monta de novo.
+    origem: (Fisica, Vec3, Tipo),
     /// Como a física deixou o objeto. Se ele mudou depois, foi um script.
     ultima: Transform,
 }
@@ -50,6 +52,19 @@ pub struct Mundo {
     pub estados: HashMap<Entity, DoObjeto>,
     /// Pares (objeto, outro, é gatilho) que se tocavam no quadro anterior.
     toques: BTreeSet<(Entity, Entity, bool)>,
+}
+
+impl Mundo {
+    /// Descarta corpos, juntas e o estado de todos os objetos (troca de cena).
+    pub fn recomecar(&mut self, commands: &mut Commands) {
+        for ligacao in &self.ligacoes {
+            commands.entity(ligacao.corpo).despawn();
+        }
+        for (entidade, _) in &self.extras {
+            commands.entity(*entidade).despawn();
+        }
+        *self = Self::default();
+    }
 }
 
 pub struct FisicaPlugin;
@@ -78,13 +93,7 @@ fn desmontar(mut commands: Commands, jogo: Res<Jogo>, mut mundo: ResMut<Mundo>) 
     if jogo.rodando() || !mundo.ativo {
         return;
     }
-    for ligacao in &mundo.ligacoes {
-        commands.entity(ligacao.corpo).despawn();
-    }
-    for (entidade, _) in &mundo.extras {
-        commands.entity(*entidade).despawn();
-    }
-    *mundo = Mundo::default();
+    mundo.recomecar(&mut commands);
 }
 
 /// Medidas do colisor já com a escala do objeto.
@@ -181,6 +190,7 @@ fn montar(
             !solta
         });
     }
+    let mut mantidas = desmontar_mudados(&mut commands, &mut mundo, &cena);
     let montados: HashSet<Entity> = mundo.ligacoes.iter().map(|l| l.objeto).collect();
     if cena.iter().all(|item| montados.contains(&item.0)) {
         return;
@@ -276,14 +286,19 @@ fn montar(
             tipo: tipo_do_corpo,
             colisores,
             personagem: fisica.personagem,
+            origem: ((*fisica).clone(), escala, (*tipo).clone()),
             travar_posicao: fisica
                 .corpo
                 .map_or((false, false, false), |c| c.travar_posicao),
             ultima: **transform,
         });
         let velocidade = fisica.corpo.filter(|_| dinamico);
-        mundo.estados.entry(*objeto).or_default().velocidade =
-            velocidade.map_or(Vec3::ZERO, |c| c.velocidade_inicial.into());
+        let mantida = mantidas.remove(objeto);
+        if let Some(mantida) = mantida.filter(|_| dinamico) {
+            commands.entity(corpo).insert(LinearVelocity(mantida));
+        }
+        mundo.estados.entry(*objeto).or_default().velocidade = mantida
+            .unwrap_or_else(|| velocidade.map_or(Vec3::ZERO, |c| c.velocidade_inicial.into()));
     }
 
     for (objeto, _, _, transform, _, fisica, _) in lista.iter().filter(novos) {
@@ -316,7 +331,7 @@ fn montar(
                             Rotation::default(),
                         ))
                         .id();
-                    mundo.extras.push((fixo, None));
+                    mundo.extras.push((fixo, Some([meu, meu])));
                     (fixo, ancora)
                 }
             };
@@ -370,6 +385,72 @@ fn montar(
             let id = nova.id();
             mundo.extras.push((id, Some([outro, meu])));
         }
+    }
+}
+
+/// Descarta os corpos de quem teve a física, a escala ou a forma mudada, e os
+/// de quem está preso a eles por junta. Devolve as velocidades, para continuarem.
+fn desmontar_mudados(
+    commands: &mut Commands,
+    mundo: &mut Mundo,
+    cena: &ParaMontar,
+) -> HashMap<Entity, Vec3> {
+    let mut velhos: HashSet<Entity> = mundo
+        .ligacoes
+        .iter()
+        .filter(|l| {
+            cena.get(l.objeto)
+                .is_ok_and(|(_, _, _, transform, tipo, fisica, _)| {
+                    let (antes, escala, forma) = &l.origem;
+                    antes != fisica || *escala != transform.scale || forma != tipo
+                })
+        })
+        .map(|l| l.corpo)
+        .collect();
+    let mut mantidas = HashMap::new();
+    if velhos.is_empty() {
+        return mantidas;
+    }
+    // Cada junta guarda (outro, meu): refazer o outro obriga a refazer o meu.
+    loop {
+        let presos: Vec<Entity> = mundo
+            .extras
+            .iter()
+            .filter_map(|(_, corpos)| *corpos)
+            .filter(|[outro, meu]| velhos.contains(outro) && !velhos.contains(meu))
+            .map(|[_, meu]| meu)
+            .filter(|meu| mundo.ligacoes.iter().any(|l| l.corpo == *meu))
+            .collect();
+        if presos.is_empty() {
+            break;
+        }
+        velhos.extend(presos);
+    }
+    mundo.extras.retain(|(entidade, corpos)| {
+        let solta = corpos.is_some_and(|c| velhos.contains(&c[1]));
+        if solta {
+            commands.entity(*entidade).despawn();
+        }
+        !solta
+    });
+    let estados = &mundo.estados;
+    mundo.ligacoes.retain(|l| {
+        let fica = !velhos.contains(&l.corpo);
+        if !fica {
+            commands.entity(l.corpo).despawn();
+            if let Some(estado) = estados.get(&l.objeto) {
+                mantidas.insert(l.objeto, estado.velocidade);
+            }
+        }
+        fica
+    });
+    mantidas
+}
+
+impl Mundo {
+    /// O Inspetor mudou a posição no Play: vai direto, sem colidir no caminho.
+    pub fn teleportar(&mut self, objeto: Entity) {
+        self.estados.entry(objeto).or_default().pedido.teleportar = true;
     }
 }
 

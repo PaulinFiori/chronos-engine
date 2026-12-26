@@ -8,11 +8,15 @@ use std::{
 
 use bevy_egui::egui::{
     self, FontId, Key, Modifiers,
-    text::{CCursor, CCursorRange, CharIndex, LayoutJob, TextFormat},
+    text::{CCursor, CCursorRange, CharIndex},
 };
 
-use super::{completar, realce, tema};
-use crate::{console::Console, projeto::Projeto, scripts::Parada};
+use super::{ajuda, completar, dobras, tema};
+use crate::{
+    console::Console,
+    projeto::{Item, Projeto},
+    scripts::Parada,
+};
 
 const RECUO: &str = "    ";
 
@@ -73,9 +77,42 @@ pub struct Editor {
     mostrar_substituir: bool,
     /// Linhas com ponto de parada, por script.
     pontos: HashMap<PathBuf, BTreeSet<usize>>,
+    /// Linhas marcadas, por script, para voltar a elas.
+    marcadores: HashMap<PathBuf, BTreeSet<usize>>,
+    /// Blocos dobrados, por script: a linha da chave que abre cada um.
+    dobras: HashMap<PathBuf, BTreeSet<usize>>,
+    /// A linha do cursor no último quadro, para saber de que lado ele veio.
+    ultimo_cursor_visivel: Option<usize>,
+    /// "Buscar nos arquivos"; `Some` mostra o painel.
+    procura: Option<Procura>,
+    /// A ajuda aberta com F1: (palavra, texto).
+    ajuda: Option<(String, String)>,
     /// O que o depurador gravou e em qual passo se está.
     parada: Option<(Parada, usize)>,
     sugestoes: Option<Sugestoes>,
+}
+
+/// Uma ocorrência achada nos arquivos.
+struct Achado {
+    caminho: PathBuf,
+    /// Como aparece na lista.
+    nome: String,
+    linha: usize,
+    /// Em caracteres, dentro da linha.
+    coluna: usize,
+    tamanho: usize,
+    trecho: String,
+}
+
+#[derive(Default)]
+struct Procura {
+    texto: String,
+    por: String,
+    /// `None` antes da primeira busca.
+    achados: Option<Vec<Achado>>,
+    /// (trechos, arquivos) à espera de confirmação para substituir.
+    confirmar: Option<(usize, usize)>,
+    focar: bool,
 }
 
 struct Sugestoes {
@@ -115,6 +152,24 @@ enum Acao {
     Substituir,
     Proximo,
     IrParaLinha,
+    Linhas(Operacao),
+    Procurar,
+    Ajuda,
+    Marcar,
+    MarcadorProximo,
+    MarcadorAnterior,
+    Dobrar,
+    Desdobrar,
+    DobrarTudo,
+    DesdobrarTudo,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Operacao {
+    Subir,
+    Descer,
+    Duplicar,
+    Apagar,
 }
 
 impl Editor {
@@ -281,6 +336,13 @@ impl Editor {
         let mut acao = atalhos(ui);
         self.menus(ui, projeto, console, &mut acao, &mut pedido);
         tema::linha(ui);
+        if matches!(acao, Some(Acao::Procurar)) {
+            self.procurar_nos_arquivos();
+        }
+        // Vale mesmo sem nenhum script aberto.
+        if let Some(novo) = self.painel_da_procura(ui, projeto, console) {
+            pedido = Some(novo);
+        }
         if self.abertos.is_empty() {
             ui.add_space(12.0);
             ui.vertical_centered(|ui| {
@@ -325,7 +387,20 @@ impl Editor {
                     self.ir_para = Some(String::new());
                     self.focar_barra = true;
                 }
-                Acao::Proximo | Acao::Comentar | Acao::Indentar | Acao::Desindentar => {}
+                Acao::Ajuda => self.abrir_ajuda(ui.ctx()),
+                Acao::Marcar => self.marcar(ui.ctx()),
+                Acao::MarcadorProximo => self.ir_ao_marcador(ui.ctx(), true),
+                Acao::MarcadorAnterior => self.ir_ao_marcador(ui.ctx(), false),
+                Acao::Proximo
+                | Acao::Comentar
+                | Acao::Indentar
+                | Acao::Desindentar
+                | Acao::Linhas(_)
+                | Acao::Procurar
+                | Acao::Dobrar
+                | Acao::Desdobrar
+                | Acao::DobrarTudo
+                | Acao::DesdobrarTudo => {}
             }
         }
         if self.abertos.is_empty() {
@@ -347,6 +422,9 @@ impl Editor {
                     self.codigo(ui, acao, contexto);
                 }
             });
+        if let Some(novo) = self.janela_de_ajuda(ui.ctx()) {
+            pedido = Some(novo);
+        }
         pedido
     }
 
@@ -461,14 +539,41 @@ impl Editor {
                 opcao(ui, aberto, "Indentar", "Tab", Acao::Indentar, acao);
                 let tecla = "Shift+Tab";
                 opcao(ui, aberto, "Desindentar", tecla, Acao::Desindentar, acao);
+                ui.separator();
+                for (texto, tecla, operacao) in [
+                    ("Mover linha para cima", "Alt+Cima", Operacao::Subir),
+                    ("Mover linha para baixo", "Alt+Baixo", Operacao::Descer),
+                    ("Duplicar linha", "Ctrl+Shift+D", Operacao::Duplicar),
+                    ("Apagar linha", "Ctrl+Shift+K", Operacao::Apagar),
+                ] {
+                    opcao(ui, aberto, texto, tecla, Acao::Linhas(operacao), acao);
+                }
+                ui.separator();
+                for (texto, tecla, dobra) in [
+                    ("Dobrar bloco", "Ctrl+Shift+[", Acao::Dobrar),
+                    ("Desdobrar bloco", "Ctrl+Shift+]", Acao::Desdobrar),
+                    ("Dobrar tudo", "", Acao::DobrarTudo),
+                    ("Desdobrar tudo", "", Acao::DesdobrarTudo),
+                ] {
+                    opcao(ui, aberto, texto, tecla, dobra, acao);
+                }
             });
             ui.menu_button("Pesquisar", |ui| {
                 opcao(ui, aberto, "Buscar", "Ctrl+F", Acao::Buscar, acao);
                 opcao(ui, aberto, "Próximo", "F3", Acao::Proximo, acao);
                 opcao(ui, aberto, "Substituir", "Ctrl+H", Acao::Substituir, acao);
+                ui.separator();
+                let nos_arquivos = "Buscar nos arquivos…";
+                opcao(ui, true, nos_arquivos, "Ctrl+Shift+F", Acao::Procurar, acao);
+                opcao(ui, aberto, "Ajuda da função", "F1", Acao::Ajuda, acao);
             });
             ui.menu_button("Ir para", |ui| {
                 opcao(ui, aberto, "Linha…", "Ctrl+L", Acao::IrParaLinha, acao);
+                ui.separator();
+                opcao(ui, aberto, "Marcar a linha", "Ctrl+F2", Acao::Marcar, acao);
+                let (proximo, anterior) = (Acao::MarcadorProximo, Acao::MarcadorAnterior);
+                opcao(ui, aberto, "Próximo marcador", "F2", proximo, acao);
+                opcao(ui, aberto, "Marcador anterior", "Shift+F2", anterior, acao);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("API dos scripts").clicked() {
@@ -679,6 +784,443 @@ impl Editor {
         });
     }
 
+    fn linha_do_cursor(&self, ctx: &egui::Context) -> Option<(PathBuf, usize)> {
+        let documento = self.abertos.get(self.atual)?;
+        let (_, cursor) = cursor_guardado(ctx, &documento.caminho)?;
+        let linha = linha_e_coluna(&documento.texto, cursor).0;
+        Some((documento.caminho.clone(), linha))
+    }
+
+    /// Dobrar e desdobrar pelo menu ou pelo teclado.
+    fn acao_de_dobra(&mut self, ctx: &egui::Context, id: egui::Id, acao: Option<Acao>) {
+        let Some(documento) = self.abertos.get(self.atual) else {
+            return;
+        };
+        let texto = &documento.texto;
+        let cursor = cursor_de(ctx, id).map_or(0, |c| c.1);
+        let linha = linha_e_coluna(texto, cursor).0;
+        let dobradas = self.dobras.entry(documento.caminho.clone()).or_default();
+        match acao {
+            Some(Acao::Dobrar) => {
+                // O bloco mais de dentro que ainda está aberto.
+                let bloco = dobras::blocos(texto)
+                    .into_iter()
+                    .rfind(|b| (b.0..=b.1).contains(&linha) && !dobradas.contains(&b.0));
+                if let Some((inicio, _)) = bloco {
+                    dobradas.insert(inicio);
+                    if linha > inicio {
+                        let fim = fim_da_linha(texto, inicio);
+                        selecionar(ctx, id, fim, fim);
+                    }
+                }
+            }
+            Some(Acao::Desdobrar) => desdobrar_linha(texto, dobradas, linha),
+            Some(Acao::DobrarTudo) => {
+                dobradas.extend(dobras::blocos(texto).into_iter().map(|b| b.0));
+                let dentro = dobras::escondidas(texto, dobradas)
+                    .into_iter()
+                    .find(|f| f.contains(&linha));
+                if let Some(faixa) = dentro {
+                    let fim = fim_da_linha(texto, faixa.start - 1);
+                    selecionar(ctx, id, fim, fim);
+                }
+            }
+            Some(Acao::DesdobrarTudo) => dobradas.clear(),
+            // A linha de uma dobra não anda sem o que está dentro dela.
+            Some(Acao::Linhas(_)) => {
+                dobradas.remove(&linha);
+            }
+            _ => {}
+        }
+    }
+
+    /// Depois do quadro: trata o cursor que caiu numa linha dobrada e esquece
+    /// as dobras cuja linha não abre mais um bloco.
+    fn guardar_dobras(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        caminho: &Path,
+        mut dobradas: BTreeSet<usize>,
+        navegando: bool,
+    ) {
+        let texto = &self.abertos[self.atual].texto;
+        let blocos = dobras::blocos(texto);
+        dobradas.retain(|l| blocos.iter().any(|b| b.0 == *l));
+        if let Some((outra, cursor)) = cursor_de(ctx, id) {
+            let (linha, coluna) = linha_e_coluna(texto, cursor);
+            let faixa = dobras::escondidas(texto, &dobradas)
+                .into_iter()
+                .find(|f| f.contains(&linha));
+            if let Some(faixa) = faixa {
+                if navegando {
+                    // Descendo, vai para a chave que fecha; subindo, para a
+                    // linha que abre.
+                    let descendo = self.ultimo_cursor_visivel.is_some_and(|l| l < faixa.start);
+                    let novo = if descendo {
+                        let inicio = inicio_da_linha(texto, faixa.end);
+                        (inicio + coluna - 1).min(fim_da_linha(texto, faixa.end))
+                    } else {
+                        fim_da_linha(texto, faixa.start - 1)
+                    };
+                    let outra = if outra == cursor { novo } else { outra };
+                    selecionar(ctx, id, outra, novo);
+                    ctx.request_repaint();
+                } else {
+                    desdobrar_linha(texto, &mut dobradas, linha);
+                    ctx.request_repaint();
+                }
+            }
+        }
+        if let Some((_, cursor)) = cursor_de(ctx, id) {
+            self.ultimo_cursor_visivel = Some(linha_e_coluna(texto, cursor).0);
+        }
+        self.dobras.insert(caminho.to_path_buf(), dobradas);
+    }
+
+    pub fn dobrar_linha(&mut self, linha: usize) {
+        if let Some(documento) = self.abertos.get(self.atual) {
+            let caminho = documento.caminho.clone();
+            self.dobras.entry(caminho).or_default().insert(linha);
+        }
+    }
+
+    fn marcar(&mut self, ctx: &egui::Context) {
+        let Some((caminho, linha)) = self.linha_do_cursor(ctx) else {
+            return;
+        };
+        let linhas = self.marcadores.entry(caminho).or_default();
+        if !linhas.remove(&linha) {
+            linhas.insert(linha);
+        }
+    }
+
+    /// Vai ao marcador seguinte (ou ao anterior) do script, dando a volta.
+    fn ir_ao_marcador(&mut self, ctx: &egui::Context, proximo: bool) {
+        let Some((caminho, atual)) = self.linha_do_cursor(ctx) else {
+            return;
+        };
+        let Some(linhas) = self.marcadores.get(&caminho) else {
+            return;
+        };
+        let destino = if proximo {
+            linhas.range(atual + 1..).next().or_else(|| linhas.first())
+        } else {
+            linhas.range(..atual).next_back().or_else(|| linhas.last())
+        };
+        if let Some(&linha) = destino {
+            let inicio = inicio_da_linha(&self.abertos[self.atual].texto, linha);
+            self.saltar = Some((inicio, inicio));
+        }
+    }
+
+    fn abrir_ajuda(&mut self, ctx: &egui::Context) {
+        let Some(documento) = self.abertos.get(self.atual) else {
+            return;
+        };
+        let cursor = cursor_guardado(ctx, &documento.caminho).map_or(0, |c| c.1);
+        if let Some(palavra) = ajuda::palavra(&documento.texto, cursor) {
+            self.mostrar_ajuda(palavra);
+        }
+    }
+
+    pub fn mostrar_ajuda(&mut self, palavra: String) {
+        let texto = ajuda::sobre(&palavra)
+            .unwrap_or_else(|| "A API dos scripts não fala disso.".to_string());
+        self.ajuda = Some((palavra, texto));
+    }
+
+    fn janela_de_ajuda(&mut self, ctx: &egui::Context) -> Option<Pedido> {
+        let (palavra, texto) = self.ajuda.as_ref()?;
+        let mut pedido = None;
+        let mut fechar = false;
+        let modal = egui::Modal::new("ajuda_da_funcao".into())
+            .frame(tema::cartao().inner_margin(12))
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.label(tema::titulo(format!("Ajuda: {palavra}")));
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| ui.monospace(texto));
+                ui.horizontal(|ui| {
+                    fechar = ui.button("Fechar").clicked();
+                    if ui.button("API completa").clicked() {
+                        pedido = Some(Pedido::Api);
+                    }
+                });
+            });
+        if fechar || pedido.is_some() || modal.should_close() {
+            self.ajuda = None;
+        }
+        pedido
+    }
+
+    /// Abre (ou traz o teclado para) o painel "Buscar nos arquivos".
+    pub fn procurar_nos_arquivos(&mut self) {
+        self.procura.get_or_insert_default().focar = true;
+    }
+
+    /// Para as capturas automáticas: busca logo o texto.
+    pub fn procurar_por(&mut self, texto: &str, projeto: &Projeto) {
+        self.procurar_nos_arquivos();
+        let achados = self.achar(projeto, texto);
+        if let Some(procura) = &mut self.procura {
+            procura.texto = texto.to_string();
+            procura.achados = Some(achados);
+        }
+    }
+
+    pub fn marcar_linha(&mut self, linha: usize) {
+        if let Some(documento) = self.abertos.get(self.atual) {
+            let caminho = documento.caminho.clone();
+            self.marcadores.entry(caminho).or_default().insert(linha);
+        }
+    }
+
+    /// Todos os scripts: os do projeto e os abertos de fora dele.
+    fn scripts(&self, projeto: &Projeto) -> Vec<PathBuf> {
+        let mut caminhos: Vec<PathBuf> = projeto
+            .todos(Item::Script)
+            .iter()
+            .map(|a| projeto.raiz.join(a))
+            .collect();
+        for documento in self.abertos.iter().filter(|d| d.alterado()) {
+            if !caminhos.contains(&documento.caminho) {
+                caminhos.push(documento.caminho.clone());
+            }
+        }
+        caminhos
+    }
+
+    /// O texto que vale: o não salvo, se houver; senão o do disco.
+    fn texto_de(&self, caminho: &Path) -> Option<String> {
+        self.abertos
+            .iter()
+            .find(|d| d.caminho == caminho && d.alterado())
+            .map(|d| d.texto.clone())
+            .or_else(|| std::fs::read_to_string(caminho).ok())
+    }
+
+    fn achar(&self, projeto: &Projeto, procurado: &str) -> Vec<Achado> {
+        let mut achados = Vec::new();
+        if procurado.is_empty() {
+            return achados;
+        }
+        let procurado = procurado.to_ascii_lowercase();
+        for caminho in self.scripts(projeto) {
+            let Some(texto) = self.texto_de(&caminho) else {
+                continue;
+            };
+            for (i, linha) in texto.split('\n').enumerate() {
+                for (byte, _) in linha.to_ascii_lowercase().match_indices(&procurado) {
+                    achados.push(Achado {
+                        nome: projeto.relativo(&caminho),
+                        caminho: caminho.clone(),
+                        linha: i + 1,
+                        coluna: linha[..byte].chars().count(),
+                        tamanho: procurado.chars().count(),
+                        trecho: linha.trim().to_string(),
+                    });
+                }
+            }
+        }
+        achados
+    }
+
+    /// Troca em todos os scripts. Arquivo com mudanças não salvas muda só no
+    /// editor e continua por salvar; os outros são gravados. Devolve se algum
+    /// foi gravado.
+    fn substituir_nos_arquivos(
+        &mut self,
+        ctx: &egui::Context,
+        projeto: &Projeto,
+        console: &mut Console,
+        procurado: &str,
+        novo: &str,
+    ) -> bool {
+        let (mut trechos, mut gravou, mut por_salvar) = (0, false, 0);
+        for caminho in self.scripts(projeto) {
+            let Some(mut texto) = self.texto_de(&caminho) else {
+                continue;
+            };
+            let total = substituir_tudo(&mut texto, procurado, novo);
+            if total == 0 {
+                continue;
+            }
+            let aberto = self.abertos.iter_mut().find(|d| d.caminho == caminho);
+            let resultado = match aberto {
+                Some(documento) => {
+                    let sujo = documento.alterado();
+                    if !sujo && let Ok(disco) = std::fs::read_to_string(&caminho) {
+                        documento.texto = disco;
+                    }
+                    ponto_de_desfazer(ctx, id_do_texto(&caminho), &documento.texto);
+                    documento.texto = texto;
+                    if sujo {
+                        por_salvar += 1;
+                        Ok(())
+                    } else {
+                        documento.gravar().map(|()| gravou = true)
+                    }
+                }
+                None => std::fs::write(&caminho, texto)
+                    .map(|()| gravou = true)
+                    .map_err(|e| e.to_string()),
+            };
+            match resultado {
+                Ok(()) => trechos += total,
+                Err(erro) => console.escrever(format!(
+                    "Erro ao substituir em {}: {erro}",
+                    projeto.relativo(&caminho)
+                )),
+            }
+        }
+        let mut mensagem = format!("{trechos} trecho(s) substituído(s) nos arquivos");
+        if por_salvar > 0 {
+            mensagem += &format!("; {por_salvar} com mudanças suas, ainda por salvar (Ctrl+S)");
+        }
+        console.escrever(mensagem);
+        self.achado = None;
+        gravou
+    }
+
+    fn painel_da_procura(
+        &mut self,
+        ui: &mut egui::Ui,
+        projeto: &Projeto,
+        console: &mut Console,
+    ) -> Option<Pedido> {
+        let mut procura = self.procura.take()?;
+        let (mut buscar, mut fechar, mut substituir) = (false, false, false);
+        let mut ir = None;
+        egui::Panel::bottom("procura_nos_arquivos")
+            .resizable(true)
+            .default_size(180.0)
+            .size_range(90.0..=420.0)
+            .frame(tema::cartao())
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Nos arquivos");
+                    let campo = ui.add(
+                        egui::TextEdit::singleline(&mut procura.texto)
+                            .hint_text("Buscar")
+                            .desired_width(170.0),
+                    );
+                    if std::mem::take(&mut procura.focar) {
+                        campo.request_focus();
+                    }
+                    if campo.changed() {
+                        procura.achados = None;
+                    }
+                    if campo.lost_focus() && apertou_enter(ui) {
+                        buscar = true;
+                    }
+                    let preenchido = !procura.texto.is_empty();
+                    buscar |= ui
+                        .add_enabled(preenchido, egui::Button::new("Buscar"))
+                        .clicked();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut procura.por)
+                            .hint_text("Substituir por")
+                            .desired_width(170.0),
+                    );
+                    substituir = ui
+                        .add_enabled(preenchido, egui::Button::new("Substituir em todos…"))
+                        .clicked();
+                    fechar = ui.button("✖").on_hover_text("Fechar a busca").clicked();
+                });
+                let Some(achados) = &procura.achados else {
+                    ui.weak("Enter busca em todos os scripts, com o texto ainda não salvo.");
+                    return;
+                };
+                ui.weak(format!("{} ocorrência(s)", achados.len()));
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        for achado in achados {
+                            let texto = format!(
+                                "{}:{}:{}  {}",
+                                achado.nome,
+                                achado.linha,
+                                achado.coluna + 1,
+                                achado.trecho
+                            );
+                            let texto = egui::RichText::new(texto).monospace();
+                            let linha = egui::Button::selectable(false, texto).truncate();
+                            if ui.add(linha).clicked() {
+                                ir = Some((
+                                    achado.caminho.clone(),
+                                    achado.linha,
+                                    achado.coluna,
+                                    achado.tamanho,
+                                ));
+                            }
+                        }
+                    });
+            });
+        if buscar {
+            procura.achados = Some(self.achar(projeto, &procura.texto));
+        }
+        if substituir {
+            let achados = self.achar(projeto, &procura.texto);
+            let arquivos: HashSet<&PathBuf> = achados.iter().map(|a| &a.caminho).collect();
+            // Conta como o `substituir_tudo`, sem sobreposições.
+            procura.confirmar = Some((achados.len(), arquivos.len()));
+            procura.achados = Some(achados);
+        }
+        let mut pedido = None;
+        if let Some((trechos, arquivos)) = procura.confirmar {
+            let mut resposta = None;
+            let modal = egui::Modal::new("substituir_nos_arquivos".into())
+                .frame(tema::cartao().inner_margin(12))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(380.0);
+                    ui.label(tema::titulo("Substituir nos arquivos?"));
+                    ui.label(format!(
+                        "\"{}\" vira \"{}\": {trechos} trecho(s) em {arquivos} arquivo(s).",
+                        procura.texto, procura.por
+                    ));
+                    ui.label(
+                        "Arquivos sem mudanças pendentes são gravados na hora. Nos \
+                         fechados não dá para desfazer.",
+                    );
+                    ui.horizontal(|ui| {
+                        let botao = egui::Button::new("Substituir");
+                        if ui.add_enabled(trechos > 0, botao).clicked() {
+                            resposta = Some(true);
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            resposta = Some(false);
+                        }
+                    });
+                });
+            if resposta == Some(true) {
+                let (procurado, por) = (&procura.texto, &procura.por);
+                if self.substituir_nos_arquivos(ui.ctx(), projeto, console, procurado, por) {
+                    pedido = Some(Pedido::Salvo);
+                }
+                procura.achados = Some(self.achar(projeto, &procura.texto));
+            }
+            if resposta.is_some() || modal.should_close() {
+                procura.confirmar = None;
+            }
+        }
+        if let Some((caminho, linha, coluna, tamanho)) = ir {
+            match self.abrir(&caminho) {
+                Ok(()) => {
+                    let texto = &self.abertos[self.atual].texto;
+                    let inicio = inicio_da_linha(texto, linha) + coluna;
+                    self.saltar = Some((inicio, inicio + tamanho));
+                }
+                Err(erro) => console.escrever(format!("Erro: {erro}")),
+            }
+        }
+        if !fechar {
+            self.procura = Some(procura);
+        }
+        pedido
+    }
+
     /// Teclas da lista de sugestões, antes de o campo de texto recebê-las.
     fn teclas_das_sugestoes(&mut self, ui: &mut egui::Ui, id: egui::Id) {
         let documento = &mut self.abertos[self.atual];
@@ -726,9 +1268,43 @@ impl Editor {
         let pediu_sugestoes = ui.memory(|m| m.has_focus(id))
             && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space));
         self.teclas_das_sugestoes(ui, id);
+        self.acao_de_dobra(ui.ctx(), id, acao);
+        // Setas e cliques pulam o que está dobrado; o resto desdobra.
+        let navegando = ui.input(|i| {
+            i.pointer.any_down()
+                || i.pointer.any_released()
+                || i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::ArrowUp
+                                | Key::ArrowDown
+                                | Key::ArrowLeft
+                                | Key::ArrowRight
+                                | Key::Home
+                                | Key::End
+                                | Key::PageUp
+                                | Key::PageDown,
+                            pressed: true,
+                            modifiers: Modifiers { alt: false, .. },
+                            ..
+                        }
+                    )
+                })
+        });
         let documento = &mut self.abertos[self.atual];
-        let linhas_antes = documento.texto.matches('\n').count();
-        editar(ui, id, &mut documento.texto, acao);
+        let mut linhas_antes = documento.texto.matches('\n').count();
+        if let Some(remapa) = editar(ui, id, &mut documento.texto, acao) {
+            // Os pontos e marcadores vão junto com as linhas deles.
+            linhas_antes = documento.texto.matches('\n').count();
+            for mapa in [&mut self.pontos, &mut self.marcadores, &mut self.dobras] {
+                if let Some(linhas) = mapa.get_mut(&documento.caminho) {
+                    *linhas = linhas.iter().filter_map(|&l| remapa.linha(l)).collect();
+                }
+            }
+            self.achado = None;
+            self.sugestoes = None;
+        }
 
         if documento.analisado.as_ref() != Some(&documento.texto) {
             documento.erro = self
@@ -755,9 +1331,19 @@ impl Editor {
         let fonte = FontId::monospace(13.0);
         let linhas = documento.texto.split('\n').count();
         let digitos = linhas.to_string().len().max(3);
-        let largura = ui.fonts_mut(|f| f.glyph_width(&fonte, '0')) * digitos as f32 + 30.0;
+        let largura = ui.fonts_mut(|f| f.glyph_width(&fonte, '0')) * digitos as f32 + 37.0;
         let pontos = self
             .pontos
+            .get(&documento.caminho)
+            .cloned()
+            .unwrap_or_default();
+        let marcadores = self
+            .marcadores
+            .get(&documento.caminho)
+            .cloned()
+            .unwrap_or_default();
+        let mut dobradas = self
+            .dobras
             .get(&documento.caminho)
             .cloned()
             .unwrap_or_default();
@@ -774,6 +1360,19 @@ impl Editor {
             let aqui = documento.caminho.ends_with(&parada.arquivo);
             parada.passos.get(*i).filter(|_| aqui).map(|p| p.linha)
         });
+        // Quem salta para dentro de um bloco dobrado, ou para nele, o abre.
+        let mut alvos = Vec::new();
+        if let Some((inicio, fim)) = saltar {
+            alvos.extend([inicio, fim].map(|i| linha_e_coluna(&documento.texto, i).0));
+        }
+        alvos.extend(linha_parada);
+        for linha in alvos {
+            desdobrar_linha(&documento.texto, &mut dobradas, linha);
+        }
+        let comecos_de_bloco: HashMap<usize, usize> =
+            dobras::blocos(&documento.texto).into_iter().collect();
+        let escondidas = dobras::escondidas(&documento.texto, &dobradas);
+        let mut dobra_clicada = None;
         let mut clicada = None;
         let mut mudou = false;
         let mut popup = None;
@@ -797,13 +1396,7 @@ impl Editor {
                         .show(ui, |ui| {
                             let fonte = fonte.clone();
                             let mut realcar = |ui: &egui::Ui, texto: &dyn egui::TextBuffer, _| {
-                                let mut trabalho = LayoutJob::default();
-                                // Sem quebra: cada linha do arquivo é uma da tela.
-                                trabalho.wrap.max_width = f32::INFINITY;
-                                for (trecho, cor) in realce::dividir(texto.as_str()) {
-                                    let formato = TextFormat::simple(fonte.clone(), cor);
-                                    trabalho.append(trecho, 0.0, formato);
-                                }
+                                let trabalho = dobras::trabalho(texto.as_str(), &fonte, &dobradas);
                                 ui.fonts_mut(|f| f.layout_job(trabalho))
                             };
                             let linhas_visiveis = (altura / 16.0).floor() as usize;
@@ -862,6 +1455,9 @@ impl Editor {
                             let pintor = pintor.with_clip_rect(recorte);
                             for (i, linha) in saida.galley.rows.iter().enumerate() {
                                 let numero = i + 1;
+                                if escondidas.iter().any(|f| f.contains(&numero)) {
+                                    continue;
+                                }
                                 let area = linha.rect().translate(saida.galley_pos.to_vec2());
                                 let faixa = egui::Rect::from_x_y_ranges(
                                     margem.min.x..=recorte.max.x,
@@ -885,6 +1481,13 @@ impl Editor {
                                     let cor = tema::paleta().linha_do_cursor;
                                     pintor.rect_filled(faixa, 0.0, cor);
                                 }
+                                if marcadores.contains(&numero) {
+                                    let faixa = egui::Rect::from_x_y_ranges(
+                                        margem.min.x..=margem.min.x + 3.0,
+                                        area.y_range(),
+                                    );
+                                    pintor.rect_filled(faixa, 0.0, tema::paleta().prefab);
+                                }
                                 if pontos.contains(&numero) {
                                     let centro = egui::pos2(margem.min.x + 7.0, area.center().y);
                                     pintor.circle_filled(centro, 4.5, tema::paleta().erro);
@@ -898,15 +1501,35 @@ impl Editor {
                                         tema::paleta().sucesso,
                                     );
                                 }
+                                let dobrada = dobradas.contains(&numero);
+                                if comecos_de_bloco.contains_key(&numero) {
+                                    let centro = egui::pos2(margem.max.x - 7.0, area.center().y);
+                                    triangulo(&pintor, centro, dobrada);
+                                    if dobrada {
+                                        // O sinal de que há linhas dentro.
+                                        pintor.text(
+                                            egui::pos2(area.max.x + 8.0, area.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            "...",
+                                            fonte.clone(),
+                                            tema::paleta().destaque,
+                                        );
+                                    }
+                                }
                                 if margem_clicada.clicked()
-                                    && margem_clicada
-                                        .interact_pointer_pos()
-                                        .is_some_and(|p| area.y_range().contains(p.y))
+                                    && let Some(p) = margem_clicada.interact_pointer_pos()
+                                    && area.y_range().contains(p.y)
                                 {
-                                    clicada = Some(numero);
+                                    if p.x >= margem.max.x - 13.0
+                                        && comecos_de_bloco.contains_key(&numero)
+                                    {
+                                        dobra_clicada = Some(numero);
+                                    } else {
+                                        clicada = Some(numero);
+                                    }
                                 }
                                 pintor.text(
-                                    egui::pos2(margem.max.x - 8.0, area.center().y),
+                                    egui::pos2(margem.max.x - 15.0, area.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     numero,
                                     fonte.clone(),
@@ -935,22 +1558,25 @@ impl Editor {
             // Os pontos abaixo do que mudou acompanham as linhas.
             let delta = documento.texto.matches('\n').count() as isize - linhas_antes as isize;
             let cursor = popup.map_or(1, |(i, _)| linha_e_coluna(&documento.texto, i).0);
-            if delta != 0
-                && let Some(linhas) = self.pontos.get_mut(&caminho)
-            {
-                let limite = cursor as isize - delta.max(0);
-                *linhas = linhas
-                    .iter()
-                    .map(|&l| {
-                        if l as isize > limite {
-                            (l as isize + delta).max(1) as usize
-                        } else {
-                            l
-                        }
-                    })
-                    .collect();
+            let limite = cursor as isize - delta.max(0);
+            if delta != 0 {
+                deslocar(&mut dobradas, delta, limite);
+            }
+            for mapa in [&mut self.pontos, &mut self.marcadores] {
+                if delta != 0
+                    && let Some(linhas) = mapa.get_mut(&caminho)
+                {
+                    deslocar(linhas, delta, limite);
+                }
             }
         }
+        if let Some(linha) = dobra_clicada
+            && !dobradas.remove(&linha)
+        {
+            dobradas.insert(linha);
+            ui.ctx().request_repaint();
+        }
+        self.guardar_dobras(ui.ctx(), id, &caminho, dobradas, navegando);
         self.sugerir(
             ui.ctx(),
             id,
@@ -1043,8 +1669,29 @@ fn id_do_texto(caminho: &Path) -> egui::Id {
 /// Atalhos que valem com o painel à mostra. O Ctrl+S é do editor todo.
 fn atalhos(ui: &mut egui::Ui) -> Option<Acao> {
     let ctrl = Modifiers::COMMAND;
+    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     ui.input_mut(|i| {
+        // Os com mais teclas primeiro: o egui aceita um Shift a mais.
         [
+            (ctrl_shift, Key::F, Acao::Procurar),
+            // Com o Shift, o colchete pode chegar como chave.
+            (ctrl_shift, Key::OpenBracket, Acao::Dobrar),
+            (ctrl_shift, Key::OpenCurlyBracket, Acao::Dobrar),
+            (ctrl_shift, Key::CloseBracket, Acao::Desdobrar),
+            (ctrl_shift, Key::CloseCurlyBracket, Acao::Desdobrar),
+            (ctrl_shift, Key::H, Acao::Procurar),
+            (ctrl_shift, Key::D, Acao::Linhas(Operacao::Duplicar)),
+            (ctrl_shift, Key::K, Acao::Linhas(Operacao::Apagar)),
+            (Modifiers::ALT, Key::ArrowUp, Acao::Linhas(Operacao::Subir)),
+            (
+                Modifiers::ALT,
+                Key::ArrowDown,
+                Acao::Linhas(Operacao::Descer),
+            ),
+            (ctrl, Key::F2, Acao::Marcar),
+            (Modifiers::SHIFT, Key::F2, Acao::MarcadorAnterior),
+            (Modifiers::NONE, Key::F2, Acao::MarcadorProximo),
+            (Modifiers::NONE, Key::F1, Acao::Ajuda),
             (ctrl, Key::W, Acao::Fechar),
             (ctrl, Key::F, Acao::Buscar),
             (ctrl, Key::H, Acao::Substituir),
@@ -1059,10 +1706,20 @@ fn atalhos(ui: &mut egui::Ui) -> Option<Acao> {
 
 /// Enter mantém o recuo, Tab indenta e os comandos de Editar. Vem antes do
 /// campo de texto, que senão trataria as teclas.
-fn editar(ui: &mut egui::Ui, id: egui::Id, texto: &mut String, acao: Option<Acao>) {
-    let Some((inicio, fim)) = cursor_de(ui.ctx(), id).map(|(a, b)| (a.min(b), a.max(b))) else {
-        return;
-    };
+fn editar(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    texto: &mut String,
+    acao: Option<Acao>,
+) -> Option<Remapa> {
+    let (inicio, fim) = cursor_de(ui.ctx(), id).map(|(a, b)| (a.min(b), a.max(b)))?;
+    if let Some(Acao::Linhas(operacao)) = acao {
+        ponto_de_desfazer(ui.ctx(), id, texto);
+        let (a, b, remapa) = operar_linhas(texto, inicio, fim, operacao)?;
+        selecionar(ui.ctx(), id, a, b);
+        ui.memory_mut(|m| m.request_focus(id));
+        return Some(remapa);
+    }
     let focado = ui.memory(|m| m.has_focus(id));
     let tecla = |m, k| focado && ui.input_mut(|i| i.consume_key(m, k));
     let desindentar = tecla(Modifiers::SHIFT, Key::Tab);
@@ -1087,6 +1744,109 @@ fn editar(ui: &mut egui::Ui, id: egui::Id, texto: &mut String, acao: Option<Acao
         selecionar(ui.ctx(), id, a, b);
         ui.memory_mut(|m| m.request_focus(id));
     }
+    None
+}
+
+/// Guarda o texto de agora no desfazer do campo, antes de mudá-lo por fora.
+fn ponto_de_desfazer(ctx: &egui::Context, id: egui::Id, texto: &str) {
+    let mut estado = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let faixa = estado.cursor.char_range().unwrap_or_default();
+    let mut desfazer = estado.undoer();
+    desfazer.add_undo(&(faixa, texto.to_string()));
+    estado.set_undoer(desfazer);
+    egui::TextEdit::store_state(ctx, id, estado);
+}
+
+/// Para onde foi cada linha depois de uma operação. As linhas contam de 1.
+struct Remapa {
+    operacao: Operacao,
+    primeira: usize,
+    ultima: usize,
+}
+
+impl Remapa {
+    /// `None` se a linha foi apagada.
+    fn linha(&self, l: usize) -> Option<usize> {
+        let (a, b) = (self.primeira, self.ultima);
+        let total = b - a + 1;
+        let dentro = (a..=b).contains(&l);
+        Some(match self.operacao {
+            Operacao::Subir if dentro => l - 1,
+            Operacao::Subir if l + 1 == a => b,
+            Operacao::Descer if dentro => l + 1,
+            Operacao::Descer if l == b + 1 => a,
+            Operacao::Duplicar if l > b => l + total,
+            Operacao::Apagar if dentro => return None,
+            Operacao::Apagar if l > b => l - total,
+            _ => l,
+        })
+    }
+}
+
+/// Move, duplica ou apaga as linhas tocadas pela seleção. Devolve a nova
+/// seleção, ou `None` se não há para onde mover.
+fn operar_linhas(
+    texto: &mut String,
+    inicio: usize,
+    fim: usize,
+    operacao: Operacao,
+) -> Option<(usize, usize, Remapa)> {
+    let mut linhas: Vec<String> = texto.split('\n').map(str::to_string).collect();
+    let (primeira, coluna) = linha_e_coluna(texto, inicio);
+    let (mut ultima, mut coluna_fim) = linha_e_coluna(texto, fim);
+    // Uma seleção que termina no começo de uma linha não a inclui.
+    if ultima > primeira && coluna_fim == 1 {
+        ultima -= 1;
+        coluna_fim = linhas[ultima - 1].chars().count() + 1;
+    }
+    let (a, b) = (primeira - 1, ultima);
+    let (mut nova_primeira, total) = (primeira, ultima - primeira + 1);
+    match operacao {
+        Operacao::Subir => {
+            if a == 0 {
+                return None;
+            }
+            linhas[a - 1..b].rotate_left(1);
+            nova_primeira -= 1;
+        }
+        Operacao::Descer => {
+            if b == linhas.len() {
+                return None;
+            }
+            linhas[a..=b].rotate_right(1);
+            nova_primeira += 1;
+        }
+        Operacao::Duplicar => {
+            let copia = linhas[a..b].to_vec();
+            linhas.splice(b..b, copia);
+            nova_primeira += total;
+        }
+        Operacao::Apagar => {
+            linhas.drain(a..b);
+        }
+    }
+    *texto = linhas.join("\n");
+    let remapa = Remapa {
+        operacao,
+        primeira,
+        ultima,
+    };
+    let posicao = |texto: &str, linha: usize, coluna: usize| {
+        let comeco = inicio_da_linha(texto, linha);
+        let tamanho = texto
+            .split('\n')
+            .nth(linha - 1)
+            .map_or(0, |l| l.chars().count());
+        comeco + (coluna - 1).min(tamanho)
+    };
+    if operacao == Operacao::Apagar {
+        let linha = primeira.min(texto.split('\n').count());
+        let cursor = posicao(texto, linha, coluna);
+        return Some((cursor, cursor, remapa));
+    }
+    let a = posicao(texto, nova_primeira, coluna);
+    let b = posicao(texto, nova_primeira + total - 1, coluna_fim);
+    Some((a, b, remapa))
 }
 
 fn cursor_em(indice: usize) -> CCursor {
@@ -1174,6 +1934,50 @@ fn inicio_da_linha(texto: &str, linha: usize) -> usize {
         posicao += conteudo.chars().count() + 1;
     }
     inicio
+}
+
+/// Abre as dobras que escondem a linha, ou a que começa nela.
+fn desdobrar_linha(texto: &str, dobradas: &mut BTreeSet<usize>, linha: usize) {
+    for (inicio, fim) in dobras::blocos(texto) {
+        if inicio < linha && linha < fim || inicio == linha {
+            dobradas.remove(&inicio);
+        }
+    }
+}
+
+/// Em caracteres, antes do `\n`.
+fn fim_da_linha(texto: &str, linha: usize) -> usize {
+    let tamanho = texto
+        .split('\n')
+        .nth(linha - 1)
+        .map_or(0, |l| l.chars().count());
+    inicio_da_linha(texto, linha) + tamanho
+}
+
+/// Move as linhas guardadas depois de `limite`, quando o texto cresce ou encolhe.
+fn deslocar(linhas: &mut BTreeSet<usize>, delta: isize, limite: isize) {
+    *linhas = linhas
+        .iter()
+        .map(|&l| {
+            if l as isize > limite {
+                (l as isize + delta).max(1) as usize
+            } else {
+                l
+            }
+        })
+        .collect();
+}
+
+/// A seta da margem: para baixo aberta, para o lado dobrada.
+fn triangulo(pintor: &egui::Painter, centro: egui::Pos2, dobrada: bool) {
+    let pontos = if dobrada {
+        [(-2.0, -4.0), (3.0, 0.0), (-2.0, 4.0)]
+    } else {
+        [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)]
+    };
+    let pontos = pontos.map(|(x, y)| centro + egui::vec2(x, y)).to_vec();
+    let cor = tema::paleta().fraco;
+    pintor.add(egui::Shape::convex_polygon(pontos, cor, egui::Stroke::NONE));
 }
 
 /// Nome de cada `fn` e onde a linha dela começa.
@@ -1572,6 +2376,158 @@ mod testes {
         quadro(&mut editor, vec![]);
         assert_eq!(editor.abertos[0].texto, "obj.rot_y");
         assert!(editor.sugestoes.is_none());
+        std::fs::remove_dir_all(pasta).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod testes_das_linhas {
+    use super::*;
+
+    #[test]
+    fn mover_duplicar_e_apagar_linhas() {
+        let original = "um\ndois\ntrês\nfim";
+        let mut texto = original.to_string();
+        // Cursor no meio de "dois".
+        let (a, b, remapa) = operar_linhas(&mut texto, 4, 4, Operacao::Subir).unwrap();
+        assert_eq!((texto.as_str(), a, b), ("dois\num\ntrês\nfim", 1, 1));
+        assert_eq!((remapa.linha(2), remapa.linha(1)), (Some(1), Some(2)));
+        assert!(operar_linhas(&mut texto, a, b, Operacao::Subir).is_none());
+        operar_linhas(&mut texto, a, b, Operacao::Descer).unwrap();
+        assert_eq!(texto, original);
+
+        // Duas linhas selecionadas, até o começo da terceira.
+        let (a, b, remapa) = operar_linhas(&mut texto, 0, 8, Operacao::Duplicar).unwrap();
+        assert_eq!(texto, "um\ndois\num\ndois\ntrês\nfim");
+        assert_eq!((a, b, remapa.linha(3)), (8, 15, Some(5)));
+        let (cursor, _, remapa) = operar_linhas(&mut texto, a, b, Operacao::Apagar).unwrap();
+        assert_eq!((texto.as_str(), cursor), ("um\ndois\ntrês\nfim", 8));
+        assert_eq!((remapa.linha(3), remapa.linha(5)), (None, Some(3)));
+        operar_linhas(&mut texto, 13, 13, Operacao::Apagar).unwrap();
+        assert_eq!(texto, "um\ndois\ntrês");
+    }
+
+    #[test]
+    fn buscar_nos_arquivos_respeita_o_que_nao_foi_salvo() {
+        let raiz = std::env::temp_dir().join(format!("chronos-procura-{}", std::process::id()));
+        std::fs::create_dir_all(raiz.join("scripts")).unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|n| raiz.join(format!("scripts/{n}.rhai")));
+        std::fs::write(&a, "vida").unwrap();
+        std::fs::write(&b, "x\n  é Vida; vida").unwrap();
+        std::fs::write(&c, "vida").unwrap();
+        let projeto = Projeto { raiz: raiz.clone() };
+        let mut console = Console::default();
+        let mut editor = Editor::default();
+        editor.abrir(&c).unwrap();
+        editor.abrir(&a).unwrap();
+        editor.abertos[1].texto = "vida nova vida".into();
+
+        let achados = editor.achar(&projeto, "vida");
+        let onde: Vec<_> = achados
+            .iter()
+            .map(|a| (a.nome.as_str(), a.linha, a.coluna))
+            .collect();
+        assert_eq!(
+            onde,
+            [
+                ("scripts/a.rhai", 1, 0),
+                ("scripts/a.rhai", 1, 10),
+                ("scripts/b.rhai", 2, 4),
+                ("scripts/b.rhai", 2, 10),
+                ("scripts/c.rhai", 1, 0),
+            ]
+        );
+
+        let ctx = egui::Context::default();
+        assert!(editor.substituir_nos_arquivos(&ctx, &projeto, &mut console, "vida", "hp"));
+        let ler = |p: &Path| std::fs::read_to_string(p).unwrap();
+        // O que tinha mudanças só muda no editor.
+        assert_eq!(ler(&a), "vida");
+        assert_eq!(editor.abertos[1].texto, "hp nova hp");
+        assert!(editor.abertos[1].alterado());
+        assert_eq!(ler(&b), "x\n  é hp; hp");
+        assert_eq!(ler(&c), "hp");
+        assert!(!editor.abertos[0].alterado());
+        std::fs::remove_dir_all(raiz).unwrap();
+    }
+
+    /// Alt+setas e Ctrl+Shift+D no painel inteiro, e o Ctrl+Z que os desfaz.
+    #[test]
+    fn os_atalhos_de_linha_entram_no_desfazer() {
+        let pasta = std::env::temp_dir().join(format!("chronos-linhas-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("a.rhai");
+        std::fs::write(&caminho, "um\ndois").unwrap();
+        let projeto = Projeto {
+            raiz: pasta.clone(),
+        };
+        let mut console = Console::default();
+        let mut editor = Editor::default();
+        editor.abrir(&caminho).unwrap();
+        let ctx = egui::Context::default();
+        let mut tempo = 0.0;
+        let mut quadro = |editor: &mut Editor, tecla: Option<(Key, Modifiers)>| {
+            tempo += 0.1;
+            let modifiers = tecla.map_or(Modifiers::NONE, |t| t.1);
+            let mut events = vec![egui::Event::ModifiersChanged(modifiers)];
+            events.extend(tecla.map(|(key, modifiers)| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }));
+            let entrada = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                time: Some(tempo),
+                events,
+                ..Default::default()
+            };
+            let mut saida = ctx.run_ui(entrada, |ui| {
+                editor.desenhar(ui, &projeto, &mut console, &Contexto::default());
+            });
+            saida.textures_delta.clear();
+        };
+        editor.saltar = Some((0, 0));
+        quadro(&mut editor, None);
+        quadro(&mut editor, None);
+        editor.marcar_linha(1);
+        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        quadro(&mut editor, Some((Key::D, ctrl_shift)));
+        assert_eq!(editor.abertos[0].texto, "um\num\ndois");
+        quadro(&mut editor, Some((Key::ArrowDown, Modifiers::ALT)));
+        assert_eq!(editor.abertos[0].texto, "um\ndois\num");
+        quadro(&mut editor, Some((Key::Z, Modifiers::COMMAND)));
+        assert_eq!(editor.abertos[0].texto, "um\num\ndois");
+        quadro(&mut editor, Some((Key::Z, Modifiers::COMMAND)));
+        assert_eq!(editor.abertos[0].texto, "um\ndois");
+        quadro(&mut editor, Some((Key::K, ctrl_shift)));
+        assert_eq!(editor.abertos[0].texto, "dois");
+        assert!(editor.marcadores[&caminho].is_empty());
+
+        // Dobrar: as setas pulam o bloco, e saltar para dentro o abre.
+        editor.abertos[0].texto = "fn a() {\n    um\n    dois\n}\nfim".into();
+        editor.saltar = Some((0, 0));
+        quadro(&mut editor, None);
+        quadro(&mut editor, Some((Key::OpenBracket, ctrl_shift)));
+        assert!(editor.dobras[&caminho].contains(&1));
+        let linha = |editor: &Editor| {
+            let cursor = cursor_guardado(&ctx, &caminho).unwrap().1;
+            linha_e_coluna(&editor.abertos[0].texto, cursor).0
+        };
+        quadro(&mut editor, Some((Key::ArrowDown, Modifiers::NONE)));
+        assert_eq!(linha(&editor), 4);
+        quadro(&mut editor, Some((Key::ArrowUp, Modifiers::NONE)));
+        assert_eq!(linha(&editor), 1);
+        assert!(editor.dobras[&caminho].contains(&1));
+        let dois = inicio_da_linha(&editor.abertos[0].texto, 3);
+        editor.saltar = Some((dois, dois));
+        quadro(&mut editor, None);
+        assert_eq!(linha(&editor), 3);
+        assert!(editor.dobras[&caminho].is_empty());
         std::fs::remove_dir_all(pasta).unwrap();
     }
 }

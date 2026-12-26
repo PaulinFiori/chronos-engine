@@ -10,6 +10,7 @@ use crate::{
     fisica::Fisica,
     parentesco::descende,
     projeto::{Item, Projeto},
+    scripts::DoObjeto,
 };
 
 /// Guarda os graus digitados. Converter o quaternion de volta a cada quadro
@@ -54,7 +55,11 @@ pub fn desenhar(
     selecionados: &[Entity],
     angulos: &mut Angulos,
     projeto: &Projeto,
+    mut play: Option<&mut DoObjeto>,
 ) -> Option<egui::Rect> {
+    if play.is_some() {
+        ui.colored_label(tema::paleta().parado, "No Play: o que mudar some ao Parar.");
+    }
     if selecionados.len() > 1 {
         return inspetor_varios::desenhar(ui, commands, objetos, selecionados, angulos, projeto);
     }
@@ -111,7 +116,8 @@ pub fn desenhar(
                 hierarquia::icone(ui.painter(), area.center(), &tipo, tema::paleta().destaque);
                 let mut texto = nome.to_string();
                 let campo = egui::TextEdit::singleline(&mut texto).desired_width(f32::INFINITY);
-                if ui.add(campo).changed() {
+                // No Play, ligações e scripts já usam o nome.
+                if ui.add_enabled(play.is_none(), campo).changed() {
                     nome.set(texto);
                 }
             });
@@ -135,6 +141,10 @@ pub fn desenhar(
             secao(ui, "Transform", |ui| {
                 editar_transform(ui, entidade, &mut transform, angulos);
             });
+
+            if let Some(estado) = play.as_deref_mut() {
+                movimento(ui, fisica, estado);
+            }
 
             // Edita uma cópia: só marca o `Tipo` como alterado se algo mudou.
             let mut novo = tipo.clone();
@@ -167,8 +177,12 @@ pub fn desenhar(
             });
 
             let atuais = usa_scripts.map_or_else(Vec::new, |s| s.0.clone());
+            if let Some(estado) = play.as_deref_mut() {
+                super::inspetor_logica::do_play(ui, estado, &atuais, projeto, &nomes);
+            }
+            let jogando = play.is_some();
             super::inspetor_logica::desenhar(
-                ui, commands, entidade, logica, &atuais, projeto, &nomes,
+                ui, commands, entidade, logica, &atuais, projeto, &nomes, jogando,
             );
 
             if let Some(audio) = audio {
@@ -210,6 +224,25 @@ pub fn desenhar(
         }
     }
     fonte
+}
+
+/// A velocidade que a física está usando, para ver e mudar no Play.
+fn movimento(ui: &mut egui::Ui, fisica: Option<&Fisica>, estado: &mut DoObjeto) {
+    let Some(fisica) = fisica.filter(|f| f.corpo.is_some() || f.personagem.is_some()) else {
+        return;
+    };
+    secao(ui, "Movimento", |ui| {
+        let mut velocidade = estado.velocidade;
+        let igual = [false; 3];
+        if linha_vetor(ui, "Veloc.", &mut velocidade, 0.05, Vec3::ZERO, igual).contains(&true) {
+            estado.velocidade = velocidade;
+            estado.pedido.velocidade_mudou = true;
+        }
+        if fisica.personagem.is_some() {
+            let no_chao = if estado.no_chao { "sim" } else { "não" };
+            ui.weak(format!("No chão: {no_chao}"));
+        }
+    });
 }
 
 /// Um objeto pode ter vários scripts; eles rodam na ordem da lista.
@@ -298,8 +331,7 @@ pub fn item_script(ui: &mut egui::Ui, arquivo: &str, dica_remover: &str) -> bool
                     .on_hover_text(format!("Abrir {arquivo} no editor"))
                     .clicked()
                 {
-                    let id = egui::Id::new(PEDIDO_DE_SCRIPT);
-                    ui.data_mut(|d| d.insert_temp(id, arquivo.to_string()));
+                    pedir_script(ui.ctx(), arquivo.to_string());
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -364,7 +396,7 @@ pub fn botao_adicionar_script(
     escolhido
 }
 
-fn icone_script(pintor: &egui::Painter, c: egui::Pos2) {
+pub fn icone_script(pintor: &egui::Painter, c: egui::Pos2) {
     let cor = tema::paleta().sucesso;
     let p = |x: f32, y: f32| c + egui::vec2(x, y);
     let traco = egui::Stroke::new(1.3, cor);
@@ -385,6 +417,11 @@ fn icone_script(pintor: &egui::Painter, c: egui::Pos2) {
 }
 
 const PEDIDO_DE_SCRIPT: &str = "editar_script";
+
+/// Pede ao editor que abra o script no painel Script.
+pub fn pedir_script(ctx: &egui::Context, arquivo: String) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(PEDIDO_DE_SCRIPT), arquivo));
+}
 
 /// O script clicado neste quadro, se houve um.
 pub fn script_pedido(ctx: &egui::Context) -> Option<String> {

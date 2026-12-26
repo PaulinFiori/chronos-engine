@@ -277,6 +277,10 @@ pub enum Pedido {
         nome: String,
     },
     Destruir(String),
+    /// `trocar_cena()`: vale no fim do quadro.
+    TrocarCena(String),
+    /// O som da Fonte de áudio do objeto chegou ao fim.
+    SomTerminou(Entity),
     Ligar(String, Ligacao),
     Desligar(String, Ligacao),
     /// Chama `funcao` em todos do grupo.
@@ -294,6 +298,38 @@ pub struct Espera {
     pub funcao: String,
     pub falta: f32,
     pub intervalo: Option<f32>,
+}
+
+/// Os scripts globais não têm objeto: os timers deles ficam neste.
+pub const GLOBAL: Entity = Entity::PLACEHOLDER;
+
+/// Os valores dos scripts globais: o `obj` deles e o `jogo.global` de todos.
+#[derive(Clone, Default)]
+pub struct Globais(Arc<RwLock<Map>>);
+
+impl Globais {
+    fn ler(&self) -> Map {
+        self.0.read().map_or_else(|_| Map::new(), |m| m.clone())
+    }
+
+    fn definir(&self, chave: &str, valor: Dynamic) {
+        if let Ok(mut mapa) = self.0.write() {
+            mapa.insert(chave.into(), valor);
+        }
+    }
+}
+
+fn registrar_globais(motor: &mut Engine) {
+    motor.register_type_with_name::<Globais>("Globais");
+    motor.register_indexer_get(|g: &mut Globais, chave: &str| {
+        g.0.read()
+            .ok()
+            .and_then(|m| m.get(chave).cloned())
+            .unwrap_or(Dynamic::UNIT)
+    });
+    motor.register_indexer_set(|g: &mut Globais, chave: &str, valor: Dynamic| {
+        g.definir(chave, valor)
+    });
 }
 
 /// O que as funções registradas enxergam enquanto um script roda.
@@ -348,6 +384,10 @@ pub struct Scripts {
     pub ligacoes: Vec<(String, Ligacao)>,
     /// Próximo número `NaCena` de um objeto criado no Play.
     pub proximo_numero: u32,
+    /// Valores dos scripts globais, que sobrevivem à troca de cena.
+    pub globais: Globais,
+    /// Scripts globais que já passaram pelo `ao_iniciar` neste Play.
+    pub globais_iniciados: Vec<String>,
 }
 
 /// Longe dos números da cena, para o Parar nunca confundir um com o outro.
@@ -383,6 +423,7 @@ impl Default for Scripts {
         let anfitriao = Arc::new(RwLock::new(Anfitriao::default()));
         registrar_objetos(&mut motor, &anfitriao);
         registrar_declaracoes(&mut motor);
+        registrar_globais(&mut motor);
         let depuracao = Arc::new(RwLock::new(Depuracao::default()));
         registrar_depurador(&mut motor, &depuracao);
         Self {
@@ -395,6 +436,8 @@ impl Default for Scripts {
             entrada: Entrada::default(),
             ligacoes: Vec::new(),
             proximo_numero: PRIMEIRO_CRIADO,
+            globais: Globais::default(),
+            globais_iniciados: Vec::new(),
         }
     }
 }
@@ -542,6 +585,9 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
     registrar!("destruir", |h, nome: &str| h
         .pedidos
         .push(Pedido::Destruir(nome.to_string())));
+    registrar!("trocar_cena", |h, arquivo: &str| h
+        .pedidos
+        .push(Pedido::TrocarCena(arquivo.to_string())));
     let mensagens = anfitriao.clone();
     motor.on_print(move |texto| {
         if let Ok(mut h) = mensagens.write() {
@@ -738,6 +784,15 @@ fn registrar_depurador(motor: &mut Engine, depuracao: &Arc<RwLock<Depuracao>>) {
             if (marcada || !d.gravando.is_empty()) && d.gravando.len() < MAXIMO_DE_PASSOS {
                 let mut variaveis = Vec::new();
                 for (nome, _, valor) in contexto.scope().iter_raw() {
+                    if let Some(globais) = valor.read_lock::<Globais>() {
+                        variaveis.extend(
+                            globais
+                                .ler()
+                                .iter()
+                                .map(|(c, v)| (format!("{nome}.{c}"), texto_curto(v))),
+                        );
+                        continue;
+                    }
                     match valor.read_lock::<Map>() {
                         // O `obj` aparece aberto; o `jogo` é grande demais.
                         Some(_) if nome == "jogo" => {}
@@ -783,6 +838,8 @@ impl Scripts {
         self.limpar();
         self.ligacoes.clear();
         self.proximo_numero = PRIMEIRO_CRIADO;
+        self.globais = Globais::default();
+        self.globais_iniciados.clear();
         if let Ok(mut h) = self.anfitriao.write() {
             *h = Anfitriao::default();
         }
@@ -790,6 +847,105 @@ impl Scripts {
             d.gravando.clear();
             d.parada = None;
         }
+    }
+
+    /// Esquece o que era dos objetos da cena que saiu. Os globais ficam.
+    pub fn trocar_de_cena(&mut self) {
+        self.ligacoes.clear();
+        self.definir_alvos(Vec::new());
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.pedidos.clear();
+            h.esperas.retain(|e| e.objeto == GLOBAL);
+        }
+    }
+
+    /// Chama a função de um script global, cujo `obj` são os valores globais.
+    pub fn chamar_global(
+        &mut self,
+        raiz: &Path,
+        arquivo: &str,
+        funcao: &str,
+        extras: &[Dynamic],
+    ) -> Result<bool, String> {
+        let Some(programa) = self.programa(raiz, arquivo)? else {
+            return Ok(false);
+        };
+        let nome = Path::new(arquivo)
+            .file_stem()
+            .map_or_else(String::new, |n| format!("[{}]", n.to_string_lossy()));
+        self.entrar(&nome, GLOBAL, arquivo);
+        let tem = |n: usize| {
+            programa
+                .iter_functions()
+                .any(|f| f.name == funcao && f.params.len() == n)
+        };
+        let com_jogo = tem(extras.len() + 2);
+        if !com_jogo && !tem(extras.len() + 1) {
+            return Ok(false);
+        }
+        let mut argumentos = vec![Dynamic::from(self.globais.clone())];
+        argumentos.extend_from_slice(extras);
+        if com_jogo {
+            argumentos.push(jogo_com_globais(&self.entrada, &self.globais));
+        }
+        let resultado = self
+            .motor
+            .call_fn::<Dynamic>(&mut Scope::new(), &programa, funcao, argumentos)
+            .map(|_| true)
+            .map_err(|e| e.to_string());
+        self.sair(arquivo, &nome, resultado)
+    }
+
+    /// O valor global como texto.
+    #[cfg(test)]
+    pub fn global(&self, nome: &str) -> String {
+        self.globais
+            .ler()
+            .get(nome)
+            .map_or_else(String::new, |v| v.to_string())
+    }
+
+    /// Cria os valores que o `variaveis()` de um script global declara.
+    pub fn declarar_global(&mut self, raiz: &Path, arquivo: &str) -> Result<(), String> {
+        let mut estado = DoObjeto::default();
+        estado.variaveis = self.globais.ler();
+        self.declarar(raiz, arquivo, &BTreeMap::new(), &mut estado)?;
+        for (chave, valor) in estado.variaveis {
+            self.globais.definir(&chave, valor);
+        }
+        Ok(())
+    }
+
+    /// Diz às funções registradas quem vai rodar.
+    fn entrar(&self, nome: &str, objeto: Entity, arquivo: &str) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.nome = nome.to_string();
+            h.objeto = Some(objeto);
+            h.arquivo = arquivo.to_string();
+        }
+    }
+
+    /// Fecha o que o depurador gravou e marca o script que deu erro.
+    fn sair(
+        &mut self,
+        arquivo: &str,
+        objeto: &str,
+        resultado: Result<bool, String>,
+    ) -> Result<bool, String> {
+        if let Ok(mut d) = self.depuracao.write()
+            && !d.gravando.is_empty()
+        {
+            let passos = std::mem::take(&mut d.gravando);
+            d.parada = Some(Parada {
+                arquivo: arquivo.to_string(),
+                objeto: objeto.to_string(),
+                passos,
+            });
+        }
+        resultado.map_err(|erro| {
+            self.prontos.insert(arquivo.to_string(), None);
+            format!("{arquivo}: {erro}")
+        })
     }
 
     /// O último `escala_do_tempo()` chamado pelos scripts, se houve algum.
@@ -970,11 +1126,8 @@ impl Scripts {
         let Some(programa) = self.programa(raiz, arquivo)? else {
             return Ok(false);
         };
-        if let Ok(mut h) = self.anfitriao.write() {
-            h.nome = dono.nome.to_string();
-            h.objeto = Some(dono.objeto);
-            h.arquivo = arquivo.to_string();
-        }
+        self.entrar(dono.nome, dono.objeto, arquivo);
+        let jogo = jogo_com_globais(entrada, &self.globais);
         let resultado = rodar(
             &self.motor,
             &programa,
@@ -982,23 +1135,16 @@ impl Scripts {
             chamada,
             transform,
             fisica,
-            entrada,
+            jogo,
         );
-        if let Ok(mut d) = self.depuracao.write()
-            && !d.gravando.is_empty()
-        {
-            let passos = std::mem::take(&mut d.gravando);
-            d.parada = Some(Parada {
-                arquivo: arquivo.to_string(),
-                objeto: dono.nome.to_string(),
-                passos,
-            });
-        }
-        resultado.map_err(|erro| {
-            self.prontos.insert(arquivo.to_string(), None);
-            format!("{arquivo}: {erro}")
-        })
+        self.sair(arquivo, dono.nome, resultado)
     }
+}
+
+fn jogo_com_globais(entrada: &Entrada, globais: &Globais) -> Dynamic {
+    let mut mapa = entrada.mapa.clone();
+    mapa.insert("global".into(), Dynamic::from(globais.clone()));
+    mapa.into()
 }
 
 fn rodar(
@@ -1008,7 +1154,7 @@ fn rodar(
     chamada: Chamada,
     transform: &mut Transform,
     fisica: &mut DoObjeto,
-    entrada: &Entrada,
+    jogo: Dynamic,
 ) -> Result<bool, String> {
     let funcao = chamada.funcao;
     let parametros = |n: usize| {
@@ -1056,7 +1202,7 @@ fn rodar(
     let mut argumentos: Vec<Dynamic> = vec![obj.into()];
     argumentos.extend(chamada.extras);
     if com_jogo {
-        argumentos.push(entrada.mapa.clone().into());
+        argumentos.push(jogo);
     }
     let depois: Dynamic = motor
         .call_fn(&mut Scope::new(), programa, funcao, argumentos)

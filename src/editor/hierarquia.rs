@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
 use super::{
-    Objetos,
+    Objetos, inspetor,
     selecao::{self, Selecionado},
     tema,
 };
@@ -115,13 +115,14 @@ pub fn desenhar(
 
     // Buscando, a lista é plana; sem busca, os filhos ficam dentro dos pais.
     let mut filhos: HashMap<Option<u32>, Vec<Item>> = HashMap::new();
-    for (entidade, numero, nome, _, tipo, .., pai, _, prefab, _) in &lista {
+    for (entidade, numero, nome, _, tipo, _, scripts, _, pai, _, prefab, _) in &lista {
         let pai = pai.map(|p| p.numero).filter(|_| filtro.is_empty());
         filhos.entry(pai).or_default().push(Item {
             entidade: *entidade,
             numero: numero.0,
             nome: nome.as_str(),
             tipo,
+            scripts: scripts.map_or(&[][..], |s| s.0.as_slice()),
             dentro: pai.is_some(),
             alterado: pendencias.objetos.contains(&numero.0),
             de_prefab: prefab.is_some(),
@@ -171,6 +172,7 @@ struct Item<'a> {
     numero: u32,
     nome: &'a str,
     tipo: &'a Tipo,
+    scripts: &'a [String],
     dentro: bool,
     alterado: bool,
     de_prefab: bool,
@@ -232,6 +234,9 @@ fn ramo(
                 ui.painter()
                     .circle_filled(onde, 3.5, tema::paleta().destaque);
             }
+            if !item.scripts.is_empty() {
+                abrir_script(ui, linha.rect, item.entidade, item.scripts);
+            }
             let traco = egui::Stroke::new(1.0, tema::paleta().borda);
             let fim = linha.rect.left() - 1.0;
             if !ramo_aberto {
@@ -289,6 +294,41 @@ fn ramo(
         } else {
             desenhar_linha(ui);
         }
+    }
+}
+
+/// O ícone no fim da linha de quem tem script; um clique o abre.
+fn abrir_script(ui: &mut egui::Ui, linha: egui::Rect, entidade: Entity, scripts: &[String]) {
+    let area = egui::Rect::from_center_size(
+        linha.right_center() - egui::vec2(28.0, 0.0),
+        egui::vec2(20.0, 20.0),
+    );
+    let id = ui.id().with(("abrir_script", entidade));
+    let resposta = ui
+        .interact(area, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resposta.hovered() {
+        ui.painter().rect_filled(area, 4.0, tema::paleta().botao);
+    }
+    inspetor::icone_script(ui.painter(), area.center());
+    let clicado = if let [unico] = scripts {
+        let clicou = resposta.clicked();
+        resposta.on_hover_text(format!("Abrir {unico}"));
+        clicou.then(|| unico.clone())
+    } else {
+        let mut escolhido = None;
+        egui::Popup::menu(&resposta).show(|ui| {
+            for arquivo in scripts {
+                if ui.button(arquivo).clicked() {
+                    escolhido = Some(arquivo.clone());
+                }
+            }
+        });
+        resposta.on_hover_text("Abrir um script");
+        escolhido
+    };
+    if let Some(arquivo) = clicado {
+        inspetor::pedir_script(ui.ctx(), arquivo);
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
     logica::Logica,
     parentesco::Pai,
     projeto::Projeto,
-    scripts::{Chamada, Comandos, DoObjeto, Dono, Entrada, Pedido, Scripts, para_dynamic},
+    scripts::{Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Pedido, Scripts, para_dynamic},
 };
 
 /// Eventos que geram outros eventos param aqui, para não travar o quadro.
@@ -38,6 +38,8 @@ pub struct Jogo {
     pub teclado_livre: bool,
     /// Falso com o ponteiro fora da vista do jogo.
     pub mouse_livre: bool,
+    /// Conta os `trocar_cena`, para o som recomeçar na cena nova.
+    pub cenas_trocadas: u32,
     /// O Play acabou de começar.
     comecou: bool,
     antes: Option<Instantaneo>,
@@ -51,6 +53,7 @@ impl Default for Jogo {
             escala_do_tempo: 1.0,
             teclado_livre: false,
             mouse_livre: false,
+            cenas_trocadas: 0,
             comecou: false,
             antes: None,
             um_quadro: false,
@@ -181,6 +184,20 @@ pub fn chamar_nos_scripts(
     tinha
 }
 
+fn chamar_global(
+    scripts: &mut Scripts,
+    projeto: &Projeto,
+    console: &mut Console,
+    arquivo: &str,
+    funcao: &str,
+    extras: &[Dynamic],
+) {
+    if let Err(erro) = scripts.chamar_global(&projeto.raiz, arquivo, funcao, extras) {
+        error!("{erro}");
+        console.escrever(format!("Erro no script {erro}"));
+    }
+}
+
 #[derive(SystemParam)]
 struct Controles<'w, 's> {
     teclado: Res<'w, ButtonInput<KeyCode>>,
@@ -279,6 +296,30 @@ fn simular(
         atores.get(e).ok().map(|ator| *ator.3)
     }));
 
+    // Os scripts globais vêm antes dos objetos.
+    let globais = controles
+        .config
+        .as_deref()
+        .map_or_else(Vec::new, |c| c.scripts_globais.clone());
+    for arquivo in &globais {
+        if scripts.globais_iniciados.contains(arquivo) {
+            continue;
+        }
+        scripts.globais_iniciados.push(arquivo.clone());
+        if let Err(erro) = scripts.declarar_global(&projeto.raiz, arquivo) {
+            console.escrever(format!("Erro no script {erro}"));
+            continue;
+        }
+        chamar_global(
+            &mut scripts,
+            &projeto,
+            &mut console,
+            arquivo,
+            "ao_iniciar",
+            &[],
+        );
+    }
+
     // Primeiro o `ao_iniciar` de quem é novo, para todos estarem prontos.
     for &(_, entidade) in &ordem {
         let Ok((_, _, nome, mut transform, usados, logica)) = atores.get_mut(entidade) else {
@@ -327,6 +368,10 @@ fn simular(
     }
 
     for (entidade, arquivo, funcao) in scripts.vencidas(dt) {
+        if entidade == GLOBAL {
+            chamar_global(&mut scripts, &projeto, &mut console, &arquivo, &funcao, &[]);
+            continue;
+        }
         let Ok((_, _, nome, mut transform, _, _)) = atores.get_mut(entidade) else {
             continue;
         };
@@ -348,6 +393,16 @@ fn simular(
     }
 
     let passo_do_tempo = [Dynamic::from_float(dt as f64)];
+    for arquivo in &globais {
+        chamar_global(
+            &mut scripts,
+            &projeto,
+            &mut console,
+            arquivo,
+            "atualizar",
+            &passo_do_tempo,
+        );
+    }
     for &(_, entidade) in &ordem {
         let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade) else {
             continue;
@@ -416,6 +471,7 @@ fn despachar(
     let por_nome: HashMap<String, Entity> = atores.iter().map(|a| (a.2.to_string(), a.0)).collect();
     let mut ocupados: BTreeSet<String> = por_nome.keys().cloned().collect();
     let mut destruidos: Vec<Entity> = Vec::new();
+    let mut proxima_cena = None;
 
     for _ in 0..RODADAS_DE_EVENTOS {
         // O que se marcou para destruir ainda avisa antes de sumir.
@@ -468,6 +524,34 @@ fn despachar(
                         let extras = vec![Dynamic::from(origem.clone())];
                         chamadas.push((alvo, funcao.clone(), extras));
                     }
+                }
+                Pedido::TrocarCena(arquivo) => proxima_cena = Some(arquivo),
+                Pedido::SomTerminou(entidade) => {
+                    let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
+                    else {
+                        continue;
+                    };
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    chamar_nos_scripts(
+                        &mut scripts,
+                        &projeto,
+                        &mut console,
+                        Dono {
+                            objeto: entidade,
+                            nome: nome.as_str(),
+                        },
+                        usados,
+                        "ao_terminar_som",
+                        &[],
+                        &mut transform,
+                        estado,
+                    );
+                    scripts.pedir(Pedido::Emitir {
+                        origem: nome.to_string(),
+                        evento: "ao_terminar_som".into(),
+                        outro: nome.to_string(),
+                        args: Vec::new(),
+                    });
                 }
                 Pedido::Ligar(de, ligacao) => scripts.ligacoes.push((de, ligacao)),
                 Pedido::Desligar(de, ligacao) => scripts.ligacoes.retain(|(d, l)| {
@@ -607,4 +691,37 @@ fn despachar(
     if let Some(escala) = scripts.pedido_de_escala() {
         jogo.escala_do_tempo = escala;
     }
+    if let Some(arquivo) = proxima_cena {
+        match ler_proxima(&projeto, &arquivo) {
+            Ok(nova) => {
+                scripts.trocar_de_cena();
+                mundo.recomecar(&mut commands);
+                jogo.cenas_trocadas += 1;
+                // Depois dos comandos deste quadro, para levar o que foi criado nele.
+                commands.queue(|world: &mut World| {
+                    let mut consulta = world.query_filtered::<Entity, With<NaCena>>();
+                    let velhos: Vec<Entity> = consulta.iter(world).collect();
+                    for entidade in velhos {
+                        world.despawn(entidade);
+                    }
+                });
+                // Números que a cena aberta no editor não usa: o Parar troca tudo.
+                let primeiro = scripts.proximo_numero;
+                for (i, mut objeto) in nova.objetos.into_iter().enumerate() {
+                    objeto.pai = objeto.pai.map(|p| primeiro + p);
+                    cena::criar(&mut commands, primeiro + i as u32, objeto);
+                    scripts.proximo_numero += 1;
+                }
+            }
+            Err(erro) => console.escrever(format!("Erro ao trocar para {arquivo}: {erro}")),
+        }
+    }
+}
+
+fn ler_proxima(projeto: &Projeto, arquivo: &str) -> Result<cena::Cena, String> {
+    let caminho = projeto.raiz.join(arquivo);
+    if !caminho.is_file() {
+        return Err("a cena não existe".into());
+    }
+    cena::ler(&caminho)
 }

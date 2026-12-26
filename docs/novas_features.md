@@ -109,7 +109,8 @@ instalados. Abrir um projeto abre o editor da Chronos naquele projeto.
 - Adicionar um editor já compilado.
 - Remover da lista.
 - Escolher o padrão para projetos novos.
-- Baixar versões pelo Hub fica para depois, quando houver onde publicá-las.
+- Baixar versões de um índice em um endereço configurável, conferir o SHA-256 e
+  instalar numa pasta por versão, com progresso, cancelar e erros.
 
 ### Fluxo
 
@@ -118,9 +119,9 @@ instalados. Abrir um projeto abre o editor da Chronos naquele projeto.
 3. O Hub inicia o editor da versão do projeto, apontando para a pasta dele.
 4. O Hub fecha ou minimiza (preferência).
 
-**Situação (26/12/2026):** as fases 1 a 3 estão feitas (`hub/`). Da fase 4, há
-`chronos_engine --instalar <pasta>`; baixar versões continua para depois. O Hub
-foi testado só no Linux.
+**Situação (26/12/2026):** as fases 1 a 4 estão feitas (`hub/`). Baixar versões
+foi testado só com índice local; **ainda não há onde publicar** (a proposta é o
+GitHub Releases, a decidir). O Hub foi testado só no Linux.
 
 ### O que precisa mudar na engine
 
@@ -176,7 +177,7 @@ Na Chronos isso está na aba **Eventos** e na API dos scripts (`AGENTS.md`).
 - [x] Ligar e desligar por script.
 - [x] Eventos novos: início do objeto, destruição e ação apertada. Timers chamam
       a função direto.
-- [ ] Evento de fim de um som.
+- [x] Evento de fim de um som (`ao_terminar_som`).
 
 ### O que os scripts podem fazer
 
@@ -187,35 +188,35 @@ Na Chronos isso está na aba **Eventos** e na API dos scripts (`AGENTS.md`).
 - [x] Criar e destruir objetos e instanciar prefabs.
 - [x] Timers.
 - [x] Grupos (etiquetas), com aviso a todos de um grupo.
-- [ ] Scripts globais.
+- [x] Scripts globais (lista nas configurações do projeto; `jogo.global`).
 - [x] Mapa de entrada nas configurações do projeto, com mouse.
-- [ ] Trocar de cena.
+- [x] Trocar de cena (`trocar_cena`).
 - [x] `print` indo para o Console.
 
 ### Editor de scripts
 
 Já existe: cores, números de linha, erro de sintaxe na linha, lista de scripts e
-de funções, buscar, substituir, ir para a linha, comentar, indentar,
-autocompletar e pontos de parada.
+de funções, buscar, substituir (no script e em todos os arquivos), ir para a
+linha, comentar, indentar, mover, duplicar e apagar linhas, marcadores,
+autocompletar, dobrar blocos, ajuda com F1 e pontos de parada.
 
 - [x] Autocompletar.
 - [x] Substituir no script aberto.
-- [ ] Buscar e substituir em todos os arquivos.
-- [ ] Ajuda da função sob o cursor (F1).
-- [ ] Mover, duplicar e apagar linhas.
-- [ ] Dobrar blocos.
-- [ ] Marcadores.
+- [x] Buscar e substituir em todos os arquivos.
+- [x] Ajuda da função sob o cursor (F1).
+- [x] Mover, duplicar e apagar linhas.
+- [x] Dobrar blocos.
+- [x] Marcadores.
 - [ ] Vários cursores.
-- [ ] Abrir o script pelo ícone ao lado do objeto na Hierarquia.
+- [x] Abrir o script pelo ícone ao lado do objeto na Hierarquia.
 
 ### Depuração
 
 - [x] Pontos de parada, passo a passo e valores das variáveis.
-- [ ] Ver e mudar os objetos durante o Play.
-- [ ] Mostrar colisores durante o Play.
+- [x] Ver e mudar os objetos durante o Play (o Parar desfaz).
+- [x] Mostrar colisores durante o Play (Janela > Colisores no Play).
 
-**Falta:** trocar de cena, scripts globais, o fim de som e os itens do editor
-acima.
+**Falta:** vários cursores, no editor de scripts.
 
 ---
 
@@ -282,8 +283,8 @@ dois, sem fechar o editor.
 
 ## Ordem sugerida
 
-1. ~~Hub, fases 1 a 3.~~ Feito.
-2. **Hub, fase 4** (baixar versões), quando houver onde publicá-las.
+1. ~~Hub, fases 1 a 4.~~ Feito.
+2. **Publicar versões** (índice e pacotes), quando se decidir onde.
 
 A posição do MCP nesta ordem está a decidir.
 

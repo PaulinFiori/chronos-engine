@@ -28,6 +28,9 @@ pub struct ConfigDoProjeto {
     pub tela_cheia: bool,
     /// Mapa de entrada: as ações que os scripts consultam pelo nome.
     pub acoes: Vec<Acao>,
+    /// Scripts sem objeto, que valem em todas as cenas, em ordem.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scripts_globais: Vec<String>,
     /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
     pub versao_do_editor: String,
 }
@@ -42,6 +45,7 @@ impl Default for ConfigDoProjeto {
             altura: 720,
             tela_cheia: false,
             acoes: acoes_iniciais(),
+            scripts_globais: Vec::new(),
             versao_do_editor: String::new(),
         }
     }
@@ -79,6 +83,8 @@ pub struct Preferencias {
     /// Tamanho da interface: 1 é o normal.
     pub escala: f32,
     pub grade: bool,
+    /// Os colisores de todos os objetos aparecem durante o Play.
+    pub colisores_no_play: bool,
     /// Multiplica o giro e o zoom da câmera da vista.
     pub sensibilidade: f32,
     pub zoom: f32,
@@ -101,6 +107,7 @@ impl Default for Preferencias {
         Self {
             escala: 1.0,
             grade: true,
+            colisores_no_play: false,
             sensibilidade: 1.0,
             zoom: 1.0,
             passo_do_giro: 15.0,
@@ -173,6 +180,9 @@ mod testes {
         };
         nova.gravar(&projeto).unwrap();
         assert_eq!(ConfigDoProjeto::carregar(&projeto), nova);
+        // Sem globais, o arquivo continua abrindo num editor anterior a eles.
+        let texto = std::fs::read_to_string(raiz.join(ARQUIVO_DO_PROJETO)).unwrap();
+        assert!(!texto.contains("scripts_globais"));
         ConfigDoProjeto::registrar_versao(&projeto, "9.9.9").unwrap();
         let lida = ConfigDoProjeto::carregar(&projeto);
         assert_eq!(

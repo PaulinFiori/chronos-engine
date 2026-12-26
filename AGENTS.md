@@ -38,6 +38,8 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/inicio.rs` | Argumentos da linha de comando e instalação do editor |
 | `hub/src/main.rs` | Chronos Hub: telas Projetos e Editores (usa o `tema.rs` do editor) |
 | `hub/src/dados.rs` | Listas do Hub e chamadas ao editor, sem interface |
+| `hub/src/baixar.rs` | Índice de versões, download, SHA-256 e instalação, sem interface |
+| `hub/src/versoes.rs` | Tela "Baixar versões", na aba Editores |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
 | `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
@@ -71,6 +73,8 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/eventos.rs` | Aba Eventos: ligar eventos a funções |
 | `src/editor/script.rs` | Painel Script: editor de código, busca, substituir e depurador |
 | `src/editor/completar.rs` | Sugestões do autocompletar |
+| `src/editor/ajuda.rs` | F1: trechos da API sobre a função sob o cursor |
+| `src/editor/dobras.rs` | Blocos entre chaves e o texto diagramado com eles dobrados |
 | `src/editor/realce.rs` | Cores do código Rhai |
 | `src/editor/externo.rs` | Abre scripts no editor externo, como alternativa |
 | `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
@@ -91,8 +95,8 @@ assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
-assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada
-                          e versão do editor
+assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada,
+                          scripts globais e versão do editor
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
 .lixeira/                 itens excluídos pelo editor (fora do Git)
@@ -100,6 +104,31 @@ testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito
 
 `assets/` é conteúdo do usuário, editado pelo editor. Não sobrescreva sem
 necessidade, e não use esses arquivos como base de testes.
+
+## Versões para baixar
+
+O Hub lê um índice (`https://`, `file://` ou caminho) gravado no `hub.ron`, junto
+com a pasta de instalação (padrão `~/Chronos`):
+
+```ron
+(versoes: [
+    (versao: "0.2.0", plataforma: "linux-x86_64",
+     url: "chronos-0.2.0-linux-x86_64.tar.gz",  // completo ou relativo ao índice
+     tamanho: 12345, sha256: "..."),
+])
+```
+
+O pacote é um `.tar.gz` do que o `--instalar` cria (`editor.ron` e executável, na
+raiz ou numa pasta). Para gerar um, com um build release:
+
+```sh
+target/release/chronos_engine --instalar /tmp/pacote
+tar -czf chronos-0.1.0-linux-x86_64.tar.gz -C /tmp/pacote/0.1.0 .
+sha256sum chronos-0.1.0-linux-x86_64.tar.gz
+```
+
+O download vai para `<pasta>/.baixando/`; a pasta `<versão>` só aparece depois de
+conferidos tamanho, SHA-256 e versão. Nada está publicado ainda.
 
 ## Regras da arquitetura
 
@@ -121,6 +150,16 @@ necessidade, e não use esses arquivos como base de testes.
 - Item de menu novo: desenhe em `menu.rs` e atenda o `Pedido` em `editor/mod.rs`.
 - O painel Script guarda o texto na memória: Ctrl+S, Salvar e o Play gravam e
   o motor relê. Arquivo mudado fora não é sobrescrito sem a pessoa escolher.
+  "Buscar nos arquivos" lê o texto não salvo; substituir grava os arquivos sem
+  mudanças pendentes e só altera no editor os que as têm.
+- Mudança de texto feita por fora do `TextEdit` guarda antes um ponto no
+  desfazer dele (`script::ponto_de_desfazer`). Pontos de parada e marcadores
+  acompanham as linhas; os marcadores ficam só na memória.
+- Dobrar não muda o texto do `TextEdit`: as linhas dobradas são transparentes e
+  têm altura zero (`dobras::trabalho`). Setas e cliques pulam o bloco; saltar ou
+  editar ali o desdobra. As dobras ficam só na memória.
+- O F1 tira a ajuda da seção "API dos scripts" daqui. Um teste exige que cada
+  função de `completar::DA_ENGINE` apareça nela.
 - Cor de interface vem de `tema::paleta()` (Editor e Hub), nunca fixa no
   código: há tema claro e escuro, trocados em tempo real. O que se desenha
   sobre a vista 3D, escura nos dois, usa `tema::ESCURA`. O código Rhai tem as
@@ -145,6 +184,15 @@ necessidade, e não use esses arquivos como base de testes.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
 
+## Editar durante o Play
+
+- O Inspetor fica ligado; o Parar desfaz tudo (`restaurar`). O painel Eventos e
+  o nome do objeto, não.
+- Posição mudada no Inspetor vira teleporte (`Mundo::teleportar`). Física, escala
+  ou forma mudada: `desmontar_mudados` refaz o corpo (e os presos por junta).
+- As variáveis mostradas são as de `DoObjeto` (`inspetor_logica::do_play`).
+- Janela > Colisores no Play (`Preferencias::colisores_no_play`).
+
 ## Scripts no Play
 
 - Cada objeto guarda as variáveis no `Mundo`; o Parar descarta. O quadro é:
@@ -152,6 +200,15 @@ necessidade, e não use esses arquivos como base de testes.
   `despachar` atende eventos, criar e destruir.
 - O que o script pede (`emitir`, `criar`, `destruir`…) vira um `Pedido`; não
   altere o mundo de dentro de uma função registrada no Rhai.
+- `trocar_cena` é atendido em `jogo.rs` depois de tudo: some o que tem `NaCena`,
+  `Mundo::recomecar` e `Scripts::trocar_de_cena`; os objetos novos usam números
+  a partir de `proximo_numero`, para o Parar não confundir com os da cena aberta.
+  O `ArquivoDaCena` não muda. `Jogo::cenas_trocadas` avisa o som.
+- Scripts globais (`ConfigDoProjeto::scripts_globais`) não têm objeto: o `obj`
+  deles é `Globais`, o mesmo que os outros leem em `jogo.global`. Os timers
+  deles usam a entidade `scripts::GLOBAL`.
+- O fim do som é visto em `audio.rs` (`AudioSink::empty`), que por isso usa
+  `PlaybackMode::Once` e descarta o som ele mesmo.
 - Ligações e alvos usam o nome do objeto. Instanciar um prefab renomeia e
   ajusta os alvos de dentro.
 - O ponto de parada não trava o quadro: grava os passos (linha e variáveis) e o
@@ -261,8 +318,40 @@ desligar("Porta", "abriu", "Luz", "acender");
 fn acender(obj, outro, jogo) { obj }   // `jogo` é opcional
 ```
 
-A engine emite sozinha `ao_iniciar`, `ao_destruir`, as colisões e gatilhos e
-`ao_apertar:<ação>`.
+A engine emite sozinha `ao_iniciar`, `ao_destruir`, as colisões e gatilhos,
+`ao_apertar:<ação>` e `ao_terminar_som`.
+
+`fn ao_terminar_som(obj)` roda quando o som da Fonte de áudio do objeto chega ao
+fim. Não roda se o som foi parado com `parar_som` (nem se ele repete).
+
+### Trocar de cena
+
+```rhai
+trocar_cena("cenas/fase2.ron");   // acontece no fim do quadro
+```
+
+Timers e variáveis dos objetos são descartados, a escala do tempo continua, e a
+cena nova roda o `ao_iniciar`. Parar volta à cena que estava aberta no editor.
+Uma cena que não existe vira um erro no Console e o jogo segue.
+
+### Scripts globais
+
+Liste-os em Arquivo > Configurações do projeto. Não pertencem a um objeto, rodam
+antes dos scripts dos objetos e sobrevivem à troca de cena. Zeram a cada Play.
+O `obj` deles são os valores globais, sem posição:
+
+```rhai
+// scripts/placar.rhai, um script global
+fn variaveis() { #{ vida: 100, pontos: 0 } }
+fn ao_iniciar(obj) {}             // `ao_iniciar`, `atualizar(obj, dt, jogo)` e
+fn atualizar(obj, dt) {}          // timers; não precisam devolver o `obj`
+```
+
+Qualquer script lê e altera os mesmos valores por `jogo.global`:
+
+```rhai
+fn ao_colidir(obj, outro, jogo) { jogo.global.pontos += 1; obj }
+```
 
 ### Grupos, timers e objetos
 
@@ -303,13 +392,16 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 
 Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
 `CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_PAINEL=Eventos`,
-`CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_FERRAMENTA=escalar` (ou
+`CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
+`CHRONOS_DOBRAR=5` (dobra o bloco da linha), `CHRONOS_BUSCAR=obj` (busca nos arquivos), `CHRONOS_AJUDA=raio` (F1),
+`CHRONOS_JANELA=configuracoes`, `CHRONOS_FERRAMENTA=escalar` (ou
 `mover`, `girar`), `CHRONOS_TEMA=claro` (ou `escuro`; vale também no Hub). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
 arquivo.
 
 O Hub também aceita `CHRONOS_SCREENSHOT`, com `CHRONOS_HUB` (outra lista) e
-`CHRONOS_HUB_ABA=editores`.
+`CHRONOS_HUB_ABA=editores`, `CHRONOS_HUB_BUSCAR=1` (lê o índice) e
+`CHRONOS_HUB_INSTALAR=0.1.0` (instala; use um `hub.ron` com pasta temporária).
 
 ## Git
 

@@ -1,0 +1,258 @@
+//! A parte "Baixar versões" da aba Editores. O índice e os pacotes são lidos
+//! fora da interface, para ela não travar.
+
+use std::{sync::Arc, sync::atomic::Ordering, thread::JoinHandle};
+
+use bevy_egui::egui::{self, vec2};
+
+use crate::{
+    Hub,
+    baixar::{self, Progresso, Versao},
+    dados::{self, Editor},
+    tema,
+};
+
+/// Onde instalar, se o `hub.ron` não diz.
+const PASTA_PADRAO: &str = "~/Chronos";
+
+struct Instalacao {
+    versao: String,
+    total: u64,
+    progresso: Arc<Progresso>,
+    tarefa: JoinHandle<Result<Editor, String>>,
+}
+
+#[derive(Default)]
+pub struct Versoes {
+    procura: Option<JoinHandle<Result<Vec<Versao>, String>>>,
+    /// `None` antes da primeira busca no índice.
+    oferecidas: Option<Vec<Versao>>,
+    instalacao: Option<Instalacao>,
+    erro: String,
+    /// `CHRONOS_HUB_INSTALAR=0.2.0`, para as capturas automáticas.
+    instalar_ao_achar: Option<String>,
+}
+
+impl Versoes {
+    pub fn ocupado(&self) -> bool {
+        self.procura.is_some() || self.instalacao.is_some()
+    }
+
+    fn procurar(&mut self, indice: &str) {
+        let indice = indice.to_string();
+        self.erro.clear();
+        self.oferecidas = None;
+        self.procura = Some(std::thread::spawn(move || baixar::ler_indice(&indice)));
+    }
+
+    fn instalar(&mut self, versao: Versao, pasta: &str) {
+        let pasta = dados::expandir(if pasta.trim().is_empty() {
+            PASTA_PADRAO
+        } else {
+            pasta
+        });
+        self.erro.clear();
+        let progresso = Arc::new(Progresso::default());
+        let (nome, total) = (versao.versao.clone(), versao.tamanho);
+        let dele = progresso.clone();
+        self.instalacao = Some(Instalacao {
+            versao: nome,
+            total,
+            progresso,
+            tarefa: std::thread::spawn(move || baixar::instalar(&versao, &pasta, &dele)),
+        });
+    }
+}
+
+/// Começa a busca pedida pela linha de comando das capturas.
+pub fn do_ambiente(hub: &mut Hub) {
+    hub.versoes.instalar_ao_achar = std::env::var("CHRONOS_HUB_INSTALAR").ok();
+    if std::env::var_os("CHRONOS_HUB_BUSCAR").is_some() || hub.versoes.instalar_ao_achar.is_some() {
+        hub.versoes.procurar(&hub.lista.indice);
+    }
+}
+
+/// Recolhe o que terminou: o índice lido ou um editor instalado.
+pub fn acompanhar(hub: &mut Hub) {
+    if hub
+        .versoes
+        .procura
+        .as_ref()
+        .is_some_and(|t| t.is_finished())
+        && let Some(tarefa) = hub.versoes.procura.take()
+    {
+        match tarefa
+            .join()
+            .unwrap_or_else(|_| Err("a busca falhou".into()))
+        {
+            Ok(oferecidas) => {
+                let pedida = hub.versoes.instalar_ao_achar.take();
+                if let Some(versao) = oferecidas
+                    .iter()
+                    .find(|v| pedida.as_ref() == Some(&v.versao))
+                {
+                    let pasta = hub.lista.pasta_dos_editores.clone();
+                    hub.versoes.instalar(versao.clone(), &pasta);
+                }
+                hub.versoes.oferecidas = Some(oferecidas);
+            }
+            Err(erro) => hub.versoes.erro = erro,
+        }
+    }
+    if hub
+        .versoes
+        .instalacao
+        .as_ref()
+        .is_some_and(|i| i.tarefa.is_finished())
+        && let Some(instalacao) = hub.versoes.instalacao.take()
+    {
+        let resultado = instalacao.tarefa.join();
+        match resultado.unwrap_or_else(|_| Err("a instalação falhou".into())) {
+            Ok(editor) => {
+                hub.mensagem = format!("Chronos {} instalado.", editor.versao);
+                hub.lista.adicionar_editor(editor);
+                hub.gravar();
+            }
+            Err(erro) => hub.versoes.erro = format!("Chronos {}: {erro}", instalacao.versao),
+        }
+    }
+}
+
+fn tamanho(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1048576 => format!("{:.0} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1048576.0),
+    }
+}
+
+pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
+    ui.add_space(16.0);
+    ui.label(
+        egui::RichText::new("Baixar versões")
+            .font(tema::fonte_forte(15.0))
+            .color(tema::paleta().titulo),
+    );
+    ui.add_space(8.0);
+    let (mut procurar, mut gravar, mut instalar) = (false, false, None);
+    tema::cartao()
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let fraco = |texto: &str| egui::RichText::new(texto).color(tema::paleta().fraco);
+            ui.label(fraco(
+                "Endereço do índice (https://, file:// ou um arquivo)",
+            ));
+            ui.horizontal(|ui| {
+                let largura = (ui.available_width() - 150.0).max(120.0);
+                let campo = ui.add_sized(
+                    [largura, 26.0],
+                    egui::TextEdit::singleline(&mut hub.lista.indice)
+                        .hint_text("https://exemplo.com/versoes.ron")
+                        .margin(egui::Margin::symmetric(8, 4)),
+                );
+                gravar |= campo.lost_focus();
+                let enter = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let livre = hub.versoes.procura.is_none() && !hub.lista.indice.trim().is_empty();
+                let botao = egui::Button::new("Procurar versões")
+                    .min_size(vec2(0.0, 26.0))
+                    .corner_radius(5);
+                procurar = ui.add_enabled(livre, botao).clicked() || enter && livre;
+            });
+            ui.add_space(6.0);
+            ui.label(fraco("Instalar em (uma pasta por versão)"));
+            let campo = ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut hub.lista.pasta_dos_editores)
+                    .hint_text(PASTA_PADRAO)
+                    .margin(egui::Margin::symmetric(8, 4)),
+            );
+            gravar |= campo.lost_focus();
+        });
+    ui.add_space(8.0);
+
+    if !hub.versoes.erro.is_empty() {
+        ui.colored_label(tema::paleta().perigo, &hub.versoes.erro);
+        ui.add_space(8.0);
+    }
+    if hub.versoes.procura.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.weak("Lendo o índice...");
+        });
+    }
+    if let Some(oferecidas) = &hub.versoes.oferecidas {
+        if oferecidas.is_empty() {
+            ui.weak(format!(
+                "O índice não tem versões para {}.",
+                baixar::plataforma()
+            ));
+        }
+        for versao in oferecidas {
+            let instalada = hub
+                .lista
+                .editor(&versao.versao)
+                .is_some_and(|e| e.versao == versao.versao && e.executavel.is_file());
+            let instalacao = hub.versoes.instalacao.as_ref();
+            let desta = instalacao.filter(|i| i.versao == versao.versao);
+            tema::cartao()
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Chronos {}", versao.versao))
+                                .font(tema::fonte_forte(14.0))
+                                .color(tema::paleta().titulo),
+                        );
+                        ui.weak(tamanho(versao.tamanho));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(i) = desta {
+                                if ui.button("Cancelar").clicked() {
+                                    i.progresso.cancelar.store(true, Ordering::Relaxed);
+                                }
+                                let baixado = i.progresso.baixado.load(Ordering::Relaxed);
+                                let parte = baixado as f32 / i.total.max(1) as f32;
+                                // Cheia, ainda falta conferir e abrir o pacote.
+                                let texto = if baixado >= i.total {
+                                    "Instalando...".to_string()
+                                } else {
+                                    format!("{} de {}", tamanho(baixado), tamanho(i.total))
+                                };
+                                ui.add(
+                                    egui::ProgressBar::new(parte)
+                                        .desired_width(220.0)
+                                        .text(texto),
+                                );
+                            } else if instalada {
+                                tema::selo(
+                                    ui,
+                                    "Instalada",
+                                    tema::paleta().selecao,
+                                    tema::paleta().destaque,
+                                );
+                            } else {
+                                let livre = instalacao.is_none();
+                                if tema::botao_destaque(ui, "Instalar", livre).clicked() {
+                                    instalar = Some(versao.clone());
+                                }
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+    }
+
+    if gravar || procurar || instalar.is_some() {
+        hub.gravar();
+    }
+    if procurar {
+        let indice = hub.lista.indice.clone();
+        hub.versoes.procurar(&indice);
+    }
+    if let Some(versao) = instalar {
+        let pasta = hub.lista.pasta_dos_editores.clone();
+        hub.versoes.instalar(versao, &pasta);
+    }
+}

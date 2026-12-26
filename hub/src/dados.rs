@@ -59,6 +59,10 @@ pub struct Lista {
     pub padrao: String,
     pub ao_abrir: AoAbrir,
     pub tema: Tema,
+    /// Endereço do índice de versões para baixar.
+    pub indice: String,
+    /// Onde instalar o que se baixa; vazio é `~/Chronos`.
+    pub pasta_dos_editores: String,
 }
 
 /// O que o Hub lê do `projeto.ron`; o resto do arquivo é do editor.
