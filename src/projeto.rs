@@ -97,7 +97,7 @@ const CENA_NOVA: &str = "(
 
 const SCRIPT_NOVO: &str = "// Roda a cada quadro do Play (60 por segundo).
 // obj: x, y, z, rot_x, rot_y, rot_z (graus). Devolva o `obj` no final.
-// dt: tempo do mundo (o Chronos desacelera). jogo.dt_real: sem Chronos.
+// dt: tempo do mundo (segue a câmera lenta). jogo.dt_real: tempo real.
 // jogo.tecla.w / a / s / d / espaco / shift / cima / baixo / esquerda / direita
 // jogo.objetos[\"Nome\"].x / y / z
 fn atualizar(obj, dt, jogo) {

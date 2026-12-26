@@ -2,9 +2,11 @@
 //! e a vista da cena ou do jogo no meio.
 
 mod arquivos;
+mod barra;
 mod hierarquia;
 mod historico;
 mod inspetor;
+mod inspetor_fisica;
 mod tema;
 mod vista;
 
@@ -24,7 +26,8 @@ use crate::{
         VersaoDosMateriais, capturar,
     },
     console::Console,
-    jogo::{Chronos, Jogo, Modo},
+    fisica::Fisica,
+    jogo::Jogo,
     projeto::Projeto,
     scripts::Scripts,
 };
@@ -83,6 +86,7 @@ type Objetos<'w, 's> = Query<
         &'static mut Tipo,
         Option<&'static UsaMaterial>,
         Option<&'static UsaScripts>,
+        Option<&'static Fisica>,
     ),
     Without<CameraDoEditor>,
 >;
@@ -218,10 +222,16 @@ fn desenhar_editor(
             .max_rect(ctx.viewport_rect()),
     );
 
+    let modo = estado.jogo.modo;
     egui::Panel::top("barra")
-        .frame(tema::barra())
+        .frame(barra::moldura(modo))
         .show(&mut tela, |ui| {
-            comando = comando.or(barra_de_cima(ui, &estado, &arquivo));
+            let ligados = barra::Ligados {
+                salvar: editando && arquivo.pode_salvar,
+                desfazer: editando && estado.historico.pode_desfazer(),
+                refazer: editando && estado.historico.pode_refazer(),
+            };
+            comando = comando.or(barra::desenhar(ui, modo, ligados));
         });
 
     let nome_da_cena = arquivo
@@ -334,7 +344,7 @@ fn desenhar_editor(
                     }
                     ui.weak(match *estado.aba {
                         Aba::Cena => "Direito: girar · Meio: deslizar · Rolagem: zoom · F: focar",
-                        Aba::Jogo => "WASD: mover · Q: Chronos · R: recarregar (teste)",
+                        Aba::Jogo => "Ctrl+P: parar",
                     });
                 });
             });
@@ -356,9 +366,7 @@ fn desenhar_editor(
                     *estado.ferramenta,
                 );
             }
-            if estado.jogo.rodando() {
-                barra_do_chronos(ui.painter(), area, &estado.jogo.chronos);
-            }
+            barra::contornar(ui.painter(), area, estado.jogo.modo);
         });
 
     arquivos::janelas(
@@ -405,72 +413,4 @@ fn desenhar_editor(
         _ => {}
     }
     Ok(())
-}
-
-fn barra_de_cima(ui: &mut egui::Ui, estado: &Estado, arquivo: &ArquivoDaCena) -> Option<Comando> {
-    let mut comando = None;
-    let editando = !estado.jogo.rodando();
-    ui.horizontal(|ui| {
-        let mut botao = |ui: &mut egui::Ui, texto, atalho, ligado, pedido| {
-            let botao = ui.add_enabled(ligado, egui::Button::new(texto));
-            if botao.on_hover_text(atalho).clicked() {
-                comando = Some(pedido);
-            }
-        };
-        let salvar = editando && arquivo.pode_salvar;
-        botao(ui, "Salvar", "Ctrl+S", salvar, Comando::Salvar);
-        botao(
-            ui,
-            "Recarregar",
-            "Relê o arquivo",
-            editando,
-            Comando::Recarregar,
-        );
-        ui.separator();
-        let pode = editando && estado.historico.pode_desfazer();
-        botao(ui, "Desfazer", "Ctrl+Z", pode, Comando::Desfazer);
-        let pode = editando && estado.historico.pode_refazer();
-        botao(ui, "Refazer", "Ctrl+Y", pode, Comando::Refazer);
-
-        // Controles de execução no meio da barra.
-        let meio = ui.max_rect().center().x - 90.0;
-        ui.add_space((meio - ui.cursor().left()).max(12.0));
-        let jogar = if editando { "▶ Play" } else { "■ Parar" };
-        botao(ui, jogar, "Ctrl+P", true, Comando::Jogar);
-        let pausado = estado.jogo.modo == Modo::Pausado;
-        let pausa = if pausado { "Continuar" } else { "Pausar" };
-        botao(ui, pausa, "Congela o jogo", !editando, Comando::Pausar);
-        botao(ui, "Quadro", "Avança 1/60 s", pausado, Comando::Passo);
-    });
-    comando
-}
-
-fn barra_do_chronos(pintor: &egui::Painter, area: egui::Rect, chronos: &Chronos) {
-    let fundo = egui::Rect::from_min_size(
-        area.left_bottom() + egui::vec2(20.0, -44.0),
-        egui::vec2(260.0, 18.0),
-    );
-    let mut cheio = fundo;
-    cheio.set_width(fundo.width() * chronos.barra / 100.0);
-    let cor = if chronos.ativo {
-        egui::Color32::from_rgb(90, 200, 255)
-    } else {
-        tema::DESTAQUE
-    };
-    pintor.rect_filled(fundo, 3.0, egui::Color32::from_black_alpha(180));
-    pintor.rect_filled(cheio, 3.0, cor);
-    let limiar = fundo.left() + fundo.width() * Chronos::LIMIAR / 100.0;
-    pintor.vline(limiar, fundo.y_range(), (1.0, egui::Color32::WHITE));
-    let texto = format!(
-        "CHRONOS {:.0}{}",
-        chronos.barra,
-        if chronos.ativo { "  ATIVO" } else { "" }
-    );
-    pintor.text(
-        fundo.center(),
-        egui::Align2::CENTER_CENTER,
-        texto,
-        egui::FontId::proportional(12.0),
-        egui::Color32::WHITE,
-    );
 }

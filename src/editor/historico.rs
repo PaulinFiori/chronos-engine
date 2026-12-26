@@ -78,6 +78,7 @@ mod testes {
                 rotacao: (0.0, 0.0, 0.0),
                 escala: (1.0, 1.0, 1.0),
                 tipo: Tipo::Camera,
+                fisica: None,
             },
         )])
     }

@@ -3,6 +3,7 @@
 mod cena;
 mod console;
 mod editor;
+mod fisica;
 mod jogo;
 mod projeto;
 mod scripts;
@@ -15,6 +16,7 @@ use bevy::{
 };
 use cena::CenaPlugin;
 use editor::EditorPlugin;
+use fisica::FisicaPlugin;
 use jogo::JogoPlugin;
 
 fn main() {
@@ -26,7 +28,7 @@ fn main() {
         }),
         ..default()
     }))
-    .add_plugins((CenaPlugin, JogoPlugin, EditorPlugin));
+    .add_plugins((CenaPlugin, JogoPlugin, FisicaPlugin, EditorPlugin));
 
     // `CHRONOS_SCREENSHOT=cena.png cargo run` salva uma imagem e fecha.
     if let Some(caminho) = std::env::var_os("CHRONOS_SCREENSHOT") {

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
-use super::{Objetos, hierarquia};
+use super::{Objetos, hierarquia, inspetor_fisica};
 use crate::{
     cena::{Tipo, UsaMaterial, UsaScripts},
     projeto::{Item, Projeto},
@@ -22,7 +22,9 @@ pub fn desenhar(
     angulos: &mut Angulos,
     projeto: &Projeto,
 ) {
-    let Some((entidade, _, mut nome, mut transform, mut tipo, usa_material, usa_scripts)) =
+    let mut nomes: Vec<String> = objetos.iter().map(|o| o.2.to_string()).collect();
+    nomes.sort();
+    let Some((entidade, _, mut nome, mut transform, mut tipo, usa_material, usa_scripts, fisica)) =
         selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
@@ -58,7 +60,10 @@ pub fn desenhar(
 
             if matches!(
                 *tipo,
-                Tipo::Plano { .. } | Tipo::Capsula { .. } | Tipo::Caixa { .. }
+                Tipo::Plano { .. }
+                    | Tipo::Capsula { .. }
+                    | Tipo::Caixa { .. }
+                    | Tipo::Esfera { .. }
             ) {
                 let atual = usa_material.map(|m| m.0.clone());
                 secao(ui, "Material em arquivo", |ui| {
@@ -75,6 +80,8 @@ pub fn desenhar(
             secao(ui, "Scripts", |ui| {
                 editar_scripts(ui, commands, entidade, atuais, projeto);
             });
+
+            inspetor_fisica::desenhar(ui, commands, entidade, &tipo, fisica, &nomes);
         });
 }
 
@@ -121,7 +128,7 @@ fn editar_scripts(
 }
 
 /// Bloco de componente, com barra de título em toda a largura.
-fn secao(ui: &mut egui::Ui, titulo: &str, conteudo: impl FnOnce(&mut egui::Ui)) {
+pub fn secao(ui: &mut egui::Ui, titulo: &str, conteudo: impl FnOnce(&mut egui::Ui)) {
     ui.separator();
     egui::CollapsingHeader::new(egui::RichText::new(titulo).strong())
         .default_open(true)
@@ -133,6 +140,7 @@ fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::Plano { .. } => "Plano",
         Tipo::Capsula { .. } => "Capsula",
         Tipo::Caixa { .. } => "Caixa",
+        Tipo::Esfera { .. } => "Esfera",
         Tipo::Sol { .. } => "Luz direcional",
         Tipo::Camera => "Camera",
     }
@@ -236,6 +244,12 @@ fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
                 medida(ui, "Altura", &mut tamanho.1);
                 medida(ui, "Profundidade", &mut tamanho.2);
             });
+            if cor_propria {
+                secao(ui, "Material", |ui| editar_cor(ui, cor));
+            }
+        }
+        Tipo::Esfera { raio, cor } => {
+            secao(ui, "Forma", |ui| medida(ui, "Raio", raio));
             if cor_propria {
                 secao(ui, "Material", |ui| editar_cor(ui, cor));
             }

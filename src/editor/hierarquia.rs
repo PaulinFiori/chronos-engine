@@ -4,7 +4,10 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
 use super::{Objetos, Selecionado};
-use crate::cena::{NaCena, Tipo, UsaMaterial, UsaScripts};
+use crate::{
+    cena::{NaCena, Tipo, UsaMaterial, UsaScripts},
+    fisica::{Colisor, Fisica},
+};
 
 #[derive(Resource, Default)]
 pub struct Busca(String);
@@ -128,6 +131,9 @@ pub fn icone(pintor: &egui::Painter, centro: egui::Pos2, tipo: &Tipo) {
         Tipo::Caixa { cor, .. } => {
             pintor.rect_filled(caixa(12.0, 12.0), 1.0, cor_de(cor));
         }
+        Tipo::Esfera { cor, .. } => {
+            pintor.circle_filled(centro, 6.0, cor_de(cor));
+        }
         Tipo::Sol { .. } => {
             let amarelo = Color32::from_rgb(255, 204, 64);
             pintor.circle_filled(centro, 4.0, amarelo);
@@ -153,7 +159,7 @@ pub fn icone(pintor: &egui::Painter, centro: egui::Pos2, tipo: &Tipo) {
     }
 }
 
-fn modelos() -> [(&'static str, Tipo); 4] {
+fn modelos() -> [(&'static str, Tipo); 5] {
     let cinza = (180, 180, 180);
     [
         (
@@ -178,6 +184,13 @@ fn modelos() -> [(&'static str, Tipo); 4] {
                 cor: cinza,
             },
         ),
+        (
+            "Esfera",
+            Tipo::Esfera {
+                raio: 0.5,
+                cor: cinza,
+            },
+        ),
         ("Sol", Tipo::Sol { lux: 10_000.0 }),
     ]
 }
@@ -193,10 +206,20 @@ pub fn executar(
         Acao::Criar(nome, tipo) => {
             let nome = nome_livre(objetos, nome);
             let posicao = Transform::from_xyz(0.0, 1.0, 0.0);
-            selecionado.0 = Some(commands.spawn((ordem, Name::new(nome), posicao, tipo)).id());
+            // Como na Unity, as formas já nascem com colisor.
+            let fisica = (!matches!(tipo, Tipo::Sol { .. })).then(|| Fisica {
+                colisores: vec![Colisor::do_tipo(&tipo)],
+                ..default()
+            });
+            let mut novo = commands.spawn((ordem, Name::new(nome), posicao, tipo));
+            if let Some(fisica) = fisica {
+                novo.insert(fisica);
+            }
+            selecionado.0 = Some(novo.id());
         }
         Acao::Duplicar(alvo) => {
-            let Ok((_, _, nome, transform, tipo, material, scripts)) = objetos.get(alvo) else {
+            let Ok((_, _, nome, transform, tipo, material, scripts, fisica)) = objetos.get(alvo)
+            else {
                 return;
             };
             // A cena só aceita uma câmera.
@@ -212,6 +235,9 @@ pub fn executar(
             }
             if let Some(scripts) = scripts {
                 copia.insert(UsaScripts(scripts.0.clone()));
+            }
+            if let Some(fisica) = fisica {
+                copia.insert(fisica.clone());
             }
             selecionado.0 = Some(copia.id());
         }

@@ -6,6 +6,7 @@ use bevy_egui::egui;
 use super::{Objetos, Selecionado};
 use crate::{
     cena::{NaCena, Tipo},
+    fisica::{Fisica, Forma},
     jogo::Jogo,
 };
 
@@ -142,6 +143,7 @@ fn meia_medida(tipo: &Tipo) -> Vec3 {
         Tipo::Caixa {
             tamanho: (x, y, z), ..
         } => Vec3::new(x, y, z) / 2.0,
+        Tipo::Esfera { raio, .. } => Vec3::splat(raio),
         Tipo::Sol { .. } | Tipo::Camera => Vec3::splat(0.3),
     }
 }
@@ -340,6 +342,7 @@ pub fn desenhar_guias(
     selecionado: Res<Selecionado>,
     camera: Single<&Transform, With<CameraDoEditor>>,
     objetos: Query<(Entity, &Transform, &Tipo), With<NaCena>>,
+    fisicas: Query<&Fisica>,
 ) {
     if *aba != Aba::Cena {
         return;
@@ -352,6 +355,9 @@ pub fn desenhar_guias(
     }
     for (entidade, transform, tipo) in &objetos {
         let marcado = selecionado.0 == Some(entidade);
+        if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado) {
+            desenhar_colisores(&mut frente, transform, fisica);
+        }
         // Sol e câmera não têm malha: sem contorno não dariam para clicar.
         if !marcado && !matches!(tipo, Tipo::Sol { .. } | Tipo::Camera) {
             continue;
@@ -387,6 +393,49 @@ pub fn desenhar_guias(
                 }
             }
         }
+    }
+}
+
+/// Contorno verde dos colisores, como na Unity.
+fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica: &Fisica) {
+    let verde = Color::srgb(0.35, 0.95, 0.45);
+    let escala = transform.scale.abs();
+    let horizontal = escala.x.max(escala.z);
+    let em = |centro: Vec3| {
+        Isometry3d::new(
+            transform.translation + transform.rotation * (centro * transform.scale),
+            transform.rotation,
+        )
+    };
+    let capsula = |raio: f32, altura: f32| {
+        let raio = raio * horizontal;
+        Capsule3d::new(raio, (altura * escala.y - 2.0 * raio).max(0.0))
+    };
+    for colisor in &fisica.colisores {
+        let onde = em(colisor.centro.into());
+        match colisor.forma {
+            Forma::Caixa { tamanho: (x, y, z) } => {
+                gizmos.primitive_3d(&Cuboid::from_size(Vec3::new(x, y, z) * escala), onde, verde);
+            }
+            Forma::Esfera { raio } => {
+                gizmos.sphere(onde, raio * escala.max_element(), verde);
+            }
+            Forma::Capsula { raio, altura } => {
+                gizmos.primitive_3d(&capsula(raio, altura), onde, verde);
+            }
+            Forma::Cilindro { raio, altura } => {
+                let forma = Cylinder::new(raio * horizontal, altura * escala.y);
+                gizmos.primitive_3d(&forma, onde, verde);
+            }
+            // A malha é o próprio objeto, que já tem contorno.
+            Forma::Malha { .. } => {}
+        }
+    }
+    if let Some(p) = fisica.personagem {
+        gizmos.primitive_3d(&capsula(p.raio, p.altura), em(Vec3::ZERO), verde);
+    }
+    for junta in &fisica.juntas {
+        gizmos.sphere(em(junta.ancora.into()), 0.08, Color::srgb(1.0, 0.9, 0.2));
     }
 }
 

@@ -1,0 +1,839 @@
+//! A física durante o Play. No primeiro quadro, cada objeto com física ganha um
+//! corpo do Avian separado dele; ao parar, os corpos são descartados. Assim a
+//! cena editada nunca guarda estado da simulação.
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    time::Duration,
+};
+
+use avian3d::{prelude::*, schedule::PhysicsSchedulePlugin};
+use bevy::{ecs::schedule::ScheduleLabel, ecs::system::SystemParam, prelude::*};
+
+use super::{Colisor, Corpo, Fisica, Forma, Personagem, TipoDeCorpo, TipoDeJunta};
+use crate::{
+    cena::{NaCena, Tipo, UsaScripts},
+    console::Console,
+    jogo::{Jogo, PassoDoJogo},
+    projeto::Projeto,
+    scripts::{Alvo, DoObjeto, Entrada, Scripts},
+};
+
+/// O Avian só avança quando a engine manda: assim pausa, "Quadro" e câmera lenta valem.
+#[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+struct PassoDaFisica;
+
+/// Liga um objeto da cena ao corpo que o representa na física.
+struct Ligacao {
+    objeto: Entity,
+    nome: String,
+    corpo: Entity,
+    tipo: TipoDeCorpo,
+    colisores: Vec<(Entity, Colisor, Collider)>,
+    personagem: Option<Personagem>,
+    travar_posicao: (bool, bool, bool),
+    /// Como a física deixou o objeto. Se ele mudou depois, foi um script.
+    ultima: Transform,
+}
+
+/// O que a física sabe de cada objeto e os pedidos dos scripts.
+#[derive(Resource, Default)]
+pub struct Mundo {
+    ligacoes: Vec<Ligacao>,
+    /// Âncoras e juntas, descartadas junto com os corpos.
+    extras: Vec<Entity>,
+    ativo: bool,
+    pub estados: HashMap<Entity, DoObjeto>,
+    /// Pares (objeto, outro, é gatilho) que se tocavam no quadro anterior.
+    toques: BTreeSet<(Entity, Entity, bool)>,
+}
+
+pub struct FisicaPlugin;
+
+impl Plugin for FisicaPlugin {
+    fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<PhysicsSchedulePlugin>() {
+            app.add_plugins(PhysicsPlugins::new(PassoDaFisica));
+        }
+        app.init_resource::<Mundo>()
+            .add_systems(
+                FixedUpdate,
+                (
+                    montar.before(PassoDoJogo),
+                    (mover, avancar_fisica, devolver, avisar_toques)
+                        .chain()
+                        .after(PassoDoJogo),
+                ),
+            )
+            .add_systems(Update, desmontar);
+    }
+}
+
+fn desmontar(mut commands: Commands, jogo: Res<Jogo>, mut mundo: ResMut<Mundo>) {
+    if jogo.rodando() || !mundo.ativo {
+        return;
+    }
+    for ligacao in &mundo.ligacoes {
+        commands.entity(ligacao.corpo).despawn();
+    }
+    for entidade in &mundo.extras {
+        commands.entity(*entidade).despawn();
+    }
+    *mundo = Mundo::default();
+}
+
+/// Medidas do colisor já com a escala do objeto.
+fn criar_forma(colisor: &Colisor, escala: Vec3, tipo: &Tipo, dinamico: bool) -> Collider {
+    let e = escala.abs();
+    let h = e.x.max(e.z);
+    let min = |v: f32| v.max(0.001);
+    match colisor.forma {
+        Forma::Caixa { tamanho: (x, y, z) } => {
+            Collider::cuboid(min(x * e.x), min(y * e.y), min(z * e.z))
+        }
+        Forma::Esfera { raio } => Collider::sphere(min(raio * e.max_element())),
+        Forma::Capsula { raio, altura } => capsula(raio * h, altura * e.y),
+        Forma::Cilindro { raio, altura } => Collider::cylinder(min(raio * h), min(altura * e.y)),
+        Forma::Malha { convexa } => da_malha(tipo, escala, convexa || dinamico)
+            // Um plano não tem volume para o casco convexo: vira uma placa.
+            .unwrap_or_else(|| criar_forma(&Colisor::do_tipo(tipo), escala, tipo, dinamico)),
+    }
+}
+
+fn capsula(raio: f32, altura: f32) -> Collider {
+    let raio = raio.max(0.001);
+    Collider::capsule(raio, (altura - 2.0 * raio).max(0.0))
+}
+
+fn da_malha(tipo: &Tipo, escala: Vec3, convexa: bool) -> Option<Collider> {
+    let malha: Mesh = match *tipo {
+        Tipo::Plano { tamanho, .. } if !convexa => {
+            Plane3d::default().mesh().size(tamanho, tamanho).into()
+        }
+        Tipo::Capsula {
+            raio, comprimento, ..
+        } => Capsule3d::new(raio, comprimento).into(),
+        Tipo::Caixa {
+            tamanho: (x, y, z), ..
+        } => Cuboid::new(x, y, z).into(),
+        Tipo::Esfera { raio, .. } => Sphere::new(raio).into(),
+        _ => return None,
+    };
+    let malha = malha.scaled_by(escala);
+    if convexa {
+        Collider::convex_hull_from_mesh(&malha)
+    } else {
+        Collider::trimesh_from_mesh(&malha)
+    }
+}
+
+type ParaMontar<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static NaCena,
+        &'static Name,
+        &'static Transform,
+        &'static Tipo,
+        &'static Fisica,
+        Has<UsaScripts>,
+    ),
+>;
+
+/// Cria os corpos, colisores e juntas no começo do Play.
+fn montar(mut commands: Commands, jogo: Res<Jogo>, mut mundo: ResMut<Mundo>, cena: ParaMontar) {
+    if !jogo.rodando() || mundo.ativo {
+        return;
+    }
+    mundo.ativo = true;
+    let mut lista: Vec<_> = cena.iter().collect();
+    lista.sort_by_key(|item| item.1.0);
+
+    for (objeto, _, nome, transform, tipo, fisica, tem_scripts) in &lista {
+        let escala = transform.scale;
+        let tipo_do_corpo = match (fisica.personagem, fisica.corpo) {
+            (Some(_), _) => TipoDeCorpo::Cinematico,
+            (None, Some(corpo)) => corpo.tipo,
+            // Colisor sem Rigidbody é cenário, a não ser que um script o mova.
+            (None, None) if *tem_scripts => TipoDeCorpo::Cinematico,
+            (None, None) => TipoDeCorpo::Estatico,
+        };
+        let dinamico = tipo_do_corpo == TipoDeCorpo::Dinamico;
+        let mut definidos = fisica.colisores.clone();
+        if let Some(p) = fisica.personagem {
+            // A cápsula do personagem usa as medidas dele, sem a escala.
+            definidos.push(Colisor::novo(Forma::Capsula {
+                raio: p.raio / escala.x.abs().max(escala.z.abs()).max(0.001),
+                altura: p.altura / escala.y.abs().max(0.001),
+            }));
+        }
+        let formas: Vec<(Colisor, Collider)> = definidos
+            .into_iter()
+            .map(|c| (c, criar_forma(&c, escala, tipo, dinamico)))
+            .collect();
+
+        let corpo = commands
+            .spawn((
+                match tipo_do_corpo {
+                    TipoDeCorpo::Dinamico => RigidBody::Dynamic,
+                    TipoDeCorpo::Cinematico => RigidBody::Kinematic,
+                    TipoDeCorpo::Estatico => RigidBody::Static,
+                },
+                Transform::from_translation(transform.translation)
+                    .with_rotation(transform.rotation),
+                Position(transform.translation),
+                Rotation(transform.rotation),
+            ))
+            .id();
+
+        if let Some(ajustes) = fisica.corpo.filter(|_| dinamico) {
+            ajustar_corpo(&mut commands, corpo, &ajustes);
+        }
+        if let Some(forca) = fisica.forca {
+            commands.entity(corpo).insert((
+                ConstantForce(forca.forca.into()),
+                ConstantTorque(forca.torque.into()),
+            ));
+        }
+
+        // A densidade distribui a massa do Rigidbody pelos colisores sólidos.
+        let massa = fisica.corpo.map_or(1.0, |c| c.massa).max(0.001);
+        let volume: f32 = formas
+            .iter()
+            .filter(|(c, _)| !c.gatilho)
+            .map(|(_, forma)| forma.mass_properties(1.0).mass)
+            .sum();
+        let densidade = if volume > 1e-6 { massa / volume } else { 1.0 };
+        if dinamico && volume <= 1e-6 {
+            commands.entity(corpo).insert(Mass(massa));
+        }
+
+        let colisores = formas
+            .into_iter()
+            .map(|(c, forma)| {
+                let mut filho = commands.spawn((
+                    ChildOf(corpo),
+                    forma.clone(),
+                    Transform::from_translation(Vec3::from(c.centro) * escala),
+                    ColliderDensity(if c.gatilho { 0.0 } else { densidade }),
+                    Friction::new(c.atrito),
+                    Restitution::new(c.elasticidade),
+                    CollisionLayers::new(1u32 << c.camada.min(7), u32::from(c.colide_com)),
+                ));
+                if c.gatilho {
+                    filho.insert(Sensor);
+                }
+                (filho.id(), c, forma)
+            })
+            .collect();
+
+        mundo.ligacoes.push(Ligacao {
+            objeto: *objeto,
+            nome: nome.to_string(),
+            corpo,
+            tipo: tipo_do_corpo,
+            colisores,
+            personagem: fisica.personagem,
+            travar_posicao: fisica
+                .corpo
+                .map_or((false, false, false), |c| c.travar_posicao),
+            ultima: **transform,
+        });
+        let velocidade = fisica.corpo.filter(|_| dinamico);
+        mundo.estados.insert(
+            *objeto,
+            DoObjeto {
+                velocidade: velocidade.map_or(Vec3::ZERO, |c| c.velocidade_inicial.into()),
+                ..default()
+            },
+        );
+    }
+
+    for (objeto, _, _, transform, _, fisica, _) in &lista {
+        for junta in &fisica.juntas {
+            let Some(meu) = corpo_de(&mundo, *objeto) else {
+                continue;
+            };
+            let ancora = transform.translation
+                + transform.rotation * (Vec3::from(junta.ancora) * transform.scale);
+            let (outro, centro_do_outro) = match &junta.com {
+                Some(nome) => {
+                    let Some((alvo, t)) = lista
+                        .iter()
+                        .find(|item| item.2.as_str() == nome && item.0 != *objeto)
+                        .map(|item| (item.0, item.3))
+                    else {
+                        continue;
+                    };
+                    let Some(corpo) = corpo_de(&mundo, alvo) else {
+                        continue;
+                    };
+                    (corpo, t.translation)
+                }
+                None => {
+                    let fixo = commands
+                        .spawn((
+                            RigidBody::Static,
+                            Transform::from_translation(ancora),
+                            Position(ancora),
+                            Rotation::default(),
+                        ))
+                        .id();
+                    mundo.extras.push(fixo);
+                    (fixo, ancora)
+                }
+            };
+            let graus = |(a, b): (f32, f32)| (a.to_radians(), b.to_radians());
+            let eixo = |e: (f32, f32, f32)| {
+                transform.rotation * Vec3::from(e).try_normalize().unwrap_or(Vec3::X)
+            };
+            let mut nova = commands.spawn(JointCollisionDisabled);
+            match junta.tipo {
+                TipoDeJunta::Fixa => {
+                    nova.insert(FixedJoint::new(outro, meu).with_anchor(ancora));
+                }
+                TipoDeJunta::Esferica => {
+                    nova.insert(SphericalJoint::new(outro, meu).with_anchor(ancora));
+                }
+                TipoDeJunta::Dobradica { eixo: e, limites } => {
+                    let mut j = RevoluteJoint::new(outro, meu)
+                        .with_anchor(ancora)
+                        .with_hinge_axis(eixo(e));
+                    if let Some((min, max)) = limites.map(graus) {
+                        j = j.with_angle_limits(min, max);
+                    }
+                    nova.insert(j);
+                }
+                TipoDeJunta::Deslizante { eixo: e, limites } => {
+                    let mut j = PrismaticJoint::new(outro, meu)
+                        .with_anchor(ancora)
+                        .with_slider_axis(eixo(e));
+                    j.limits = limites.map(|(min, max)| DistanceLimit::new(min, max));
+                    nova.insert(j);
+                }
+                TipoDeJunta::Mola { .. } | TipoDeJunta::Distancia { .. } => {
+                    // Do centro do outro objeto (ou do ponto no mundo) até a âncora.
+                    let j = DistanceJoint::new(outro, meu)
+                        .with_local_anchor1(match junta.com {
+                            Some(_) => Vec3::ZERO,
+                            None => centro_do_outro - ancora,
+                        })
+                        .with_local_anchor2(Vec3::from(junta.ancora) * transform.scale);
+                    nova.insert(match junta.tipo {
+                        TipoDeJunta::Mola { distancia, rigidez } => j
+                            .with_limits(distancia, distancia)
+                            .with_compliance(1.0 / rigidez.max(0.1)),
+                        TipoDeJunta::Distancia { minima, maxima } => {
+                            j.with_limits(minima, maxima.max(minima))
+                        }
+                        _ => j,
+                    });
+                }
+            }
+            let id = nova.id();
+            mundo.extras.push(id);
+        }
+    }
+}
+
+fn corpo_de(mundo: &Mundo, objeto: Entity) -> Option<Entity> {
+    mundo
+        .ligacoes
+        .iter()
+        .find(|l| l.objeto == objeto)
+        .map(|l| l.corpo)
+}
+
+fn ajustar_corpo(commands: &mut Commands, corpo: Entity, c: &Corpo) {
+    let mut travas = LockedAxes::new();
+    let (p, r) = (c.travar_posicao, c.travar_rotacao);
+    if p.0 {
+        travas = travas.lock_translation_x();
+    }
+    if p.1 {
+        travas = travas.lock_translation_y();
+    }
+    if p.2 {
+        travas = travas.lock_translation_z();
+    }
+    if r.0 {
+        travas = travas.lock_rotation_x();
+    }
+    if r.1 {
+        travas = travas.lock_rotation_y();
+    }
+    if r.2 {
+        travas = travas.lock_rotation_z();
+    }
+    let mut entidade = commands.entity(corpo);
+    entidade.insert((
+        travas,
+        LinearDamping(c.arrasto),
+        AngularDamping(c.arrasto_angular),
+        GravityScale(c.gravidade),
+        LinearVelocity(sem_eixos_travados(
+            c.velocidade_inicial.into(),
+            c.travar_posicao,
+        )),
+    ));
+    if c.deteccao_continua {
+        entidade.insert(SweptCcd::default());
+    }
+}
+
+/// O eixo travado não se move nem por velocidade definida à mão.
+fn sem_eixos_travados(v: Vec3, travas: (bool, bool, bool)) -> Vec3 {
+    let livre = |travado: bool| if travado { 0.0 } else { 1.0 };
+    v * Vec3::new(livre(travas.0), livre(travas.1), livre(travas.2))
+}
+
+/// Filtro do personagem: só o que ele pode tocar, sem ele mesmo nem gatilhos.
+fn filtro_de(ligacao: &Ligacao, ignorar: &HashSet<Entity>) -> SpatialQueryFilter {
+    let mascara = ligacao
+        .colisores
+        .iter()
+        .find(|(_, c, _)| !c.gatilho)
+        .map_or(u8::MAX, |(_, c, _)| c.colide_com);
+    let proprios = ligacao.colisores.iter().map(|c| c.0);
+    SpatialQueryFilter::from_mask(u32::from(mascara))
+        .with_excluded_entities(proprios.chain(ignorar.iter().copied()))
+}
+
+/// As duas consultas tocam em `Position`, por isso o `ParamSet`.
+type Corpos<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<
+            'static,
+            'static,
+            (
+                &'static mut Position,
+                &'static mut Rotation,
+                &'static mut Transform,
+            ),
+            Without<NaCena>,
+        >,
+        Query<'static, 'static, Forces>,
+    ),
+>;
+
+/// Leva para a física o que os scripts fizeram e move os personagens.
+#[allow(clippy::too_many_arguments)]
+fn mover(
+    jogo: Res<Jogo>,
+    passo: Res<crate::jogo::Passo>,
+    mut mundo: ResMut<Mundo>,
+    mut cena: Query<&mut Transform, With<NaCena>>,
+    mut corpos: ParamSet<(MoveAndSlide, Corpos)>,
+    gravidade: Res<Gravity>,
+) {
+    let Some(dt_real) = passo.0 else {
+        return;
+    };
+    let dt = dt_real * jogo.escala_do_tempo;
+    let mundo = &mut *mundo;
+    let gatilhos: HashSet<Entity> = mundo
+        .ligacoes
+        .iter()
+        .flat_map(|l| &l.colisores)
+        .filter(|(_, c, _)| c.gatilho)
+        .map(|c| c.0)
+        .collect();
+
+    // Colisor -> corpo, dos que um personagem pode empurrar.
+    let empurraveis: HashMap<Entity, Entity> = mundo
+        .ligacoes
+        .iter()
+        .filter(|l| l.tipo == TipoDeCorpo::Dinamico)
+        .flat_map(|l| l.colisores.iter().map(move |c| (c.0, l.corpo)))
+        .collect();
+
+    for ligacao in &mut mundo.ligacoes {
+        let Ok(mut objeto) = cena.get_mut(ligacao.objeto) else {
+            continue;
+        };
+        let estado = mundo.estados.entry(ligacao.objeto).or_default();
+        let pedido = std::mem::take(&mut estado.pedido);
+
+        if let Some(p) = ligacao.personagem {
+            let dt = if p.ignora_camera_lenta { dt_real } else { dt };
+            let tocando_chao = estado.no_chao;
+            if pedido.velocidade_mudou && estado.velocidade.y > 0.0 {
+                estado.no_chao = false;
+            }
+            if p.gravidade {
+                if estado.no_chao && estado.velocidade.y <= 0.0 {
+                    estado.velocidade.y = 0.0;
+                } else {
+                    estado.velocidade.y += gravidade.0.y * dt;
+                }
+            }
+            estado.velocidade.y += pedido.impulso.y;
+            // O que o script andou neste quadro, mais a velocidade.
+            let andou = objeto.translation - ligacao.ultima.translation;
+            let de_lado = if pedido.velocidade_mudou {
+                Vec3::new(estado.velocidade.x, 0.0, estado.velocidade.z) * dt
+            } else {
+                Vec3::ZERO
+            };
+            let vertical = Vec3::Y * estado.velocidade.y * dt;
+            let inicio = if pedido.teleportar {
+                objeto.translation
+            } else {
+                ligacao.ultima.translation
+            };
+            let andar = if pedido.teleportar {
+                Vec3::ZERO
+            } else {
+                andou + de_lado
+            };
+            let forma = capsula(p.raio, p.altura);
+            let filtro = filtro_de(ligacao, &gatilhos);
+            let mut empurrados = Vec::new();
+            let (posicao, chao) = {
+                let fisica = corpos.p0();
+                let inclinacao = p.inclinacao_maxima.to_radians().cos();
+                let mut posicao = inicio;
+                // Primeiro de lado, depois para cima ou para baixo, para não
+                // escorregar parado em cima das bordas.
+                for movimento in [
+                    andar * Vec3::new(1.0, 0.0, 1.0),
+                    Vec3::Y * andar.y + vertical,
+                ] {
+                    if movimento == Vec3::ZERO {
+                        continue;
+                    }
+                    posicao = fisica
+                        .move_and_slide(
+                            &forma,
+                            posicao,
+                            Quat::IDENTITY,
+                            movimento / dt,
+                            Duration::from_secs_f32(dt),
+                            &MoveAndSlideConfig::default(),
+                            &filtro,
+                            |toque| {
+                                empurrados.push((toque.entity, **toque.normal));
+                                MoveAndSlideHitResponse::Accept
+                            },
+                        )
+                        .position;
+                }
+                let chao = fisica
+                    .spatial_query
+                    .cast_shape(
+                        &forma,
+                        posicao,
+                        Quat::IDENTITY,
+                        Dir3::NEG_Y,
+                        &ShapeCastConfig::from_max_distance(0.06),
+                        &filtro,
+                    )
+                    .is_some_and(|toque| toque.normal1.y >= inclinacao);
+                (posicao, chao)
+            };
+            estado.no_chao = chao && estado.velocidade.y <= 0.0;
+            if estado.no_chao && !tocando_chao {
+                estado.velocidade.y = 0.0;
+            }
+            objeto.translation = posicao;
+            ligacao.ultima = *objeto;
+            let mut corpos = corpos.p1();
+            let mut forcas = corpos.p1();
+            for (colisor, normal) in empurrados {
+                let de_lado = Vec3::new(-normal.x, 0.0, -normal.z);
+                let Some(alvo) = empurraveis.get(&colisor) else {
+                    continue;
+                };
+                if let Ok(mut alvo) = forcas.get_mut(*alvo) {
+                    alvo.apply_linear_impulse(de_lado * p.empurrao * dt * 10.0);
+                }
+            }
+            if let Ok((mut pos, mut rot, mut t)) = corpos.p0().get_mut(ligacao.corpo) {
+                pos.0 = objeto.translation;
+                rot.0 = objeto.rotation;
+                t.translation = objeto.translation;
+                t.rotation = objeto.rotation;
+            }
+            continue;
+        }
+
+        let mut corpos = corpos.p1();
+        let moveu = objeto.translation != ligacao.ultima.translation;
+        let girou = objeto.rotation != ligacao.ultima.rotation;
+        let cinematico = ligacao.tipo == TipoDeCorpo::Cinematico;
+        if let Ok((mut pos, mut rot, mut t)) = corpos.p0().get_mut(ligacao.corpo) {
+            // O cinemático vai até lá com velocidade, para empurrar no caminho.
+            if (moveu && (!cinematico || pedido.teleportar)) || girou {
+                if moveu && !cinematico || pedido.teleportar {
+                    pos.0 = objeto.translation;
+                    t.translation = objeto.translation;
+                }
+                rot.0 = objeto.rotation;
+                t.rotation = objeto.rotation;
+            }
+        }
+        if let Ok(mut forcas) = corpos.p1().get_mut(ligacao.corpo) {
+            if cinematico {
+                let por_script = if moveu && !pedido.teleportar {
+                    (objeto.translation - ligacao.ultima.translation) / dt
+                } else {
+                    Vec3::ZERO
+                };
+                let propria = if pedido.velocidade_mudou {
+                    estado.velocidade
+                } else {
+                    Vec3::ZERO
+                };
+                *forcas.linear_velocity_mut() = por_script + propria;
+            } else if ligacao.tipo == TipoDeCorpo::Dinamico {
+                if pedido.velocidade_mudou {
+                    *forcas.linear_velocity_mut() =
+                        sem_eixos_travados(estado.velocidade, ligacao.travar_posicao);
+                }
+                if pedido.forca != Vec3::ZERO {
+                    forcas.apply_force(pedido.forca);
+                }
+                if pedido.torque != Vec3::ZERO {
+                    forcas.apply_torque(pedido.torque);
+                }
+                if pedido.impulso != Vec3::ZERO {
+                    forcas.apply_linear_impulse(pedido.impulso);
+                }
+            }
+        }
+    }
+}
+
+fn avancar_fisica(world: &mut World) {
+    let Some(dt) = world.resource::<crate::jogo::Passo>().0 else {
+        return;
+    };
+    if dt <= 0.0 {
+        return;
+    }
+    let escala = world.resource::<Jogo>().escala_do_tempo;
+    world
+        .resource_mut::<Time<Physics>>()
+        .set_relative_speed(escala);
+    world.run_schedule(PassoDaFisica);
+}
+
+/// Traz para a cena o resultado da simulação.
+fn devolver(
+    passo: Res<crate::jogo::Passo>,
+    mut mundo: ResMut<Mundo>,
+    mut cena: Query<&mut Transform, With<NaCena>>,
+    corpos: Query<(&Position, &Rotation, Option<&LinearVelocity>)>,
+) {
+    if passo.0.is_none() {
+        return;
+    }
+    let mundo = &mut *mundo;
+    for ligacao in &mut mundo.ligacoes {
+        let (Ok(mut objeto), Ok((posicao, rotacao, velocidade))) =
+            (cena.get_mut(ligacao.objeto), corpos.get(ligacao.corpo))
+        else {
+            continue;
+        };
+        if ligacao.personagem.is_none() {
+            let mut novo = *objeto;
+            if ligacao.tipo != TipoDeCorpo::Estatico {
+                // Evita reescrever a rotação por diferença de arredondamento.
+                novo.translation = posicao.0;
+                if novo.rotation.angle_between(rotacao.0) > 1e-4 {
+                    novo.rotation = rotacao.0;
+                }
+            }
+            objeto.set_if_neq(novo);
+            if let Some(estado) = mundo.estados.get_mut(&ligacao.objeto) {
+                estado.velocidade = velocidade.map_or(Vec3::ZERO, |v| v.0);
+            }
+        }
+        ligacao.ultima = *objeto;
+    }
+}
+
+#[derive(SystemParam)]
+struct Toques<'w, 's> {
+    contatos: Collisions<'w>,
+    consulta: SpatialQuery<'w, 's>,
+    colisores: Query<'w, 's, (&'static Position, &'static Rotation)>,
+}
+
+/// Descobre quem está encostado em quem e chama os scripts.
+#[allow(clippy::too_many_arguments)]
+fn avisar_toques(
+    mut jogo: ResMut<Jogo>,
+    passo: Res<crate::jogo::Passo>,
+    mut mundo: ResMut<Mundo>,
+    toques: Toques,
+    mut cena: Query<(&NaCena, &Name, &mut Transform, Option<&UsaScripts>)>,
+    teclado: Res<ButtonInput<KeyCode>>,
+    projeto: Res<Projeto>,
+    mut scripts: ResMut<Scripts>,
+    mut console: ResMut<Console>,
+) {
+    let Some(dt_real) = passo.0 else {
+        return;
+    };
+    let mundo = &mut *mundo;
+    let dono: HashMap<Entity, Entity> = mundo
+        .ligacoes
+        .iter()
+        .flat_map(|l| l.colisores.iter().map(move |c| (c.0, l.objeto)))
+        .collect();
+    let gatilhos: HashSet<Entity> = mundo
+        .ligacoes
+        .iter()
+        .flat_map(|l| &l.colisores)
+        .filter(|(_, c, _)| c.gatilho)
+        .map(|c| c.0)
+        .collect();
+
+    let mut agora = BTreeSet::new();
+    let mut anotar = |a: Entity, b: Entity, gatilho: bool| {
+        let (Some(&a), Some(&b)) = (dono.get(&a), dono.get(&b)) else {
+            return;
+        };
+        if a != b {
+            agora.insert((a, b, gatilho));
+            agora.insert((b, a, gatilho));
+        }
+    };
+    for par in toques.contatos.iter() {
+        let (a, b) = (par.collider1, par.collider2);
+        if !gatilhos.contains(&a) && !gatilhos.contains(&b) {
+            anotar(a, b, false);
+        }
+    }
+    // Gatilhos e personagens são conferidos por sobreposição, que vale para
+    // qualquer combinação de corpos.
+    for ligacao in &mundo.ligacoes {
+        for (colisor, definicao, forma) in &ligacao.colisores {
+            let personagem = ligacao.personagem.is_some() && !definicao.gatilho;
+            if !definicao.gatilho && !personagem {
+                continue;
+            }
+            let Ok((posicao, rotacao)) = toques.colisores.get(*colisor) else {
+                continue;
+            };
+            let filtro = SpatialQueryFilter::from_mask(u32::from(definicao.colide_com))
+                .with_excluded_entities(ligacao.colisores.iter().map(|c| c.0));
+            // O personagem para um pouco antes de encostar: procura com folga.
+            let inflada;
+            let forma = match ligacao.personagem.filter(|_| personagem) {
+                Some(p) => {
+                    inflada = capsula(p.raio + 0.08, p.altura + 0.16);
+                    &inflada
+                }
+                None => forma,
+            };
+            for outro in toques
+                .consulta
+                .shape_intersections(forma, posicao.0, rotacao.0, &filtro)
+            {
+                let gatilho = definicao.gatilho || gatilhos.contains(&outro);
+                anotar(*colisor, outro, gatilho);
+            }
+        }
+    }
+
+    let antes = std::mem::replace(&mut mundo.toques, agora);
+    let mut avisos = Vec::new();
+    for &(a, b, gatilho) in &mundo.toques {
+        let funcao = match (antes.contains(&(a, b, gatilho)), gatilho) {
+            (false, false) => "ao_colidir",
+            (false, true) => "ao_entrar_gatilho",
+            (true, false) => "ao_continuar_colisao",
+            (true, true) => "ao_ficar_gatilho",
+        };
+        avisos.push((a, b, funcao));
+    }
+    for &(a, b, gatilho) in antes.difference(&mundo.toques) {
+        let funcao = if gatilho {
+            "ao_sair_gatilho"
+        } else {
+            "ao_sair_colisao"
+        };
+        avisos.push((a, b, funcao));
+    }
+    if avisos.is_empty() {
+        return;
+    }
+
+    let dt = dt_real * jogo.escala_do_tempo;
+    let alvos: Vec<(String, Vec3)> = cena
+        .iter()
+        .map(|(_, nome, t, _)| (nome.to_string(), t.translation))
+        .collect();
+    let entrada = Entrada::nova(
+        dt_real,
+        jogo.escala_do_tempo,
+        jogo.teclado_livre.then_some(&*teclado),
+        &alvos,
+    );
+    for (objeto, outro, funcao) in avisos {
+        let Some(nome_do_outro) = mundo
+            .ligacoes
+            .iter()
+            .find(|l| l.objeto == outro)
+            .map(|l| l.nome.clone())
+        else {
+            continue;
+        };
+        let Ok((_, _, mut transform, usados)) = cena.get_mut(objeto) else {
+            continue;
+        };
+        let estado = mundo.estados.entry(objeto).or_default();
+        for arquivo in usados.iter().flat_map(|u| &u.0) {
+            let mut novo = *transform;
+            let resultado = scripts.avisar(
+                &projeto.raiz,
+                arquivo,
+                funcao,
+                &nome_do_outro,
+                &mut novo,
+                estado,
+                dt,
+                &entrada,
+            );
+            match resultado {
+                Ok(()) => {
+                    transform.set_if_neq(novo);
+                }
+                Err(erro) => {
+                    error!("{erro}");
+                    console.escrever(format!("Erro no script {erro}"));
+                }
+            }
+        }
+    }
+    if let Some(escala) = scripts.pedido_de_escala() {
+        jogo.escala_do_tempo = escala;
+    }
+}
+
+/// Os colisores como estão agora, para o `raio()` dos scripts.
+pub fn alvos_do_raio(mundo: &Mundo, cena: impl Fn(Entity) -> Option<Transform>) -> Vec<Alvo> {
+    let mut alvos = Vec::new();
+    for ligacao in &mundo.ligacoes {
+        let Some(t) = cena(ligacao.objeto) else {
+            continue;
+        };
+        for (_, c, forma) in &ligacao.colisores {
+            if c.gatilho {
+                continue;
+            }
+            alvos.push(Alvo {
+                nome: ligacao.nome.clone(),
+                forma: forma.clone(),
+                posicao: t.translation + t.rotation * (Vec3::from(c.centro) * t.scale),
+                rotacao: t.rotation,
+            });
+        }
+    }
+    alvos
+}

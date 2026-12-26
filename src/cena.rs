@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::projeto::{Material, Projeto};
+use crate::{
+    fisica::Fisica,
+    projeto::{Material, Projeto},
+};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +39,8 @@ pub struct Objeto {
     #[serde(default = "escala_padrao")]
     pub escala: (f32, f32, f32),
     pub tipo: Tipo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fisica: Option<Fisica>,
 }
 
 /// O antigo campo `papel`, que virou um script.
@@ -75,6 +80,10 @@ pub enum Tipo {
     },
     Caixa {
         tamanho: (f32, f32, f32),
+        cor: (u8, u8, u8),
+    },
+    Esfera {
+        raio: f32,
         cor: (u8, u8, u8),
     },
     Sol {
@@ -192,6 +201,7 @@ pub type DadosDaCena<'w, 's> = Query<
         &'static Tipo,
         Option<&'static UsaMaterial>,
         Option<&'static UsaScripts>,
+        Option<&'static Fisica>,
     ),
 >;
 
@@ -272,6 +282,10 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
             Some(arquivo) => alvo.insert(UsaMaterial(arquivo.clone())),
             None => alvo.remove::<UsaMaterial>(),
         };
+        match &objeto.fisica {
+            Some(fisica) => alvo.insert(fisica.clone()),
+            None => alvo.remove::<Fisica>(),
+        };
         match objeto.scripts.is_empty() {
             false => alvo.insert(UsaScripts(objeto.scripts.clone())),
             true => alvo.remove::<UsaScripts>(),
@@ -309,6 +323,9 @@ fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
     }
     if !objeto.scripts.is_empty() {
         entidade.insert(UsaScripts(objeto.scripts));
+    }
+    if let Some(fisica) = objeto.fisica {
+        entidade.insert(fisica);
     }
 }
 
@@ -367,6 +384,9 @@ fn aplicar_tipo(
                 tamanho: (x, y, z),
                 cor,
             } => entidade.insert((Mesh3d(meshes.add(Cuboid::new(x, y, z))), material(cor))),
+            Tipo::Esfera { raio, cor } => {
+                entidade.insert((Mesh3d(meshes.add(Sphere::new(raio))), material(cor)))
+            }
             Tipo::Sol { lux } => entidade.insert(DirectionalLight {
                 illuminance: lux,
                 shadow_maps_enabled: true,
@@ -396,23 +416,26 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
 
     let objetos = lista
         .into_iter()
-        .map(|(_, ordem, nome, transform, tipo, material, scripts)| {
-            let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
-            let objeto = Objeto {
-                nome: nome.to_string(),
-                papel: None,
-                material: material.map(|m| m.0.clone()),
-                scripts: scripts.map_or_else(Vec::new, |s| s.0.clone()),
-                script: None,
-                posicao: arredondar(transform.translation),
-                rotacao: sem_menos_180(arredondar(
-                    Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI,
-                )),
-                escala: arredondar(transform.scale),
-                tipo: tipo.clone(),
-            };
-            (ordem.0, objeto)
-        })
+        .map(
+            |(_, ordem, nome, transform, tipo, material, scripts, fisica)| {
+                let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
+                let objeto = Objeto {
+                    nome: nome.to_string(),
+                    papel: None,
+                    material: material.map(|m| m.0.clone()),
+                    scripts: scripts.map_or_else(Vec::new, |s| s.0.clone()),
+                    script: None,
+                    posicao: arredondar(transform.translation),
+                    rotacao: sem_menos_180(arredondar(
+                        Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI,
+                    )),
+                    escala: arredondar(transform.scale),
+                    tipo: tipo.clone(),
+                    fisica: fisica.filter(|f| !f.vazia()).cloned(),
+                };
+                (ordem.0, objeto)
+            },
+        )
         .collect();
     Instantaneo(objetos)
 }

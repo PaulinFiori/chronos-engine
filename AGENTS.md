@@ -6,7 +6,7 @@ formato de arquivo ou a API dos scripts.**
 
 ## O projeto
 
-Engine própria em Rust sobre o Bevy 0.20, com editor no estilo da Unity
+Engine própria em Rust sobre o Bevy 0.20, física com avian3d 0.8 e editor no estilo da Unity
 (bevy_egui 0.43). Primeiro serve ao jogo Chronos Edge, depois a outros.
 O usuário fala português: código, comentários, interface e respostas em português.
 
@@ -29,13 +29,18 @@ cargo fmt      # antes de terminar
 |---|---|
 | `src/main.rs` | Monta o app e a captura de tela automática |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha e material a partir dos componentes |
-| `src/jogo.rs` | Play, pausa, Chronos e execução dos scripts em 60 Hz |
+| `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
 | `src/scripts.rs` | Motor Rhai e o que os scripts enxergam |
+| `src/fisica/mod.rs` | Componente `Fisica` (Rigidbody, colisores, personagem, juntas, força) |
+| `src/fisica/simulacao.rs` | Corpos do Avian no Play, personagem, colisões e gatilhos |
+| `src/fisica/testes.rs` | Simulação sem janela |
 | `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
 | `src/console.rs` | Mensagens da aba Console |
-| `src/editor/mod.rs` | Layout, barra de cima, atalhos e comandos |
+| `src/editor/mod.rs` | Layout, atalhos e comandos |
+| `src/editor/barra.rs` | Barra de cima, ícones e destaque do Play |
 | `src/editor/hierarquia.rs` | Lista de objetos; criar, duplicar, excluir |
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
+| `src/editor/inspetor_fisica.rs` | Componentes de física e "Adicionar componente" |
 | `src/editor/arquivos.rs` | Painel Projeto, janelas de criar/excluir, inspetor de arquivos |
 | `src/editor/vista.rs` | Câmera do editor, grade, clique, setas e anéis |
 | `src/editor/historico.rs` | Desfazer e refazer |
@@ -57,9 +62,11 @@ necessidade, e não use esses arquivos como base de testes.
 ## Regras da arquitetura
 
 - **Comportamento vem de scripts.** Não crie "papéis" ou tipos de ator fixos em
-  Rust; a engine só fornece tempo, entrada e o Chronos.
+  Rust; a engine só fornece tempo, entrada e física.
+- **Mecânicas do jogo não entram na engine.** O Chronos do GDD (barra, tecla,
+  câmera lenta) é o usuário quem monta, com scripts; não o recoloque em Rust.
 - O editor altera componentes (`Tipo`, `UsaMaterial`, `UsaScripts`, `Transform`,
-  `Name`). Quem cria malha, material e luz é `aplicar_tipo`, em `cena.rs`.
+  `Fisica`, `Name`). Quem cria malha, material e luz é `aplicar_tipo`, em `cena.rs`.
 - `NaCena(n)` marca o que pertence à cena e guarda a ordem.
 - Arquivos `.ron` são alterados por pedidos (`PedidoDeCena`), atendidos em `Last`.
 - Uma cena tem exatamente uma câmera.
@@ -67,6 +74,19 @@ necessidade, e não use esses arquivos como base de testes.
   `capturar`, duplicar (hierarquia) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
+
+## Física
+
+- Um campo só na cena, `fisica: Some((...))`, com tudo do objeto.
+- Os corpos do Avian são entidades separadas, criadas no Play e descartadas no
+  Parar. Nunca ponha componentes do Avian nos objetos da cena.
+- O Avian roda no schedule `PassoDaFisica`, chamado em `FixedUpdate`, então
+  pausa, "Quadro" e câmera lenta (velocidade relativa) valem para ele.
+- Ordem do quadro: montar, scripts, mover (e personagens), física, devolver,
+  avisar colisões.
+- Colisor sem Rigidbody é estático, ou cinemático se o objeto tem script
+  (atravessa paredes; para andar com colisão use Character Controller).
+- Character Controller usa `move_and_slide`; não tem subida de degrau.
 
 ## API dos scripts
 
@@ -77,11 +97,28 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 ```
 
 - `obj`: `x`, `y`, `z`, `rot_x`, `rot_y`, `rot_z` (graus, ordem YXZ).
-- `dt`: tempo do mundo, a 30% com o Chronos ativo.
-- `jogo.dt_real`: tempo sem Chronos (use no jogador).
-- `jogo.tecla.`: `w a s d espaco shift cima baixo esquerda direita`.
+- `dt`: tempo do mundo, já multiplicado pela escala do tempo.
+- `escala_do_tempo(0.3)`: câmera lenta (0.05 a 5; volta a 1 a cada Play).
+  `jogo.escala` lê o valor atual.
+- `jogo.dt_real`: tempo real (use no que não deve desacelerar, como o jogador).
+- `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto):
+  `q e r f w a s d espaco shift cima baixo esquerda direita`.
+- Scripts não guardam variáveis entre quadros.
 - `jogo.objetos["Nome"].x` (também `y`, `z`): posições no início do quadro.
 - Um objeto pode ter vários scripts; rodam na ordem da lista.
+
+Física, também em `obj`: `vx vy vz` (ler ou definir), `forca_x/y/z`,
+`impulso_x/y/z`, `torque_x/y/z` (valem só no quadro), `no_chao` (personagem) e
+`teleportar = true` (mover o personagem sem colidir). No Character Controller,
+mudar `x/y/z` anda com colisão e `vy` pula.
+
+```rhai
+fn ao_colidir(obj, outro, jogo) { obj }   // `jogo` é opcional
+// também: ao_continuar_colisao, ao_sair_colisao,
+// ao_entrar_gatilho, ao_ficar_gatilho, ao_sair_gatilho
+
+let t = raio(x, y, z, dx, dy, dz, alcance);  // () ou t.nome, t.distancia, t.x, t.nx...
+```
 
 ## Armadilhas já encontradas
 
