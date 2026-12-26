@@ -13,7 +13,7 @@ O usuário fala português: código, comentários, interface e respostas em port
 O GDD do jogo fica fora deste repositório, no projeto Unreal:
 `~/Documentos/Unreal Projects/ChronosEdge/Docs/gdd_chronos_edge.md`.
 
-Features planejadas (C#, Hub, eventos e MCP para IAs) estão em
+Features planejadas (C#, Hub, eventos, MCP para IAs e 2D) estão em
 `docs/novas_features.md`. Só implemente quando o usuário pedir.
 
 ## Comandos
@@ -54,6 +54,12 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/fisica/testes.rs` | Simulação sem janela |
 | `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
 | `src/console.rs` | Mensagens da aba Console |
+| `src/mcp/mod.rs` | Servidor MCP: ligar, desligar, token e o sistema que atende |
+| `src/mcp/servidor.rs` | HTTP em `127.0.0.1`, proteção e threads |
+| `src/mcp/protocolo.rs` | JSON-RPC e as revisões do MCP |
+| `src/mcp/ferramentas.rs` | Lista das ferramentas e as de arquivo |
+| `src/mcp/mundo.rs` | O que as ferramentas leem do mundo |
+| `src/mcp/arquivos.rs` | Leitura presa à pasta `assets/` |
 | `src/editor/mod.rs` | Conteúdo dos painéis, atalhos e comandos |
 | `src/editor/paineis.rs` | Painéis encaixáveis: arranjo inicial, abrir, fechar e gravar |
 | `src/editor/menu.rs` | Barra de menus: desenha e devolve um `Pedido` |
@@ -265,6 +271,36 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   (atravessa paredes; para andar com colisão use Character Controller).
 - Character Controller usa `move_and_slide`; não tem subida de degrau.
 
+## MCP (acesso para IAs)
+
+Só leitura (a fase 1 de `docs/novas_features.md`). Começa desligado a cada
+abertura do editor; liga em **Editar > Acesso para IAs (MCP)**, que mostra o
+comando para conectar. Enquanto está ligado, a barra de menus diz "MCP ativo".
+
+```sh
+claude mcp add --transport http chronos http://127.0.0.1:41737/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+Sem o comando `claude`, o botão "Copiar .mcp.json" dá o mesmo para o arquivo de
+configuração. A porta e o token ficam em `mcp.ron`, ao lado das preferências, e
+não mudam entre sessões.
+
+Ferramentas: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
+`ler_arquivo`, `ler_console`, `erros_dos_scripts`, `capturar_vista` e
+`api_dos_scripts`.
+
+- Nenhuma escreve. Ferramenta que altere algo é a fase 2: entra no desfazer,
+  exclui para a `.lixeira` e perde o `readOnlyHint`.
+- Proteção (há testes em `mcp/testes.rs`): só `127.0.0.1`; `Host` local; pedido
+  com `Origin` (navegador) é recusado; `Authorization: Bearer`; pedidos de até
+  64 KiB; nada fora de `assets/`, nem oculto, nem por `..` ou link.
+- As threads do servidor nunca tocam no mundo: mandam uma `Consulta`, atendida
+  em `Last`. O que o editor tem de não salvo chega por `Mcp::publicar_nao_salvos`.
+- O protocolo é escrito à mão (`tiny_http`, sem runtime assíncrono): revisão
+  2026-07-28 e o `initialize` das antigas, sem sessão e sem SSE.
+- O `McpPlugin` só entra com o editor; o build do jogo não tem servidor.
+
 ## API dos scripts
 
 ```rhai
@@ -412,7 +448,8 @@ Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
 `CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_PAINEL=Eventos`,
 `CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
 `CHRONOS_DOBRAR=5` (dobra o bloco da linha), `CHRONOS_BUSCAR=obj` (busca nos arquivos), `CHRONOS_AJUDA=raio` (F1),
-`CHRONOS_JANELA=configuracoes`, `CHRONOS_FERRAMENTA=escalar` (ou
+`CHRONOS_JANELA=configuracoes` (ou `mcp`), `CHRONOS_MCP=41737` (abre com o MCP
+ligado nessa porta), `CHRONOS_FERRAMENTA=escalar` (ou
 `mover`, `girar`), `CHRONOS_TEMA=claro` (ou `escuro`; vale também no Hub). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
 arquivo.

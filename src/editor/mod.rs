@@ -16,7 +16,7 @@ mod inspetor;
 mod inspetor_fisica;
 mod inspetor_logica;
 mod inspetor_varios;
-mod janelas;
+pub(crate) mod janelas;
 mod menu;
 mod orientacao;
 mod paineis;
@@ -25,7 +25,7 @@ mod realce;
 mod script;
 mod selecao;
 pub mod tema;
-mod vista;
+pub(crate) mod vista;
 
 use bevy::{
     camera::{CameraOutputMode, visibility::RenderLayers},
@@ -49,6 +49,7 @@ use crate::{
     fisica::{Fisica, Mundo},
     jogo::{Jogo, Modo},
     logica::Logica,
+    mcp::Mcp,
     parentesco::Pai,
     projeto::{Item, Projeto},
     scripts::Scripts,
@@ -139,6 +140,7 @@ struct Estado<'w, 's> {
     versao: ResMut<'w, VersaoDosMateriais>,
     scripts: ResMut<'w, Scripts>,
     mundo: ResMut<'w, Mundo>,
+    mcp: ResMut<'w, Mcp>,
     preparado: Local<'s, bool>,
     /// O tema desta sessão: o gravado, ou o de `CHRONOS_TEMA` até trocarem.
     tema: Local<'s, tema::Tema>,
@@ -267,6 +269,9 @@ fn desenhar_editor(
         // `CHRONOS_JANELA=configuracoes` abre uma janela de menu.
         if std::env::var("CHRONOS_JANELA").is_ok_and(|n| n == "configuracoes") {
             *estado.janela = janelas::Janela::Configuracoes(estado.config.clone());
+        }
+        if std::env::var("CHRONOS_JANELA").is_ok_and(|n| n == "mcp") {
+            *estado.janela = janelas::Janela::Mcp;
         }
         // `CHRONOS_MARCADOR=3`, `CHRONOS_BUSCAR=obj` e `CHRONOS_AJUDA=raio`, no
         // painel Script.
@@ -464,6 +469,7 @@ fn desenhar_editor(
         tem_audio,
         fisica,
         projeto: &estado.projeto,
+        mcp_ativo: estado.mcp.ativo(),
     };
     let mut do_menu = None;
     // Cantos e frestas entre os painéis: só se sabe onde fica a vista depois
@@ -926,6 +932,7 @@ fn desenhar_editor(
             Pedido::Documentacao => *estado.janela = janelas::Janela::Documentacao,
             Pedido::ApiDosScripts => *estado.janela = janelas::Janela::ApiDosScripts,
             Pedido::Sobre => *estado.janela = janelas::Janela::Sobre,
+            Pedido::Mcp => *estado.janela = janelas::Janela::Mcp,
             Pedido::Preferencias => {
                 let mut rascunho = estado.preferencias.clone();
                 rascunho.tema = tema::atual();
@@ -980,6 +987,7 @@ fn desenhar_editor(
             &mut estado.janela,
             &estado.projeto,
             &mut estado.console,
+            &mut estado.mcp,
         )
     };
     match resposta {
@@ -1139,6 +1147,14 @@ fn desenhar_editor(
             estado.console.escrever(format!("Erro no layout: {erro}"));
         }
     }
+    let projeto = &estado.projeto;
+    let textos = estado
+        .codigo
+        .nao_salvos()
+        .filter(|(caminho, _)| caminho.starts_with(&projeto.raiz))
+        .map(|(caminho, texto)| (projeto.relativo(caminho), texto.to_string()))
+        .collect();
+    estado.mcp.publicar_nao_salvos(textos);
     Ok(())
 }
 

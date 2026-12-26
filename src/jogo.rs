@@ -40,6 +40,8 @@ pub struct Jogo {
     pub mouse_livre: bool,
     /// Conta os `trocar_cena`, para o som recomeçar na cena nova.
     pub cenas_trocadas: u32,
+    /// A cena aberta pelo `trocar_cena`, neste Play.
+    pub cena_do_play: Option<String>,
     /// O Play acabou de começar.
     comecou: bool,
     antes: Option<Instantaneo>,
@@ -54,6 +56,7 @@ impl Default for Jogo {
             teclado_livre: false,
             mouse_livre: false,
             cenas_trocadas: 0,
+            cena_do_play: None,
             comecou: false,
             antes: None,
             um_quadro: false,
@@ -70,7 +73,13 @@ impl Jogo {
         self.modo != Modo::Editando
     }
 
+    /// A cena como estava quando o Play começou.
+    pub fn cena_antes_do_play(&self) -> Option<&Instantaneo> {
+        self.antes.as_ref()
+    }
+
     pub fn iniciar(&mut self, cena: Instantaneo) {
+        self.cena_do_play = None;
         self.antes = Some(cena);
         self.comecou = true;
         self.escala_do_tempo = 1.0;
@@ -82,6 +91,7 @@ impl Jogo {
         if let Some(cena) = self.antes.take() {
             pedidos.write(PedidoDeCena::Restaurar(cena));
         }
+        self.cena_do_play = None;
         self.modo = Modo::Editando;
     }
 
@@ -697,6 +707,7 @@ fn despachar(
                 scripts.trocar_de_cena();
                 mundo.recomecar(&mut commands);
                 jogo.cenas_trocadas += 1;
+                jogo.cena_do_play = Some(arquivo.clone());
                 // Depois dos comandos deste quadro, para levar o que foi criado nele.
                 commands.queue(|world: &mut World| {
                     let mut consulta = world.query_filtered::<Entity, With<NaCena>>();

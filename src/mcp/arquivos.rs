@@ -1,0 +1,107 @@
+//! Leitura dos arquivos do projeto. Nada fora de `assets/`: nem por `..`, nem
+//! por caminho absoluto, nem por link simbólico.
+
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+/// Arquivos maiores não são lidos.
+pub const MAIOR_ARQUIVO: u64 = 2 * 1024 * 1024;
+
+/// O caminho relativo com `/`, se só tiver nomes normais e visíveis.
+pub fn normalizar(relativo: &str) -> Result<String, String> {
+    let fora = || format!("caminho não permitido: \"{relativo}\" (use um relativo a assets/)");
+    let mut partes = Vec::new();
+    for parte in Path::new(relativo).components() {
+        match parte {
+            Component::CurDir => {}
+            Component::Normal(nome) => {
+                let nome = nome.to_str().ok_or_else(fora)?;
+                // Ocultos ficam de fora; `:` abriria fluxos alternativos no Windows.
+                if nome.starts_with('.') || nome.contains(':') {
+                    return Err(fora());
+                }
+                partes.push(nome);
+            }
+            _ => return Err(fora()),
+        }
+    }
+    Ok(partes.join("/"))
+}
+
+/// O caminho real de algo que existe dentro de `raiz`.
+pub fn resolver(raiz: &Path, relativo: &str) -> Result<PathBuf, String> {
+    let relativo = normalizar(relativo)?;
+    let raiz = dunce::canonicalize(raiz).map_err(|e| e.to_string())?;
+    let real = dunce::canonicalize(raiz.join(&relativo))
+        .map_err(|_| format!("não encontrado: {relativo}"))?;
+    if !real.starts_with(&raiz) {
+        return Err(format!("o caminho leva para fora do projeto: {relativo}"));
+    }
+    Ok(real)
+}
+
+pub fn ler_texto(raiz: &Path, relativo: &str) -> Result<String, String> {
+    let caminho = resolver(raiz, relativo)?;
+    let dados = fs::metadata(&caminho).map_err(|e| e.to_string())?;
+    if !dados.is_file() {
+        return Err(format!("não é um arquivo: {relativo}"));
+    }
+    if dados.len() > MAIOR_ARQUIVO {
+        return Err(format!("arquivo grande demais: {relativo}"));
+    }
+    let bytes = fs::read(caminho).map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| format!("não é um arquivo de texto: {relativo}"))
+}
+
+pub struct Arquivo {
+    /// Relativo a `assets/`, com `/`.
+    pub caminho: String,
+    pub real: PathBuf,
+    pub bytes: u64,
+}
+
+/// Os arquivos da pasta e das subpastas, em ordem. Não entra em pastas que são
+/// links, para não sair do projeto nem andar em círculo.
+pub fn listar(raiz: &Path, pasta: &str) -> Result<Vec<Arquivo>, String> {
+    let pasta = normalizar(pasta)?;
+    if !resolver(raiz, &pasta)?.is_dir() {
+        return Err(format!("não é uma pasta: {pasta}"));
+    }
+    let mut achados = Vec::new();
+    let mut pastas = vec![pasta];
+    while let Some(pasta) = pastas.pop() {
+        let Ok(itens) = fs::read_dir(raiz.join(&pasta)) else {
+            continue;
+        };
+        for item in itens.flatten() {
+            let Ok(nome) = item.file_name().into_string() else {
+                continue;
+            };
+            let relativo = if pasta.is_empty() {
+                nome
+            } else {
+                format!("{pasta}/{nome}")
+            };
+            // Recusa ocultos e links que saem do projeto.
+            let Ok(real) = resolver(raiz, &relativo) else {
+                continue;
+            };
+            if item.file_type().is_ok_and(|t| t.is_dir()) {
+                pastas.push(relativo);
+            } else if let Ok(dados) = fs::metadata(&real)
+                && dados.is_file()
+                && !relativo.ends_with(".tmp")
+            {
+                achados.push(Arquivo {
+                    caminho: relativo,
+                    real,
+                    bytes: dados.len(),
+                });
+            }
+        }
+    }
+    achados.sort_by(|a, b| a.caminho.cmp(&b.caminho));
+    Ok(achados)
+}

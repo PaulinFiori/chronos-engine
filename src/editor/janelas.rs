@@ -10,6 +10,7 @@ use crate::{
     console::Console,
     entrada::{Acao, BOTOES, TECLAS},
     exportar,
+    mcp::Mcp,
     projeto::{Item, Projeto},
 };
 
@@ -32,6 +33,8 @@ pub enum Janela {
     Configuracoes(ConfigDoProjeto),
     /// A pasta de saída digitada.
     Build(String),
+    /// Acesso para IAs.
+    Mcp,
 }
 
 impl Janela {
@@ -110,7 +113,7 @@ Build
   A primeira compilação demora alguns minutos.";
 
 /// A seção dos scripts do guia do projeto, para não haver duas cópias.
-pub(super) fn api_dos_scripts() -> &'static str {
+pub(crate) fn api_dos_scripts() -> &'static str {
     let guia = include_str!("../../AGENTS.md");
     let secao = guia.split("## API dos scripts").nth(1).unwrap_or_default();
     secao.split("\n## ").next().unwrap_or_default().trim()
@@ -143,6 +146,7 @@ pub fn desenhar(
     janela: &mut Janela,
     projeto: &Projeto,
     console: &mut Console,
+    mcp: &mut Mcp,
 ) -> Option<Resposta> {
     if !janela.aberta() {
         return None;
@@ -155,6 +159,9 @@ pub fn desenhar(
             ui.set_width(360.0);
             if matches!(janela, Janela::Configuracoes(_)) {
                 ui.set_width(520.0);
+            }
+            if matches!(janela, Janela::Mcp) {
+                ui.set_width(480.0);
             }
             match janela {
                 Janela::Nenhuma => {}
@@ -340,6 +347,7 @@ pub fn desenhar(
                         fechar = true;
                     }
                 }
+                Janela::Mcp => fechar = acesso_para_ias(ui, mcp, projeto, console),
                 Janela::Sobre => {
                     ui.label(tema::titulo("Chronos Engine"));
                     ui.label(format!("Versão {}", env!("CARGO_PKG_VERSION")));
@@ -365,6 +373,79 @@ pub fn desenhar(
         *janela = Janela::Nenhuma;
     }
     resposta
+}
+
+/// Liga e desliga o servidor MCP e mostra como conectar. Devolve se fecha.
+fn acesso_para_ias(
+    ui: &mut egui::Ui,
+    mcp: &mut Mcp,
+    projeto: &Projeto,
+    console: &mut Console,
+) -> bool {
+    ui.label(tema::titulo("Acesso para IAs (MCP)"));
+    ui.label(
+        "Uma IA deste computador lê a cena, os arquivos, o Console e a vista. \
+         Ela não altera nada.",
+    );
+    tema::linha(ui);
+    let cores = tema::paleta();
+    ui.horizontal(|ui| {
+        if mcp.ativo() {
+            ui.colored_label(cores.sucesso, format!("Ativo em {}", mcp.endereco()));
+        } else {
+            ui.label("Desligado. Porta:");
+            ui.add(egui::DragValue::new(&mut mcp.acesso.porta).range(1024..=65535));
+        }
+    });
+    let botao = if mcp.ativo() { "Desligar" } else { "Ligar" };
+    if tema::botao_destaque(ui, botao, true).clicked() {
+        if mcp.ativo() {
+            mcp.desligar();
+            console.escrever("MCP desligado");
+        } else {
+            mcp.ligar(projeto);
+            if mcp.ativo() {
+                console.escrever(format!("MCP ativo em {}", mcp.endereco()));
+            }
+        }
+    }
+    if let Some(erro) = &mcp.erro {
+        ui.colored_label(cores.erro, erro);
+    }
+    if mcp.ativo() {
+        tema::linha(ui);
+        ui.label("Para conectar o Claude Code, rode na pasta em que você o usa:");
+        egui::Frame::new()
+            .fill(cores.campo)
+            .corner_radius(4)
+            .inner_margin(8)
+            .show(ui, |ui| {
+                let comando = egui::RichText::new(mcp.comando()).monospace();
+                ui.add(egui::Label::new(comando).wrap());
+            });
+        ui.horizontal(|ui| {
+            if ui.button("Copiar comando").clicked() {
+                ui.ctx().copy_text(mcp.comando());
+            }
+            if ui
+                .button("Copiar .mcp.json")
+                .on_hover_text("Para quem não tem o comando claude no terminal")
+                .clicked()
+            {
+                ui.ctx().copy_text(mcp.configuracao_json());
+            }
+        });
+        ui.weak("O comando leva uma senha: não o publique nem o ponha no Git.");
+    } else if !mcp.acesso.token.is_empty()
+        && ui
+            .button("Gerar nova senha")
+            .on_hover_text("Os comandos antigos deixam de funcionar")
+            .clicked()
+    {
+        mcp.trocar_token();
+    }
+    tema::linha(ui);
+    ui.button("Fechar").clicked()
 }
 
 /// Scripts sem objeto, na ordem em que rodam.

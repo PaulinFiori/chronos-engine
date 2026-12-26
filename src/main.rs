@@ -13,6 +13,7 @@ mod fisica;
 mod inicio;
 mod jogo;
 mod logica;
+mod mcp;
 mod parentesco;
 mod projeto;
 mod scripts;
@@ -31,6 +32,7 @@ use editor::EditorPlugin;
 use fisica::FisicaPlugin;
 use inicio::Comando;
 use jogo::{Jogo, JogoPlugin};
+use mcp::McpPlugin;
 use projeto::Projeto;
 
 fn main() -> ExitCode {
@@ -114,7 +116,7 @@ fn rodar() {
     if e_jogo {
         app.add_systems(Update, comecar_o_jogo);
     } else {
-        app.add_plugins(EditorPlugin);
+        app.add_plugins((EditorPlugin, McpPlugin));
     }
 
     // `CHRONOS_SCREENSHOT=cena.png cargo run` salva uma imagem e fecha.

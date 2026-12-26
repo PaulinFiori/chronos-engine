@@ -40,6 +40,7 @@ pub enum Pedido {
     Documentacao,
     ApiDosScripts,
     Sobre,
+    Mcp,
     Preferencias,
     Tema(Tema),
     Configuracoes,
@@ -67,6 +68,8 @@ pub struct Contexto<'a> {
     /// Tipo e física, quando a seleção inteira tem os mesmos.
     pub fisica: Option<(Tipo, Fisica)>,
     pub projeto: &'a Projeto,
+    /// O servidor MCP está ligado.
+    pub mcp_ativo: bool,
 }
 
 pub fn moldura() -> egui::Frame {
@@ -135,6 +138,7 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             item(ui, editando, "Preferências...", "", Pedido::Preferencias, s);
             let configurar = "Configurações do projeto...";
             item(ui, editando, configurar, "", Pedido::Configuracoes, s);
+            item(ui, true, "Acesso para IAs (MCP)...", "", Pedido::Mcp, s);
         });
         menu(ui, "Assets", &mut |ui| {
             ui.add_enabled_ui(editando, |ui| {
@@ -242,6 +246,25 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             ui.separator();
             item(ui, true, "Sobre a Chronos Engine", "", Pedido::Sobre, s);
         });
+        // Aqui o aviso aparece em qualquer largura de janela.
+        if c.mcp_ativo {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let cores = tema::paleta();
+                let texto = egui::RichText::new("MCP ativo")
+                    .strong()
+                    .color(cores.texto_no_destaque);
+                let aviso = egui::Button::new(texto)
+                    .fill(cores.destaque)
+                    .corner_radius(10);
+                if ui
+                    .add(aviso)
+                    .on_hover_text("Uma IA pode ler o projeto. Clique para ver.")
+                    .clicked()
+                {
+                    *s = Some(Pedido::Mcp);
+                }
+            });
+        }
     });
     saida
 }

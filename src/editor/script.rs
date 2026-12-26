@@ -279,6 +279,14 @@ impl Editor {
         }
     }
 
+    /// Os documentos com mudanças que ainda não estão no disco.
+    pub fn nao_salvos(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.abertos
+            .iter()
+            .filter(|d| d.alterado())
+            .map(|d| (d.caminho.as_path(), d.texto.as_str()))
+    }
+
     pub fn alterado(&self) -> bool {
         self.abertos.iter().any(Documento::alterado)
     }
@@ -2421,6 +2429,10 @@ mod testes_das_linhas {
         editor.abrir(&c).unwrap();
         editor.abrir(&a).unwrap();
         editor.abertos[1].texto = "vida nova vida".into();
+
+        // É o que o MCP recebe: só o que ainda não está no disco.
+        let mudados: Vec<_> = editor.nao_salvos().collect();
+        assert_eq!(mudados, [(a.as_path(), "vida nova vida")]);
 
         let achados = editor.achar(&projeto, "vida");
         let onde: Vec<_> = achados

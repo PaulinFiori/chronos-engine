@@ -308,7 +308,7 @@ pub const GLOBAL: Entity = Entity::PLACEHOLDER;
 pub struct Globais(Arc<RwLock<Map>>);
 
 impl Globais {
-    fn ler(&self) -> Map {
+    pub fn ler(&self) -> Map {
         self.0.read().map_or_else(|_| Map::new(), |m| m.clone())
     }
 

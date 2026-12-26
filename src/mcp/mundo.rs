@@ -1,0 +1,271 @@
+//! O que se lê do mundo do Bevy, no fim do quadro. Nada aqui altera a cena.
+
+use std::{collections::HashMap, sync::mpsc};
+
+use bevy::{
+    ecs::system::RunSystemOnce,
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    window::PrimaryWindow,
+};
+use image::DynamicImage;
+use rhai::Dynamic;
+use serde_json::{Map, Value, json};
+
+use super::Mcp;
+use crate::{
+    cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar},
+    config::ConfigDoProjeto,
+    console::Console,
+    editor::vista::AreaDaVista,
+    fisica::Mundo,
+    jogo::{Jogo, Modo},
+    projeto::Projeto,
+    scripts::Scripts,
+};
+
+pub enum Consulta {
+    Estado,
+    Objetos,
+    Objeto {
+        id: Option<u32>,
+        nome: Option<String>,
+    },
+    /// As últimas mensagens do Console.
+    Console(usize),
+    Vista,
+}
+
+pub struct Vista {
+    /// A janela inteira.
+    pub imagem: DynamicImage,
+    /// Onde está a vista: x, y, largura e altura em pixels.
+    pub area: [u32; 4],
+    pub modo: String,
+}
+
+pub enum Retorno {
+    Json(Value),
+    Vista(Box<Vista>),
+}
+
+pub struct Pedido {
+    pub consulta: Consulta,
+    pub resposta: mpsc::SyncSender<Result<Retorno, String>>,
+}
+
+pub fn atender(world: &mut World, pedido: Pedido) {
+    let Pedido { consulta, resposta } = pedido;
+    let resultado = match consulta {
+        // A imagem só chega daqui a alguns quadros.
+        Consulta::Vista => match pedir_captura(world, resposta.clone()) {
+            Ok(()) => return,
+            Err(erro) => Err(erro),
+        },
+        Consulta::Estado => Ok(estado(world)),
+        Consulta::Objetos => objetos(world),
+        Consulta::Objeto { id, nome } => objeto(world, id, nome.as_deref()),
+        Consulta::Console(ultimas) => Ok(console(world, ultimas)),
+    };
+    // Quem pediu pode já ter desistido.
+    let _ = resposta.send(resultado.map(Retorno::Json));
+}
+
+fn nome_do_modo(modo: Modo) -> &'static str {
+    match modo {
+        Modo::Editando => "editando",
+        Modo::Jogando => "jogando",
+        Modo::Pausado => "pausado",
+    }
+}
+
+fn pedir_captura(
+    world: &mut World,
+    resposta: mpsc::SyncSender<Result<Retorno, String>>,
+) -> Result<(), String> {
+    let area = world
+        .get_resource::<AreaDaVista>()
+        .and_then(|a| a.0)
+        .ok_or("a vista não está à mostra no editor")?;
+    let mut janelas = world.query_filtered::<&Window, With<PrimaryWindow>>();
+    let escala = janelas
+        .single(world)
+        .map_err(|_| "sem janela".to_string())?
+        .scale_factor();
+    let de = (Vec2::new(area.min.x, area.min.y) * escala).as_uvec2();
+    let ate = (Vec2::new(area.max.x, area.max.y) * escala).as_uvec2();
+    let medida = ate.saturating_sub(de);
+    let area = [de.x, de.y, medida.x, medida.y];
+    let modo = nome_do_modo(world.resource::<Jogo>().modo).to_string();
+    world
+        .spawn(Screenshot::primary_window())
+        .observe(move |capturada: On<ScreenshotCaptured>| {
+            let vista = capturada
+                .image
+                .clone()
+                .try_into_dynamic()
+                .map(|imagem| {
+                    Retorno::Vista(Box::new(Vista {
+                        imagem,
+                        area,
+                        modo: modo.clone(),
+                    }))
+                })
+                .map_err(|e| e.to_string());
+            let _ = resposta.send(vista);
+        });
+    Ok(())
+}
+
+fn retrato(world: &mut World) -> Result<(Instantaneo, HashMap<u32, Entity>), String> {
+    world
+        .run_system_once(|objetos: DadosDaCena| {
+            let entidades = objetos.iter().map(|o| (o.1.0, o.0)).collect();
+            (capturar(&objetos), entidades)
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// Um valor de script em JSON.
+fn de_dynamic(valor: &Dynamic) -> Value {
+    if let Ok(b) = valor.as_bool() {
+        json!(b)
+    } else if let Ok(n) = valor.as_int() {
+        json!(n)
+    } else if let Ok(n) = valor.as_float() {
+        json!(n)
+    } else if valor.is_string() {
+        json!(valor.to_string())
+    } else if valor.is_unit() {
+        Value::Null
+    } else if let Some(lista) = valor.read_lock::<rhai::Array>() {
+        lista.iter().map(de_dynamic).collect()
+    } else if let Some(mapa) = valor.read_lock::<rhai::Map>() {
+        mapa_de(&mapa)
+    } else {
+        json!(format!("{valor:?}"))
+    }
+}
+
+fn mapa_de(mapa: &rhai::Map) -> Value {
+    let itens: Map<String, Value> = mapa
+        .iter()
+        .map(|(chave, valor)| (chave.to_string(), de_dynamic(valor)))
+        .collect();
+    Value::Object(itens)
+}
+
+fn estado(world: &mut World) -> Value {
+    let cena_atual = retrato(world).map(|r| r.0).unwrap_or_default();
+    let projeto = world.resource::<Projeto>();
+    let arquivo = world.resource::<ArquivoDaCena>();
+    let jogo = world.resource::<Jogo>();
+    // No Play, o que se salva é a cena de antes dele.
+    let editada = jogo.cena_antes_do_play().unwrap_or(&cena_atual);
+    let nao_salvos: Vec<String> = world
+        .get_resource::<Mcp>()
+        .and_then(|m| m.nao_salvos.read().ok())
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default();
+    json!({
+        "projeto": world.resource::<ConfigDoProjeto>().nome,
+        "cena": projeto.relativo(&arquivo.caminho),
+        "cena_salva": arquivo.salvo.as_ref() == Some(&editada.cena()),
+        "cena_do_play": jogo.cena_do_play,
+        "modo": nome_do_modo(jogo.modo),
+        "escala_do_tempo": jogo.escala_do_tempo,
+        "globais": mapa_de(&world.resource::<Scripts>().globais.ler()),
+        "scripts_nao_salvos": nao_salvos,
+    })
+}
+
+fn nome_do_tipo(objeto: &Objeto) -> String {
+    let tipo = format!("{:?}", objeto.tipo);
+    let fim = tipo.find([' ', '(', '{']).unwrap_or(tipo.len());
+    tipo[..fim].to_string()
+}
+
+fn componentes(o: &Objeto) -> Vec<&'static str> {
+    [
+        ("material", o.material.is_some()),
+        ("scripts", !o.scripts.is_empty()),
+        ("fisica", o.fisica.is_some()),
+        ("audio", o.audio.is_some()),
+        ("logica", o.logica.is_some()),
+        ("prefab", o.prefab.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(nome, tem)| tem.then_some(nome))
+    .collect()
+}
+
+fn objetos(world: &mut World) -> Result<Value, String> {
+    let (cena, _) = retrato(world)?;
+    let lista: Vec<Value> = cena
+        .0
+        .iter()
+        .map(|(id, o)| {
+            json!({
+                "id": id,
+                "nome": o.nome,
+                "pai": o.pai,
+                "tipo": nome_do_tipo(o),
+                "posicao": o.posicao,
+                "componentes": componentes(o),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "modo": nome_do_modo(world.resource::<Jogo>().modo),
+        "objetos": lista,
+    }))
+}
+
+fn objeto(world: &mut World, id: Option<u32>, nome: Option<&str>) -> Result<Value, String> {
+    let (cena, entidades) = retrato(world)?;
+    let achados: Vec<&(u32, Objeto)> = cena
+        .0
+        .iter()
+        .filter(|(n, o)| id.is_none_or(|id| *n == id) && nome.is_none_or(|nome| o.nome == nome))
+        .collect();
+    let (id, objeto) = match achados.as_slice() {
+        [] => return Err("objeto não encontrado".into()),
+        [um] => (um.0, &um.1),
+        varios => {
+            let ids: Vec<u32> = varios.iter().map(|o| o.0).collect();
+            return Err(format!("há vários com esse nome; escolha pelo id: {ids:?}"));
+        }
+    };
+    let mut saida = serde_json::to_value(objeto).map_err(|e| e.to_string())?;
+    saida["id"] = json!(id);
+    saida["tipo_nome"] = json!(nome_do_tipo(objeto));
+    if let Some(pai) = objeto.pai {
+        saida["pai_nome"] = json!(cena.0.iter().find(|o| o.0 == pai).map(|o| &o.1.nome));
+    }
+    let entidade = entidades[&id];
+    if let Some(transform) = world.get::<Transform>(entidade) {
+        let (y, x, z) = transform.rotation.to_euler(EulerRot::YXZ);
+        // A ordem do Inspetor e dos scripts; `rotacao` é a do arquivo (XYZ).
+        saida["rotacao_yxz"] = json!({
+            "rot_x": x.to_degrees(), "rot_y": y.to_degrees(), "rot_z": z.to_degrees(),
+        });
+    }
+    let jogo = world.resource::<Jogo>();
+    saida["modo"] = json!(nome_do_modo(jogo.modo));
+    if jogo.rodando()
+        && let Some(estado) = world.resource::<Mundo>().estados.get(&entidade)
+    {
+        saida["play"] = json!({
+            "velocidade": estado.velocidade.to_array(),
+            "no_chao": estado.no_chao,
+            "variaveis": mapa_de(&estado.variaveis),
+        });
+    }
+    Ok(saida)
+}
+
+fn console(world: &mut World, ultimas: usize) -> Value {
+    let mensagens = &world.resource::<Console>().0;
+    let inicio = mensagens.len().saturating_sub(ultimas);
+    json!({ "total": mensagens.len(), "mensagens": &mensagens[inicio..] })
+}
