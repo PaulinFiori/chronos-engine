@@ -64,6 +64,8 @@ pub struct Preferencias {
     pub passo_da_escala: f32,
     /// O painel Projeto em grade, em vez de lista.
     pub projeto_em_grade: bool,
+    /// Comando que abre os scripts; vazio usa o programa padrão do sistema.
+    pub editor_externo: String,
 }
 
 impl Default for Preferencias {
@@ -77,6 +79,7 @@ impl Default for Preferencias {
             passo_do_movimento: 0.5,
             passo_da_escala: 0.25,
             projeto_em_grade: false,
+            editor_externo: String::new(),
         }
     }
 }

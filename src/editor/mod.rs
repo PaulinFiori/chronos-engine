@@ -4,6 +4,7 @@ mod alcas;
 mod arquivos;
 mod arrastar;
 mod barra;
+mod externo;
 mod hierarquia;
 mod historico;
 mod icones;
@@ -462,6 +463,11 @@ fn desenhar_editor(
             match pedido {
                 Some(arquivos::Pedido::Selecionar) => estado.selecionado.limpar(),
                 Some(arquivos::Pedido::Abrir(caminho)) => abrir = Some(caminho),
+                Some(arquivos::Pedido::Editar(caminho)) => externo::abrir_e_avisar(
+                    &estado.preferencias.editor_externo,
+                    &caminho,
+                    &mut estado.console,
+                ),
                 None => {}
             }
         }
@@ -476,6 +482,7 @@ fn desenhar_editor(
                         &estado.projeto,
                         &mut estado.console,
                         &mut estado.versao,
+                        &estado.preferencias.editor_externo,
                     );
                 } else {
                     let area = ui.clip_rect();

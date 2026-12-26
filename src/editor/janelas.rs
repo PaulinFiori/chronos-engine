@@ -232,6 +232,12 @@ pub fn desenhar(
                         egui::Slider::new(&mut p.passo_da_escala, 0.05..=1.0)
                             .text("Passo da escala com Ctrl"),
                     );
+                    ui.label("Editor de scripts");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.editor_externo)
+                            .hint_text("Padrão do sistema (ex.: code -r)")
+                            .desired_width(f32::INFINITY),
+                    );
                     ui.horizontal(|ui| {
                         if ui.button("Salvar").clicked() {
                             resposta = Some(Resposta::Preferencias(p.clone()));

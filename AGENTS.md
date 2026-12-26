@@ -55,6 +55,7 @@ cargo fmt      # antes de terminar
 | `src/editor/orientacao.rs` | Gizmo de eixos no canto da vista |
 | `src/editor/icones.rs` | Ícones clicáveis de câmera, luzes e objeto vazio |
 | `src/editor/selecao.rs` | `Selecionado` (vários; o último é o principal) |
+| `src/editor/externo.rs` | Abre scripts no editor externo (no Inspetor é só prévia) |
 | `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
 | `src/editor/prefab.rs` | Prefabs: criar, comparar cópias e propagar mudanças |
 | `src/editor/historico.rs` | Desfazer e refazer |

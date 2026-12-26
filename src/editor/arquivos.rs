@@ -1,10 +1,13 @@
 //! Painel Projeto (árvore de arquivos e Console) e o inspetor de arquivos.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use bevy_egui::egui::{self, Color32};
 
-use super::{arrastar, tema};
+use super::{arrastar, externo, tema};
 use crate::{
     cena::{ArquivoDaCena, VersaoDosMateriais},
     console::Console,
@@ -19,8 +22,8 @@ pub struct Painel {
     /// Janela de nome aberta: onde criar, o quê, e o texto digitado.
     criando: Option<(PathBuf, Item, String)>,
     excluindo: Option<PathBuf>,
-    /// Script aberto no inspetor e o texto ainda não salvo.
-    rascunho: Option<(PathBuf, String)>,
+    /// Script mostrado no inspetor: caminho, data da última mudança e texto.
+    previa: Option<(PathBuf, Option<SystemTime>, String)>,
 }
 
 impl Painel {
@@ -43,6 +46,8 @@ pub enum Pedido {
     /// Um arquivo foi clicado: o inspetor deve mostrá-lo.
     Selecionar,
     Abrir(PathBuf),
+    /// Abrir o arquivo no editor externo.
+    Editar(PathBuf),
 }
 
 pub fn desenhar(
@@ -210,6 +215,9 @@ fn interagir(
         if item == Some(Item::Cena) && caminho != arquivo.caminho {
             *pedido = Some(Pedido::Abrir(caminho.to_path_buf()));
         }
+        if item == Some(Item::Script) {
+            *pedido = Some(Pedido::Editar(caminho.to_path_buf()));
+        }
         if item == Some(Item::Pasta) && painel.pasta_aberta.is_some() {
             painel.pasta_aberta = Some(caminho.to_path_buf());
         }
@@ -224,6 +232,10 @@ fn interagir(
         }
         if item == Some(Item::Cena) && ui.button("Abrir").clicked() {
             *pedido = Some(Pedido::Abrir(caminho.to_path_buf()));
+            ui.close();
+        }
+        if item == Some(Item::Script) && ui.button("Abrir no editor externo").clicked() {
+            *pedido = Some(Pedido::Editar(caminho.to_path_buf()));
             ui.close();
         }
         if ui.button("Excluir").clicked() {
@@ -430,7 +442,7 @@ pub fn janelas(
                 Ok(_) => {
                     console.escrever(format!("Excluído: {}", projeto.relativo(&caminho)));
                     painel.selecionado = None;
-                    painel.rascunho = None;
+                    painel.previa = None;
                     versao.0 += 1;
                 }
                 Err(erro) => console.escrever(format!("Erro: {erro}")),
@@ -442,13 +454,14 @@ pub fn janelas(
     mostrar_console
 }
 
-/// Mostra e edita o arquivo selecionado no Projeto.
+/// Mostra o arquivo selecionado no Projeto. Scripts são só prévia.
 pub fn inspecionar(
     ui: &mut egui::Ui,
     painel: &mut Painel,
     projeto: &Projeto,
     console: &mut Console,
     versao: &mut VersaoDosMateriais,
+    editor_externo: &str,
 ) {
     let Some(caminho) = painel.selecionado.clone() else {
         return;
@@ -480,23 +493,27 @@ pub fn inspecionar(
             ui.weak("Salvo na hora. Escolha este material no inspetor de um objeto.");
         }
         Some(Item::Script) => {
-            if painel.rascunho.as_ref().map(|r| &r.0) != Some(&caminho) {
+            // Relê quando o arquivo muda, por exemplo ao salvar no editor externo.
+            let mudado = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok();
+            let atual = painel
+                .previa
+                .as_ref()
+                .is_some_and(|(c, m, _)| *c == caminho && *m == mudado);
+            if !atual {
                 let texto = std::fs::read_to_string(&caminho).unwrap_or_default();
-                painel.rascunho = Some((caminho.clone(), texto));
+                painel.previa = Some((caminho.clone(), mudado, texto));
             }
-            let Some((_, texto)) = &mut painel.rascunho else {
+            let Some((_, _, texto)) = &painel.previa else {
                 return;
             };
-            ui.weak("Script Rhai");
-            if ui.button("Salvar script").clicked() {
-                match std::fs::write(&caminho, texto.as_str()) {
-                    Ok(()) => console.escrever("Script salvo"),
-                    Err(erro) => console.escrever(format!("Erro: {erro}")),
-                }
+            ui.weak("Script Rhai · prévia, somente leitura");
+            if ui.button("Abrir no editor externo").clicked() {
+                externo::abrir_e_avisar(editor_externo, &caminho, console);
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
+                // Um `&str` deixa selecionar e copiar, mas não alterar.
                 ui.add(
-                    egui::TextEdit::multiline(texto)
+                    egui::TextEdit::multiline(&mut texto.as_str())
                         .code_editor()
                         .desired_rows(20)
                         .desired_width(f32::INFINITY),
