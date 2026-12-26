@@ -2,6 +2,7 @@
 name = "chronos_hub"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0 OR MPL-2.0"
 
 # As mesmas versões do editor, para compilar uma vez só.
 [dependencies]

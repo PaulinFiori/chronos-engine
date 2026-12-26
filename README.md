@@ -79,3 +79,17 @@ A API completa está em *Ajuda > API dos scripts*, no editor, e em
   arquitetura e como publicar uma versão.
 - [docs/novas_features.md](docs/novas_features.md): o que está feito e o que está
   planejado.
+
+## Licença
+
+Copyright (c) 2026 PaulinFiori. Você pode usar a Chronos Engine sob **uma** das
+três licenças, à sua escolha:
+
+- [MIT](LICENSE-MIT)
+- [Apache 2.0](LICENSE-APACHE)
+- [Mozilla Public License 2.0](LICENSE-MPL)
+
+As fontes em `fontes/` (Noto) têm a licença própria, a OFL.
+
+Contribuições enviadas ao projeto entram sob as mesmas três licenças, sem termos
+adicionais.
