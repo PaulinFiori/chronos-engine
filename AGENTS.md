@@ -143,8 +143,10 @@ git push origin v0.2.0
 ```
 
 Saem os pacotes `chronos-hub-*` (Hub com o editor ao lado, para baixar à mão),
-`chronos-editor-*` e o `versoes.ron` (`ferramentas/indice.py`). Enviar o ramo
-`ci-versao` só testa e empacota, sem publicar.
+`chronos-editor-*` e o `versoes.ron` (`ferramentas/indice.py`). Enviar o `main`
+ou o ramo `ci-versao` só testa e empacota, sem publicar (mudanças só em
+documentação não rodam). A execução do `main` guarda as dependências compiladas
+em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 
 ## Regras da arquitetura
 

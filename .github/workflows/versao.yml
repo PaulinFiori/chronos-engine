@@ -5,7 +5,10 @@ name: Versão
 on:
   push:
     tags: ["v*"]
-    branches: ["ci-versao"]
+    # O `main` cria o cache que as etiquetas usam: elas não leem o de outro ramo.
+    branches: ["main", "ci-versao"]
+    # Não vale para etiquetas: elas rodam sempre.
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
 jobs:
@@ -23,14 +26,27 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Bibliotecas do sistema
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
       - name: Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          echo "versao=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      # As dependências compiladas, que são quase todo o tempo. Um Rust novo não
+      # aproveita nada do anterior; um `Cargo.lock` novo aproveita o que não mudou.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.plataforma }}-rust-${{ steps.rust.outputs.versao }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.plataforma }}-rust-${{ steps.rust.outputs.versao }}-
       - name: Testes
         run: cargo test --workspace --release --locked
       - name: Compilar
@@ -51,7 +67,7 @@ jobs:
           else
             tar -czf "saida/chronos-hub-$versao-${{ matrix.plataforma }}.tar.gz" -C hub-pacote .
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.plataforma }}
           path: saida/*
@@ -67,8 +83,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: saida
           merge-multiple: true

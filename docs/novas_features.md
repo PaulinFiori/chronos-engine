@@ -120,9 +120,10 @@ instalados. Abrir um projeto abre o editor da Chronos naquele projeto.
 3. O Hub inicia o editor da versão do projeto, apontando para a pasta dele.
 4. O Hub fecha ou minimiza (preferência).
 
-**Situação (26/12/2026):** as fases 1 a 4 estão feitas (`hub/`). Baixar versões
-foi testado só com índice local; **ainda não há onde publicar** (a proposta é o
-GitHub Releases, a decidir). O Hub foi testado só no Linux.
+**Situação (26/12/2026):** as fases 1 a 4 estão feitas (`hub/`). As versões saem
+no [GitHub Releases](https://github.com/PaulinFiori/chronos-engine/releases),
+para Linux e Windows, e o Hub baixa de lá; a 0.1.0 foi instalada assim no Linux.
+No Windows, o Hub e o editor passam nos testes, mas **ainda não foram usados**.
 
 ### O que precisa mudar na engine
 
@@ -313,8 +314,7 @@ o build.
 ## Ordem sugerida
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
-2. **Publicar versões** (índice e pacotes), quando se decidir onde.
-
+2. ~~Publicar versões (índice e pacotes).~~ Feito: GitHub Releases.
 3. **MCP**.
 4. **Jogos 2D**.
 
@@ -322,5 +322,4 @@ o build.
 
 - Se o C# voltar: o Rhai continua junto ou sai? Eventos, variáveis no Inspetor
   e depurador teriam de ser refeitos em parte.
-- O Hub precisa rodar só no Linux ou também no Windows?
 - O `ChronosEdge` passa a ser o primeiro projeto criado pelo Hub?
