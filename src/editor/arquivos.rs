@@ -253,13 +253,16 @@ pub fn janelas(
                         .hint_text("Nome")
                         .desired_width(f32::INFINITY),
                 );
-                if campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let preenchido = !nome.trim().is_empty();
+                if preenchido && campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
                     criar = true;
                 } else if !campo.has_focus() && nome.is_empty() {
                     campo.request_focus();
                 }
                 ui.horizontal(|ui| {
-                    criar |= ui.button("Criar").clicked();
+                    let botao = egui::Button::new("Criar");
+                    criar |= ui.add_enabled(preenchido, botao).clicked();
                     fechar = ui.button("Cancelar").clicked();
                 });
             });

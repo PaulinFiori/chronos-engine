@@ -184,8 +184,20 @@ impl Projeto {
     /// Cria dentro de `pasta`, sem nunca sobrescrever.
     pub fn criar(&self, pasta: &Path, item: Item, nome: &str) -> Result<PathBuf, String> {
         let nome = nome.trim();
-        if nome.is_empty() || nome.starts_with('.') || nome.contains(['/', '\\']) {
-            return Err("nome inválido".into());
+        let problema = if nome.is_empty() {
+            Some("o nome está vazio")
+        } else if nome.starts_with('.') {
+            Some("o nome não pode começar com ponto")
+        } else if nome.contains(['/', '\\']) {
+            Some("o nome não pode ter / nem \\")
+        } else {
+            None
+        };
+        if let Some(problema) = problema {
+            let o_que = item.nome().to_lowercase();
+            return Err(format!(
+                "não foi possível criar {o_que} \"{nome}\": {problema}"
+            ));
         }
         let mut caminho = pasta.join(nome);
         if let Some(extensao) = item.extensao() {
@@ -270,6 +282,10 @@ mod testes {
         assert_eq!(projeto.todos(Item::Material), ["inimigos/vidro.ron"]);
         assert!(projeto.criar(&pasta, Item::Material, "vidro").is_err());
         assert!(projeto.criar(&pasta, Item::Pasta, "../fora").is_err());
+        assert_eq!(
+            projeto.criar(&pasta, Item::Cena, "  ").unwrap_err(),
+            "não foi possível criar cena \"\": o nome está vazio"
+        );
 
         let fora = base.join("pular.rhai");
         fs::write(&fora, "").unwrap();

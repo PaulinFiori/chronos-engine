@@ -87,13 +87,16 @@ fn pedir_texto(ui: &mut egui::Ui, texto: &mut String, dica: &str, botao: &str) -
             .hint_text(dica)
             .desired_width(f32::INFINITY),
     );
-    let mut confirmar = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let preenchido = !texto.trim().is_empty();
+    let mut confirmar =
+        preenchido && campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if !confirmar && !campo.has_focus() && texto.is_empty() {
         campo.request_focus();
     }
     let mut cancelar = false;
     ui.horizontal(|ui| {
-        confirmar |= ui.button(botao).clicked();
+        let botao = egui::Button::new(botao);
+        confirmar |= ui.add_enabled(preenchido, botao).clicked();
         cancelar = ui.button("Cancelar").clicked();
     });
     (confirmar, cancelar)
