@@ -1,8 +1,7 @@
 # Chronos Engine
 
-Engine de jogos 3D em Rust, sobre o [Bevy](https://bevy.org), com editor no
-estilo da Unity, física e scripts em [Rhai](https://rhai.rs). Nasceu para o jogo
-Chronos Edge.
+Engine de jogos 3D em Rust, sobre o [Bevy](https://bevy.org), com editor, física
+e scripts em [Rhai](https://rhai.rs).
 
 A engine está em desenvolvimento: a versão é a 0.1.0 e formatos e API ainda podem
 mudar.
