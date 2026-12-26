@@ -371,34 +371,11 @@ fn editar_scripts(
     }
     let mut remover = None;
     for arquivo in &comuns {
-        ui.horizontal(|ui| {
-            if ui
-                .small_button("✖")
-                .on_hover_text("Remover de todos")
-                .clicked()
-            {
-                remover = Some(arquivo.clone());
-            }
-            super::inspetor::botao_do_script(ui, arquivo);
-        });
+        if inspetor::item_script(ui, arquivo, "Remover de todos") {
+            remover = Some(arquivo.clone());
+        }
     }
-    let mut novo = None;
-    ui.menu_button("+ Adicionar script", |ui| {
-        let livres: Vec<_> = projeto
-            .todos(Item::Script)
-            .into_iter()
-            .filter(|s| !comuns.contains(s))
-            .collect();
-        if livres.is_empty() {
-            ui.weak("Crie um script no painel Projeto.");
-        }
-        for arquivo in livres {
-            if ui.button(&arquivo).clicked() {
-                novo = Some(arquivo);
-                ui.close();
-            }
-        }
-    });
+    let novo = inspetor::botao_adicionar_script(ui, &comuns, projeto);
     if remover.is_none() && novo.is_none() {
         return;
     }

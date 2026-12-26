@@ -221,34 +221,18 @@ fn editar_scripts(
     projeto: &Projeto,
 ) {
     let mut novos = atuais.clone();
+    let mut remover = None;
     for (indice, arquivo) in atuais.iter().enumerate() {
-        ui.horizontal(|ui| {
-            if ui.small_button("✖").on_hover_text("Remover").clicked() {
-                novos.remove(indice);
-            }
-            botao_do_script(ui, arquivo);
-        });
+        if item_script(ui, arquivo, "Remover script") {
+            remover = Some(indice);
+        }
     }
-    let botao = egui::Button::new("+ Adicionar script")
-        .fill(Color32::TRANSPARENT)
-        .stroke(egui::Stroke::NONE);
-    let (resposta, _) = egui::containers::menu::MenuButton::from_button(botao).ui(ui, |ui| {
-        let livres: Vec<_> = projeto
-            .todos(Item::Script)
-            .into_iter()
-            .filter(|s| !atuais.contains(s))
-            .collect();
-        if livres.is_empty() {
-            ui.weak("Crie um script no painel Projeto.");
-        }
-        for arquivo in livres {
-            if ui.button(&arquivo).clicked() {
-                novos.push(arquivo);
-                ui.close();
-            }
-        }
-    });
-    tracejado(ui.painter(), &resposta);
+    if let Some(indice) = remover {
+        novos.remove(indice);
+    }
+    if let Some(novo) = botao_adicionar_script(ui, &atuais, projeto) {
+        novos.push(novo);
+    }
     if novos != atuais {
         if novos.is_empty() {
             commands.entity(entidade).remove::<UsaScripts>();
@@ -258,12 +242,138 @@ fn editar_scripts(
     }
 }
 
-/// O nome do script, que abre o editor ao ser clicado.
-pub fn botao_do_script(ui: &mut egui::Ui, arquivo: &str) {
-    if ui.link(arquivo).on_hover_text("Editar").clicked() {
-        let id = egui::Id::new(PEDIDO_DE_SCRIPT);
-        ui.data_mut(|d| d.insert_temp(id, arquivo.to_string()));
+/// Linha de um script no Inspetor: ícone, nome clicável para abrir e botão × à direita.
+/// Devolve verdadeiro se o usuário clicou para remover.
+pub fn item_script(ui: &mut egui::Ui, arquivo: &str, dica_remover: &str) -> bool {
+    let mut remover = false;
+    let nome = std::path::Path::new(arquivo)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(arquivo);
+    let pasta = arquivo.strip_suffix(nome).unwrap_or("");
+    egui::Frame::new()
+        .fill(tema::CAMPO)
+        .stroke(egui::Stroke::new(1.0, tema::BORDA))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (area_icone, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());
+                icone_script(ui.painter(), area_icone.center());
+
+                let largura_texto = (ui.available_width() - 26.0).max(40.0);
+                let (area_texto, resposta) =
+                    ui.allocate_exact_size(egui::vec2(largura_texto, 20.0), egui::Sense::click());
+                let sobre = resposta.hovered() || resposta.has_focus();
+                let pintor = ui.painter_at(area_texto);
+                let fonte = egui::TextStyle::Body.resolve(ui.style());
+                let cor_nome = if sobre { tema::DESTAQUE } else { tema::TEXTO };
+                let x = area_texto.left();
+                let y = area_texto.center().y;
+                let texto_nome = pintor.layout_no_wrap(nome.to_string(), fonte.clone(), cor_nome);
+                let larg_nome = texto_nome.size().x;
+                pintor.galley(
+                    egui::pos2(x, y - texto_nome.size().y / 2.0),
+                    texto_nome,
+                    cor_nome,
+                );
+                if !pasta.is_empty() && larg_nome + 14.0 < area_texto.width() {
+                    let fonte_menor = egui::FontId::proportional(11.0);
+                    let texto_pasta =
+                        pintor.layout_no_wrap(pasta.to_string(), fonte_menor, tema::FRACO);
+                    pintor.galley(
+                        egui::pos2(x + larg_nome + 6.0, y - texto_pasta.size().y / 2.0),
+                        texto_pasta,
+                        tema::FRACO,
+                    );
+                }
+                if resposta
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Abrir {arquivo} no editor"))
+                    .clicked()
+                {
+                    let id = egui::Id::new(PEDIDO_DE_SCRIPT);
+                    ui.data_mut(|d| d.insert_temp(id, arquivo.to_string()));
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if tema::botao_fechar(ui, 20.0, dica_remover).clicked() {
+                        remover = true;
+                    }
+                });
+            });
+        });
+    remover
+}
+
+/// Botão tracejado em toda a largura do cartão para anexar um novo script.
+pub fn botao_adicionar_script(
+    ui: &mut egui::Ui,
+    atuais: &[String],
+    projeto: &Projeto,
+) -> Option<String> {
+    let mut escolhido = None;
+    ui.add_space(2.0);
+    let largura = ui.available_width();
+    let botao = egui::Button::new(egui::RichText::new("+ Adicionar script").color(tema::TEXTO))
+        .fill(Color32::TRANSPARENT)
+        .stroke(egui::Stroke::NONE)
+        .min_size(egui::vec2(largura, 26.0));
+    let (resposta, _) = ui
+        .with_layout(
+            egui::Layout::top_down_justified(egui::Align::Center),
+            |ui| {
+                egui::containers::menu::MenuButton::from_button(botao).ui(ui, |ui| {
+                    let livres: Vec<_> = projeto
+                        .todos(Item::Script)
+                        .into_iter()
+                        .filter(|s| !atuais.contains(s))
+                        .collect();
+                    if livres.is_empty() {
+                        ui.weak("Crie um script no painel Projeto.");
+                    }
+                    for arquivo in livres {
+                        if ui.button(&arquivo).clicked() {
+                            escolhido = Some(arquivo);
+                            ui.close();
+                        }
+                    }
+                })
+            },
+        )
+        .inner;
+    if resposta.hovered() {
+        ui.painter()
+            .rect_filled(resposta.rect, 5.0, tema::SELECAO.gamma_multiply(0.45));
     }
+    tema::tracejado(
+        ui.painter(),
+        resposta.rect,
+        resposta.hovered() || resposta.has_focus(),
+    );
+    escolhido
+}
+
+fn icone_script(pintor: &egui::Painter, c: egui::Pos2) {
+    let cor = Color32::from_rgb(110, 200, 100);
+    let p = |x: f32, y: f32| c + egui::vec2(x, y);
+    let traco = egui::Stroke::new(1.3, cor);
+    pintor.add(egui::Shape::line(
+        vec![
+            p(-5.0, -6.0),
+            p(2.0, -6.0),
+            p(5.0, -3.0),
+            p(5.0, 6.0),
+            p(-5.0, 6.0),
+            p(-5.0, -6.0),
+        ],
+        traco,
+    ));
+    let linha = egui::Stroke::new(1.1, cor.gamma_multiply(0.8));
+    pintor.line_segment([p(-2.5, -1.0), p(2.5, -1.0)], linha);
+    pintor.line_segment([p(-2.5, 2.0), p(1.5, 2.0)], linha);
 }
 
 const PEDIDO_DE_SCRIPT: &str = "editar_script";
@@ -271,25 +381,6 @@ const PEDIDO_DE_SCRIPT: &str = "editar_script";
 /// O script clicado neste quadro, se houve um.
 pub fn script_pedido(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::new(PEDIDO_DE_SCRIPT)))
-}
-
-/// Borda tracejada, para o que acrescenta um item à lista.
-fn tracejado(pintor: &egui::Painter, resposta: &egui::Response) {
-    let area = resposta.rect;
-    let cor = if resposta.hovered() || resposta.has_focus() {
-        tema::DESTAQUE
-    } else {
-        tema::FRACO
-    };
-    let cantos = vec![
-        area.left_top(),
-        area.right_top(),
-        area.right_bottom(),
-        area.left_bottom(),
-        area.left_top(),
-    ];
-    let traco = egui::Stroke::new(1.0, cor);
-    pintor.extend(egui::Shape::dashed_line(&cantos, traco, 4.0, 3.0));
 }
 
 /// Bloco de componente, num cartão que ocupa toda a largura.
@@ -476,7 +567,7 @@ pub fn editar_audio(ui: &mut egui::Ui, audio: &mut Audio, projeto: &Projeto) -> 
     ui.add(egui::Slider::new(&mut audio.volume, 0.0..=2.0).text("Volume"));
     ui.checkbox(&mut audio.ao_iniciar, "Tocar ao iniciar");
     ui.checkbox(&mut audio.repetir, "Repetir");
-    ui.small_button("✖ Remover componente").clicked()
+    inspetor_fisica::botao_remover(ui)
 }
 
 fn editar_luz(ui: &mut egui::Ui, lumens: &mut f32, alcance: &mut f32) {
@@ -526,8 +617,17 @@ pub fn escolher(
 
 fn medida(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) {
     ui.horizontal(|ui| {
-        ui.label(rotulo);
-        ui.add(
+        ui.allocate_ui_with_layout(
+            egui::vec2(92.0, 22.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(92.0);
+                ui.label(egui::RichText::new(rotulo).color(tema::FRACO));
+            },
+        );
+        let largura = ui.available_width().max(50.0);
+        ui.add_sized(
+            [largura, 22.0],
             egui::DragValue::new(valor)
                 .speed(0.05)
                 .max_decimals(2)

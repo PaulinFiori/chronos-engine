@@ -1,15 +1,20 @@
 //! Componentes de física no inspetor, com o menu "Adicionar componente".
 
 use bevy::prelude::*;
-use bevy_egui::egui;
+use bevy_egui::egui::{self, Color32, Stroke, vec2};
 
-use super::inspetor::secao;
+use super::{inspetor::secao, tema};
 use crate::{
     cena::Tipo,
     fisica::{
         Colisor, Corpo, Fisica, ForcaConstante, Forma, Junta, Personagem, TipoDeCorpo, TipoDeJunta,
     },
 };
+
+const ROTULO: f32 = 96.0;
+const EIXO_X: Color32 = Color32::from_rgb(235, 90, 90);
+const EIXO_Y: Color32 = Color32::from_rgb(110, 200, 100);
+const EIXO_Z: Color32 = Color32::from_rgb(95, 150, 240);
 
 /// O que se pediu para mudar; quem aplica é quem chamou.
 pub struct Mudanca {
@@ -103,18 +108,37 @@ pub fn desenhar(
         }
     }
 
-    ui.separator();
-    ui.vertical_centered(|ui| {
-        ui.menu_button("Adicionar componente", |ui| {
-            menu(ui, &mut f, tipo);
-            ui.separator();
-            let botao = egui::Button::new("Fonte de áudio");
-            if ui.add_enabled(!tem_audio, botao).clicked() {
-                adicionar_audio = true;
-                ui.close();
-            }
-        });
-    });
+    ui.add_space(8.0);
+    let largura = ui.available_width();
+    let botao = egui::Button::new(egui::RichText::new("+ Adicionar componente").color(tema::TEXTO))
+        .fill(tema::BOTAO)
+        .stroke(Stroke::new(1.0, tema::BORDA))
+        .corner_radius(6)
+        .min_size(vec2(largura, 28.0));
+    let (resposta, _) = ui
+        .with_layout(
+            egui::Layout::top_down_justified(egui::Align::Center),
+            |ui| {
+                egui::containers::menu::MenuButton::from_button(botao).ui(ui, |ui| {
+                    menu(ui, &mut f, tipo);
+                    ui.separator();
+                    let botao = egui::Button::new("Fonte de áudio");
+                    if ui.add_enabled(!tem_audio, botao).clicked() {
+                        adicionar_audio = true;
+                        ui.close();
+                    }
+                })
+            },
+        )
+        .inner;
+    if resposta.hovered() {
+        ui.painter().rect_stroke(
+            resposta.rect,
+            6.0,
+            Stroke::new(1.0, tema::DESTAQUE),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     Mudanca {
         fisica: (f != atual).then_some(f),
@@ -233,46 +257,160 @@ fn nome_da_junta(tipo: TipoDeJunta) -> &'static str {
     }
 }
 
-fn botao_remover(ui: &mut egui::Ui) -> bool {
-    ui.small_button("✖ Remover componente").clicked()
+pub fn botao_remover(ui: &mut egui::Ui) -> bool {
+    ui.add_space(6.0);
+    tema::linha(ui);
+    ui.add_space(4.0);
+    let mut clicou = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let fonte = egui::TextStyle::Small.resolve(ui.style());
+            let texto = "Remover componente";
+            let letras =
+                ui.painter()
+                    .layout_no_wrap(texto.to_string(), fonte, Color32::PLACEHOLDER);
+            let tamanho = vec2(letras.size().x + 16.0, 20.0);
+            let (area, resposta) = ui.allocate_exact_size(tamanho, egui::Sense::click());
+            let sobre = resposta.hovered() || resposta.has_focus();
+            let pintor = ui.painter();
+            if sobre {
+                pintor.rect_filled(area, 4.0, tema::PERIGO.gamma_multiply(0.16));
+                pintor.rect_stroke(
+                    area,
+                    4.0,
+                    Stroke::new(1.0, tema::PERIGO.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let cor = if sobre { tema::PERIGO } else { tema::FRACO };
+            let onde = egui::pos2(
+                area.center().x - letras.size().x / 2.0,
+                area.center().y - letras.size().y / 2.0,
+            );
+            pintor.galley(onde, letras, cor);
+            clicou = resposta.clicked();
+        });
+    });
+    clicou
 }
 
-fn numero(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32, faixa: std::ops::RangeInclusive<f32>) {
+fn rotulo(ui: &mut egui::Ui, texto: &str, largura: f32) {
+    ui.allocate_ui_with_layout(
+        vec2(largura, 22.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(largura);
+            ui.label(egui::RichText::new(texto).color(tema::FRACO));
+        },
+    );
+}
+
+fn numero(ui: &mut egui::Ui, texto: &str, valor: &mut f32, faixa: std::ops::RangeInclusive<f32>) {
     ui.horizontal(|ui| {
-        ui.label(rotulo);
-        let campo = egui::DragValue::new(valor).speed(0.05).max_decimals(3);
-        ui.add(campo.range(faixa));
+        rotulo(ui, texto, ROTULO);
+        let largura = ui.available_width().max(56.0);
+        let campo = egui::DragValue::new(valor)
+            .speed(0.05)
+            .max_decimals(3)
+            .range(faixa);
+        ui.add_sized([largura, 22.0], campo);
     });
 }
 
-fn vetor(ui: &mut egui::Ui, rotulo: &str, v: &mut (f32, f32, f32)) {
+fn vetor(ui: &mut egui::Ui, texto: &str, v: &mut (f32, f32, f32)) {
+    let desenhar_campos = |ui: &mut egui::Ui, v: &mut (f32, f32, f32)| {
+        let largura = ((ui.available_width() - 48.0) / 3.0).max(36.0);
+        let eixos = [
+            ("X", &mut v.0, EIXO_X),
+            ("Y", &mut v.1, EIXO_Y),
+            ("Z", &mut v.2, EIXO_Z),
+        ];
+        for (eixo, valor, cor) in eixos {
+            ui.colored_label(cor, eixo);
+            let campo = egui::DragValue::new(valor).speed(0.05).max_decimals(2);
+            let resposta = ui.add_sized([largura, 22.0], campo);
+            let faixa =
+                egui::Rect::from_min_size(resposta.rect.min, vec2(2.5, resposta.rect.height()));
+            ui.painter().rect_filled(faixa, 1.0, cor);
+        }
+    };
+    if texto.chars().count() > 10 {
+        ui.label(egui::RichText::new(texto).color(tema::FRACO));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            desenhar_campos(ui, v);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            rotulo(ui, texto, 56.0);
+            desenhar_campos(ui, v);
+        });
+    }
+}
+
+fn eixos(ui: &mut egui::Ui, texto: &str, v: &mut (bool, bool, bool)) {
     ui.horizontal(|ui| {
-        ui.label(rotulo);
-        for valor in [&mut v.0, &mut v.1, &mut v.2] {
-            ui.add(egui::DragValue::new(valor).speed(0.05).max_decimals(2));
+        rotulo(ui, texto, ROTULO);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let largura = ((ui.available_width() - 8.0) / 3.0).max(28.0);
+        for (nome, ligado, cor) in [
+            ("X", &mut v.0, EIXO_X),
+            ("Y", &mut v.1, EIXO_Y),
+            ("Z", &mut v.2, EIXO_Z),
+        ] {
+            if chip(ui, nome, *ligado, cor, largura).clicked() {
+                *ligado = !*ligado;
+            }
         }
     });
 }
 
-fn eixos(ui: &mut egui::Ui, rotulo: &str, v: &mut (bool, bool, bool)) {
-    ui.horizontal(|ui| {
-        ui.label(rotulo);
-        ui.checkbox(&mut v.0, "X");
-        ui.checkbox(&mut v.1, "Y");
-        ui.checkbox(&mut v.2, "Z");
-    });
+/// Botão compacto de alternância (usado em camadas e travas de eixo).
+fn chip(
+    ui: &mut egui::Ui,
+    texto: &str,
+    ligado: bool,
+    cor_acesa: Color32,
+    largura: f32,
+) -> egui::Response {
+    let (area, resposta) = ui.allocate_exact_size(vec2(largura, 22.0), egui::Sense::click());
+    let sobre = resposta.hovered() || resposta.has_focus();
+    let (fundo, borda, cor_texto) = if ligado {
+        (cor_acesa.gamma_multiply(0.22), cor_acesa, cor_acesa)
+    } else if sobre {
+        (tema::BOTAO_SOBRE, tema::FRACO, tema::TEXTO)
+    } else {
+        (tema::CAMPO, tema::BORDA, tema::FRACO)
+    };
+    let pintor = ui.painter();
+    pintor.rect_filled(area, 4.0, fundo);
+    pintor.rect_stroke(area, 4.0, Stroke::new(1.0, borda), egui::StrokeKind::Inside);
+    let fonte = egui::TextStyle::Monospace.resolve(ui.style());
+    pintor.text(
+        area.center(),
+        egui::Align2::CENTER_CENTER,
+        texto,
+        fonte,
+        cor_texto,
+    );
+    resposta
 }
 
 fn editar_corpo(ui: &mut egui::Ui, corpo: &mut Corpo) {
     ui.horizontal(|ui| {
-        ui.label("Tipo");
-        ui.selectable_value(&mut corpo.tipo, TipoDeCorpo::Dinamico, "Dinâmico");
-        ui.selectable_value(&mut corpo.tipo, TipoDeCorpo::Cinematico, "Cinemático");
-        ui.selectable_value(&mut corpo.tipo, TipoDeCorpo::Estatico, "Estático");
+        rotulo(ui, "Tipo", 44.0);
+        let opcoes = [
+            (TipoDeCorpo::Dinamico, "Dinâmico"),
+            (TipoDeCorpo::Cinematico, "Cinemático"),
+            (TipoDeCorpo::Estatico, "Estático"),
+        ];
+        tema::segmentos(ui, &mut corpo.tipo, &opcoes, tema::DESTAQUE);
     });
     if corpo.tipo != TipoDeCorpo::Dinamico {
         return;
     }
+    ui.add_space(2.0);
     numero(ui, "Massa (kg)", &mut corpo.massa, 0.001..=100_000.0);
     numero(ui, "Arrasto", &mut corpo.arrasto, 0.0..=100.0);
     numero(
@@ -289,7 +427,10 @@ fn editar_corpo(ui: &mut egui::Ui, corpo: &mut Corpo) {
 }
 
 fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
-    ui.checkbox(&mut colisor.gatilho, "É gatilho (Is Trigger)");
+    ui.horizontal(|ui| {
+        rotulo(ui, "Gatilho", ROTULO);
+        ui.checkbox(&mut colisor.gatilho, "Is Trigger");
+    });
     vetor(ui, "Centro", &mut colisor.centro);
     let faixa = 0.01..=1000.0;
     match &mut colisor.forma {
@@ -300,21 +441,55 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
             numero(ui, "Altura", altura, faixa);
         }
         Forma::Malha { convexa } => {
-            ui.checkbox(convexa, "Convexa");
+            ui.horizontal(|ui| {
+                rotulo(ui, "Malha", ROTULO);
+                ui.checkbox(convexa, "Convexa");
+            });
         }
     }
+
+    ui.add_space(3.0);
+    tema::linha(ui);
+    ui.add_space(3.0);
+
     numero(ui, "Atrito", &mut colisor.atrito, 0.0..=10.0);
     numero(ui, "Elasticidade", &mut colisor.elasticidade, 0.0..=1.0);
+
+    ui.add_space(3.0);
+    tema::linha(ui);
+    ui.add_space(3.0);
+
+    ui.label(egui::RichText::new("Camada").size(11.5).color(tema::FRACO));
     ui.horizontal(|ui| {
-        ui.label("Camada");
-        ui.add(egui::DragValue::new(&mut colisor.camada).range(0..=7));
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let largura = ((ui.available_width() - 21.0) / 8.0).max(20.0);
+        for camada in 0..8u8 {
+            let ligado = colisor.camada == camada;
+            if chip(ui, &camada.to_string(), ligado, tema::DESTAQUE, largura)
+                .on_hover_text(format!("Definir camada {camada}"))
+                .clicked()
+            {
+                colisor.camada = camada;
+            }
+        }
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Colide com");
-        for camada in 0..8 {
+
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new("Colide com")
+            .size(11.5)
+            .color(tema::FRACO),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let largura = ((ui.available_width() - 21.0) / 8.0).max(20.0);
+        for camada in 0..8u8 {
             let bit = 1u8 << camada;
-            let mut ligado = colisor.colide_com & bit != 0;
-            if ui.checkbox(&mut ligado, camada.to_string()).changed() {
+            let ligado = colisor.colide_com & bit != 0;
+            if chip(ui, &camada.to_string(), ligado, tema::DESTAQUE, largura)
+                .on_hover_text(format!("Colidir com camada {camada}"))
+                .clicked()
+            {
                 colisor.colide_com ^= bit;
             }
         }
