@@ -256,24 +256,10 @@ fn desenhar(
 
     let mut abrir = None;
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(tema::JANELA).inner_margin(24))
-        .show(&mut tela, |ui| {
-            // Centraliza o conteúdo em monitores largos para evitar cartões esticados.
-            let disponivel = ui.available_width();
-            let largura = disponivel.min(LARGURA_MAXIMA);
-            let margem = ((disponivel - largura) * 0.5).max(0.0);
-            ui.horizontal(|ui| {
-                if margem > 0.0 {
-                    ui.add_space(margem);
-                }
-                ui.vertical(|ui| {
-                    ui.set_width(largura);
-                    match hub.aba {
-                        Aba::Projetos => abrir = projetos(ui, &mut hub),
-                        Aba::Editores => editores(ui, &mut hub),
-                    }
-                });
-            });
+        .frame(egui::Frame::new().fill(tema::JANELA))
+        .show(&mut tela, |ui| match hub.aba {
+            Aba::Projetos => abrir = projetos(ui, &mut hub),
+            Aba::Editores => editores(ui, &mut hub),
         });
 
     janelas(ctx, &mut hub);
@@ -465,6 +451,29 @@ fn desenhar_icone_menu(pintor: &egui::Painter, c: egui::Pos2, icone: IconeMenu, 
     }
 }
 
+/// Centraliza um bloco de até `LARGURA_MAXIMA` sem usar `ui.horizontal`,
+/// preservando a largura e o scroll da área inteira.
+fn centralizar(ui: &mut egui::Ui, conteudo: impl FnOnce(&mut egui::Ui)) {
+    let disponivel = ui.available_width();
+    let largura = (disponivel - 48.0).min(LARGURA_MAXIMA).max(320.0);
+    let folga = ((disponivel - largura) * 0.5).max(0.0);
+    let topo = ui.cursor().top();
+    let base = ui.available_rect_before_wrap().bottom().max(topo);
+    let area = egui::Rect::from_min_max(
+        pos2(ui.cursor().left() + folga, topo),
+        pos2(ui.cursor().left() + folga + largura, base),
+    );
+    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_width(largura);
+        conteudo(ui);
+    });
+    let altura = (resp.response.rect.bottom() - topo).max(0.0);
+    ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+        pos2(ui.cursor().left(), topo),
+        vec2(disponivel, altura),
+    ));
+}
+
 /// Devolve o índice do projeto que se pediu para abrir.
 fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
     let total = hub.lista.projetos.len();
@@ -473,57 +482,61 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
         1 => "1 projeto recente".to_string(),
         n => format!("{n} projetos recentes"),
     };
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new("Projetos")
-                    .font(tema::fonte_forte(20.0))
-                    .color(Color32::from_rgb(238, 240, 245)),
+    ui.add_space(24.0);
+    centralizar(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Projetos")
+                        .font(tema::fonte_forte(20.0))
+                        .color(Color32::from_rgb(238, 240, 245)),
+                );
+                ui.label(egui::RichText::new(subtitulo).size(12.0).color(tema::FRACO));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let tem_editor = !hub.lista.editores.is_empty();
+                let novo = tema::botao_destaque(ui, "+ Novo projeto", tem_editor)
+                    .on_disabled_hover_text("Adicione um editor primeiro");
+                if novo.clicked() {
+                    hub.mensagem.clear();
+                    hub.janela = Janela::Novo {
+                        nome: String::new(),
+                        onde: "~/Jogos".into(),
+                        versao: hub.lista.padrao.clone(),
+                    };
+                }
+                let adicionar = egui::Button::new("Adicionar do disco...")
+                    .min_size(vec2(0.0, 26.0))
+                    .corner_radius(5);
+                if ui.add(adicionar).clicked() {
+                    hub.mensagem.clear();
+                    hub.janela = Janela::AdicionarProjeto(String::new());
+                }
+            });
+        });
+
+        ui.add_space(16.0);
+        if !hub.lista.projetos.is_empty() {
+            ui.add_sized(
+                [ui.available_width(), 28.0],
+                egui::TextEdit::singleline(&mut hub.busca)
+                    .hint_text("Filtrar projetos por nome ou pasta...")
+                    .margin(egui::Margin::symmetric(10, 5)),
             );
-            ui.label(egui::RichText::new(subtitulo).size(12.0).color(tema::FRACO));
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tem_editor = !hub.lista.editores.is_empty();
-            let novo = tema::botao_destaque(ui, "+ Novo projeto", tem_editor)
-                .on_disabled_hover_text("Adicione um editor primeiro");
-            if novo.clicked() {
-                hub.mensagem.clear();
-                hub.janela = Janela::Novo {
-                    nome: String::new(),
-                    onde: "~/Jogos".into(),
-                    versao: hub.lista.padrao.clone(),
-                };
-            }
-            let adicionar = egui::Button::new("Adicionar do disco...")
-                .min_size(vec2(0.0, 26.0))
-                .corner_radius(5);
-            if ui.add(adicionar).clicked() {
-                hub.mensagem.clear();
-                hub.janela = Janela::AdicionarProjeto(String::new());
-            }
-        });
+            ui.add_space(12.0);
+        }
     });
 
-    ui.add_space(16.0);
     if hub.lista.projetos.is_empty() {
-        estado_vazio(
-            ui,
-            "Nenhum projeto por aqui ainda",
-            "Crie seu primeiro projeto ou adicione uma pasta que já tenha assets/.",
-        );
+        centralizar(ui, |ui| {
+            estado_vazio(
+                ui,
+                "Nenhum projeto por aqui ainda",
+                "Crie seu primeiro projeto ou adicione uma pasta que já tenha assets/.",
+            );
+        });
         return None;
     }
-
-    // Campo de busca limpo quando há projetos na lista.
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [ui.available_width(), 28.0],
-            egui::TextEdit::singleline(&mut hub.busca)
-                .hint_text("Filtrar projetos por nome ou pasta...")
-                .margin(egui::Margin::symmetric(10, 5)),
-        );
-    });
-    ui.add_space(12.0);
 
     let filtro = hub.busca.trim().to_lowercase();
     // Os abertos por último vêm primeiro.
@@ -533,137 +546,144 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
     let mut mostrados = 0usize;
 
     egui::ScrollArea::vertical()
-        .auto_shrink(false)
+        .id_salt("lista_projetos")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            for i in ordem {
-                let projeto = &hub.lista.projetos[i];
-                let resumo = hub.lista.resumo(projeto);
-                let caminho_str = projeto.pasta.display().to_string();
-                if !filtro.is_empty()
-                    && !resumo.nome.to_lowercase().contains(&filtro)
-                    && !caminho_str.to_lowercase().contains(&filtro)
-                {
-                    continue;
-                }
-                mostrados += 1;
-                let editor = hub.lista.editor(&resumo.versao);
-                let alerta = if resumo.sumiu {
-                    Some((
-                        "A pasta do projeto não foi encontrada.".to_string(),
-                        tema::PERIGO,
-                    ))
-                } else if editor.is_none() {
-                    let msg = if resumo.versao.is_empty() {
-                        "Nenhum editor instalado. Veja a aba Editores.".to_string()
+            centralizar(ui, |ui| {
+                for i in ordem {
+                    let projeto = &hub.lista.projetos[i];
+                    let resumo = hub.lista.resumo(projeto);
+                    let caminho_str = projeto.pasta.display().to_string();
+                    if !filtro.is_empty()
+                        && !resumo.nome.to_lowercase().contains(&filtro)
+                        && !caminho_str.to_lowercase().contains(&filtro)
+                    {
+                        continue;
+                    }
+                    mostrados += 1;
+                    let editor = hub.lista.editor(&resumo.versao);
+                    let alerta = if resumo.sumiu {
+                        Some((
+                            "A pasta do projeto não foi encontrada.".to_string(),
+                            tema::PERIGO,
+                        ))
+                    } else if editor.is_none() {
+                        let msg = if resumo.versao.is_empty() {
+                            "Nenhum editor instalado. Veja a aba Editores.".to_string()
+                        } else {
+                            format!("O editor {} não está instalado.", resumo.versao)
+                        };
+                        Some((msg, tema::DESTAQUE))
                     } else {
-                        format!("O editor {} não está instalado.", resumo.versao)
+                        None
                     };
-                    Some((msg, tema::DESTAQUE))
-                } else {
-                    None
-                };
 
-                tema::cartao()
-                    .inner_margin(egui::Margin::symmetric(14, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            // Emblema com a inicial do projeto.
-                            let inicial = resumo
-                                .nome
-                                .chars()
-                                .next()
-                                .map(|c| c.to_uppercase().to_string())
-                                .unwrap_or_else(|| "P".into());
-                            let cor_emblema = if resumo.sumiu {
-                                tema::PERIGO
-                            } else {
-                                tema::DESTAQUE
-                            };
-                            emblema(ui, &inicial, cor_emblema);
-                            ui.add_space(6.0);
+                    tema::cartao()
+                        .inner_margin(egui::Margin::symmetric(14, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                // Emblema com a inicial do projeto.
+                                let inicial = resumo
+                                    .nome
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.to_uppercase().to_string())
+                                    .unwrap_or_else(|| "P".into());
+                                let cor_emblema = if resumo.sumiu {
+                                    tema::PERIGO
+                                } else {
+                                    tema::DESTAQUE
+                                };
+                                emblema(ui, &inicial, cor_emblema);
+                                ui.add_space(6.0);
 
-                            // Informações do projeto à esquerda.
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
+                                // Informações do projeto à esquerda.
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&resumo.nome)
+                                                .font(tema::fonte_forte(14.5))
+                                                .color(Color32::from_rgb(236, 238, 244)),
+                                        );
+                                        let quando =
+                                            dados::ha_quanto_tempo(projeto.aberto, agora());
+                                        tema::selo(ui, &quando, tema::BOTAO, tema::FRACO);
+                                    });
+                                    ui.add_space(2.0);
                                     ui.label(
-                                        egui::RichText::new(&resumo.nome)
-                                            .font(tema::fonte_forte(14.5))
-                                            .color(Color32::from_rgb(236, 238, 244)),
+                                        egui::RichText::new(&caminho_str)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(tema::FRACO),
                                     );
-                                    let quando = dados::ha_quanto_tempo(projeto.aberto, agora());
-                                    tema::selo(ui, &quando, tema::BOTAO, tema::FRACO);
+                                    if let Some((msg, cor)) = &alerta {
+                                        ui.add_space(3.0);
+                                        ui.colored_label(*cor, msg);
+                                    }
                                 });
-                                ui.add_space(2.0);
-                                ui.label(
-                                    egui::RichText::new(&caminho_str)
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(tema::FRACO),
-                                );
-                                if let Some((msg, cor)) = &alerta {
-                                    ui.add_space(3.0);
-                                    ui.colored_label(*cor, msg);
-                                }
-                            });
 
-                            // Ações alinhadas à direita.
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if tema::botao_fechar(ui, 26.0, "Remover da lista").clicked() {
-                                        remover = Some(i);
-                                    }
-                                    let existe = !resumo.sumiu;
-                                    let pasta = egui::Button::new("Pasta")
-                                        .min_size(vec2(0.0, 26.0))
-                                        .corner_radius(5);
-                                    if ui
-                                        .add_enabled(existe, pasta)
-                                        .on_hover_text("Mostrar na pasta")
-                                        .clicked()
-                                        && let Err(erro) = mostrar(&projeto.pasta)
-                                    {
-                                        hub.mensagem = erro;
-                                    }
-                                    let pode = existe && editor.is_some();
-                                    if tema::botao_destaque(ui, "Abrir", pode).clicked() {
-                                        abrir = Some(i);
-                                    }
-                                    let atual =
-                                        editor.map_or(resumo.versao.as_str(), |e| &e.versao);
-                                    let texto_versao = if atual.is_empty() {
-                                        "Sem editor".to_string()
-                                    } else {
-                                        format!("v{atual}")
-                                    };
-                                    egui::ComboBox::from_id_salt(("versao", i))
-                                        .selected_text(texto_versao)
-                                        .width(84.0)
-                                        .show_ui(ui, |ui| {
-                                            for e in &hub.lista.editores {
-                                                if ui
-                                                    .selectable_label(
-                                                        e.versao == atual,
-                                                        format!("v{}", e.versao),
-                                                    )
-                                                    .clicked()
-                                                    && e.versao != atual
-                                                {
-                                                    escolhida = Some((i, e.versao.clone()));
+                                // Ações alinhadas à direita.
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if tema::botao_fechar(ui, 26.0, "Remover da lista")
+                                            .clicked()
+                                        {
+                                            remover = Some(i);
+                                        }
+                                        let existe = !resumo.sumiu;
+                                        let pasta = egui::Button::new("Pasta")
+                                            .min_size(vec2(0.0, 26.0))
+                                            .corner_radius(5);
+                                        if ui
+                                            .add_enabled(existe, pasta)
+                                            .on_hover_text("Mostrar na pasta")
+                                            .clicked()
+                                            && let Err(erro) = mostrar(&projeto.pasta)
+                                        {
+                                            hub.mensagem = erro;
+                                        }
+                                        let pode = existe && editor.is_some();
+                                        if tema::botao_destaque(ui, "Abrir", pode).clicked() {
+                                            abrir = Some(i);
+                                        }
+                                        let atual =
+                                            editor.map_or(resumo.versao.as_str(), |e| &e.versao);
+                                        let texto_versao = if atual.is_empty() {
+                                            "Sem editor".to_string()
+                                        } else {
+                                            format!("v{atual}")
+                                        };
+                                        egui::ComboBox::from_id_salt(("versao", i))
+                                            .selected_text(texto_versao)
+                                            .width(84.0)
+                                            .show_ui(ui, |ui| {
+                                                for e in &hub.lista.editores {
+                                                    if ui
+                                                        .selectable_label(
+                                                            e.versao == atual,
+                                                            format!("v{}", e.versao),
+                                                        )
+                                                        .clicked()
+                                                        && e.versao != atual
+                                                    {
+                                                        escolhida = Some((i, e.versao.clone()));
+                                                    }
                                                 }
-                                            }
-                                        });
-                                },
-                            );
+                                            });
+                                    },
+                                );
+                            });
                         });
-                    });
-                ui.add_space(8.0);
-            }
-            if mostrados == 0 {
-                ui.add_space(8.0);
-                ui.weak("Nenhum projeto corresponde ao filtro.");
-            }
+                    ui.add_space(8.0);
+                }
+                if mostrados == 0 {
+                    ui.add_space(8.0);
+                    ui.weak("Nenhum projeto corresponde ao filtro.");
+                }
+                ui.add_space(16.0);
+            });
         });
 
     if let Some((i, versao)) = escolhida {
@@ -686,95 +706,111 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
         1 => "1 versão instalada".to_string(),
         n => format!("{n} versões instaladas"),
     };
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new("Editores")
-                    .font(tema::fonte_forte(20.0))
-                    .color(Color32::from_rgb(238, 240, 245)),
-            );
-            ui.label(egui::RichText::new(subtitulo).size(12.0).color(tema::FRACO));
+    ui.add_space(24.0);
+    centralizar(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Editores")
+                        .font(tema::fonte_forte(20.0))
+                        .color(Color32::from_rgb(238, 240, 245)),
+                );
+                ui.label(egui::RichText::new(subtitulo).size(12.0).color(tema::FRACO));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tema::botao_destaque(ui, "+ Adicionar editor", true).clicked() {
+                    hub.mensagem.clear();
+                    hub.janela = Janela::AdicionarEditor(String::new());
+                }
+            });
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if tema::botao_destaque(ui, "+ Adicionar editor", true).clicked() {
-                hub.mensagem.clear();
-                hub.janela = Janela::AdicionarEditor(String::new());
-            }
-        });
+        ui.add_space(16.0);
     });
 
-    ui.add_space(16.0);
     if hub.lista.editores.is_empty() {
-        estado_vazio(
-            ui,
-            "Nenhum editor instalado",
-            "Instale um com: chronos_engine --instalar <pasta> ou adicione um executável.",
-        );
+        centralizar(ui, |ui| {
+            estado_vazio(
+                ui,
+                "Nenhum editor instalado",
+                "Instale um com: chronos_engine --instalar <pasta> ou adicione um executável.",
+            );
+        });
         return;
     }
 
     let (mut remover, mut padrao) = (None, None);
     egui::ScrollArea::vertical()
-        .auto_shrink(false)
+        .id_salt("lista_editores")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            for editor in &hub.lista.editores {
-                let existe = editor.executavel.is_file();
-                let e_padrao = editor.versao == hub.lista.padrao;
-                tema::cartao()
-                    .inner_margin(egui::Margin::symmetric(14, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let cor = if existe { tema::DESTAQUE } else { tema::PERIGO };
-                            emblema(ui, "C", cor);
-                            ui.add_space(6.0);
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("Chronos {}", editor.versao))
+            centralizar(ui, |ui| {
+                for editor in &hub.lista.editores {
+                    let existe = editor.executavel.is_file();
+                    let e_padrao = editor.versao == hub.lista.padrao;
+                    tema::cartao()
+                        .inner_margin(egui::Margin::symmetric(14, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let cor = if existe { tema::DESTAQUE } else { tema::PERIGO };
+                                emblema(ui, "C", cor);
+                                ui.add_space(6.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Chronos {}",
+                                                editor.versao
+                                            ))
                                             .font(tema::fonte_forte(14.5))
                                             .color(Color32::from_rgb(236, 238, 244)),
-                                    );
-                                    if e_padrao {
-                                        tema::selo(ui, "Padrão", tema::SELECAO, tema::DESTAQUE);
-                                    }
-                                });
-                                ui.add_space(2.0);
-                                ui.label(
-                                    egui::RichText::new(editor.executavel.display().to_string())
+                                        );
+                                        if e_padrao {
+                                            tema::selo(ui, "Padrão", tema::SELECAO, tema::DESTAQUE);
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            editor.executavel.display().to_string(),
+                                        )
                                         .monospace()
                                         .size(11.5)
                                         .color(tema::FRACO),
-                                );
-                                if !existe {
-                                    ui.add_space(3.0);
-                                    ui.colored_label(
-                                        tema::PERIGO,
-                                        "O executável não foi encontrado.",
                                     );
-                                }
-                            });
+                                    if !existe {
+                                        ui.add_space(3.0);
+                                        ui.colored_label(
+                                            tema::PERIGO,
+                                            "O executável não foi encontrado.",
+                                        );
+                                    }
+                                });
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if tema::botao_fechar(ui, 26.0, "Remover da lista").clicked() {
-                                        remover = Some(editor.versao.clone());
-                                    }
-                                    if !e_padrao {
-                                        let definir = egui::Button::new("Definir como padrão")
-                                            .min_size(vec2(0.0, 26.0))
-                                            .corner_radius(5);
-                                        if ui.add(definir).clicked() {
-                                            padrao = Some(editor.versao.clone());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if tema::botao_fechar(ui, 26.0, "Remover da lista")
+                                            .clicked()
+                                        {
+                                            remover = Some(editor.versao.clone());
                                         }
-                                    }
-                                },
-                            );
+                                        if !e_padrao {
+                                            let definir = egui::Button::new("Definir como padrão")
+                                                .min_size(vec2(0.0, 26.0))
+                                                .corner_radius(5);
+                                            if ui.add(definir).clicked() {
+                                                padrao = Some(editor.versao.clone());
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                         });
-                    });
-                ui.add_space(8.0);
-            }
+                    ui.add_space(8.0);
+                }
+                ui.add_space(16.0);
+            });
         });
 
     if let Some(versao) = padrao {
