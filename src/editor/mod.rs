@@ -181,6 +181,14 @@ fn desenhar_editor(
         estado.historico.observar(retrato.clone());
     }
     let alterada = editando && arquivo.salvo.as_ref() != Some(&retrato.cena());
+    let pendencias = hierarquia::Pendencias {
+        cena: alterada,
+        objetos: if alterada {
+            hierarquia::alterados(&retrato, arquivo.salvo.as_ref())
+        } else {
+            Default::default()
+        },
+    };
 
     let ctrl = teclado.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = teclado.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -189,10 +197,12 @@ fn desenhar_editor(
     if ctrl && apertou(KeyCode::KeyP) {
         comando = Some(Comando::Jogar);
     }
+    // Salvar vale mesmo com o cursor em um campo do inspetor.
+    if editando && ctrl && apertou(KeyCode::KeyS) {
+        comando = Some(Comando::Salvar);
+    }
     if editando && !digitando {
-        if ctrl && apertou(KeyCode::KeyS) {
-            comando = Some(Comando::Salvar);
-        } else if ctrl && (apertou(KeyCode::KeyY) || shift && apertou(KeyCode::KeyZ)) {
+        if ctrl && (apertou(KeyCode::KeyY) || shift && apertou(KeyCode::KeyZ)) {
             comando = Some(Comando::Refazer);
         } else if ctrl && apertou(KeyCode::KeyZ) {
             comando = Some(Comando::Desfazer);
@@ -313,6 +323,7 @@ fn desenhar_editor(
                             &mut estado.selecionado,
                             &mut estado.busca,
                             &nome_da_cena,
+                            &pendencias,
                         );
                         if editando {
                             acao = acao.take().or(pedida);

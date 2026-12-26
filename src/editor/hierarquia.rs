@@ -7,7 +7,7 @@ use bevy_egui::egui::{self, Color32};
 
 use super::{Objetos, Selecionado, tema};
 use crate::{
-    cena::{NaCena, Tipo, UsaMaterial, UsaScripts},
+    cena::{Cena, Instantaneo, NaCena, Objeto, Tipo, UsaMaterial, UsaScripts},
     fisica::{Colisor, Fisica},
     parentesco::{Pai, descende},
 };
@@ -23,12 +23,52 @@ pub enum Acao {
     Mover(Entity, Option<Entity>),
 }
 
+/// O que ainda não foi para o arquivo.
+pub struct Pendencias {
+    /// A cena inteira difere do arquivo (vale também para o que foi excluído).
+    pub cena: bool,
+    /// O `NaCena` dos objetos novos ou alterados.
+    pub objetos: HashSet<u32>,
+}
+
+/// Os objetos que não estão iguais no arquivo. Compara o pai pelo nome, porque
+/// a posição dele na lista muda quando algo é excluído.
+pub fn alterados(retrato: &Instantaneo, salvo: Option<&Cena>) -> HashSet<u32> {
+    let sem_pai = |objeto: &Objeto| Objeto {
+        pai: None,
+        ..objeto.clone()
+    };
+    let salvos: Vec<(Objeto, Option<&str>)> = salvo
+        .iter()
+        .flat_map(|cena| {
+            cena.objetos.iter().map(|o| {
+                let pai = o.pai.and_then(|i| cena.objetos.get(i as usize));
+                (sem_pai(o), pai.map(|p| p.nome.as_str()))
+            })
+        })
+        .collect();
+    retrato
+        .0
+        .iter()
+        .filter(|(_, o)| {
+            let pai = o
+                .pai
+                .and_then(|numero| retrato.0.iter().find(|item| item.0 == numero))
+                .map(|item| item.1.nome.as_str());
+            let atual = (sem_pai(o), pai);
+            !salvos.contains(&atual)
+        })
+        .map(|(numero, _)| *numero)
+        .collect()
+}
+
 pub fn desenhar(
     ui: &mut egui::Ui,
     objetos: &Objetos,
     selecionado: &mut Selecionado,
     busca: &mut Busca,
     cena: &str,
+    pendencias: &Pendencias,
 ) -> Option<Acao> {
     let mut acao = None;
 
@@ -48,6 +88,9 @@ pub fn desenhar(
         );
     });
     ui.separator();
+    if pendencias.cena {
+        aviso_de_nao_salvo(ui);
+    }
 
     let filtro = busca.0.to_lowercase();
     let mut lista: Vec<_> = objetos
@@ -66,6 +109,7 @@ pub fn desenhar(
             nome: nome.as_str(),
             tipo,
             dentro: pai.is_some(),
+            alterado: pendencias.objetos.contains(&numero.0),
         });
     }
 
@@ -94,6 +138,25 @@ struct Item<'a> {
     nome: &'a str,
     tipo: &'a Tipo,
     dentro: bool,
+    alterado: bool,
+}
+
+/// Faixa acima da árvore enquanto houver o que salvar.
+fn aviso_de_nao_salvo(ui: &mut egui::Ui) {
+    egui::Frame::new()
+        .fill(tema::SELECAO)
+        .stroke(egui::Stroke::new(1.0, tema::DESTAQUE))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.colored_label(tema::DESTAQUE, "Não salvo");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label("Ctrl+S salva");
+                });
+            });
+        });
 }
 
 /// Os objetos que estão dentro de `pai`, cada um seguido dos seus.
@@ -110,6 +173,10 @@ fn ramo(
         let mut desenhar_linha = |ui: &mut egui::Ui| {
             let marcado = selecionado.0 == Some(item.entidade);
             let linha = linha(ui, item.nome, item.tipo, marcado);
+            if item.alterado {
+                let onde = linha.rect.right_center() - egui::vec2(10.0, 0.0);
+                ui.painter().circle_filled(onde, 3.5, tema::DESTAQUE);
+            }
             let traco = egui::Stroke::new(1.0, tema::BORDA);
             let fim = linha.rect.left() - 1.0;
             if !ramo_aberto {
@@ -514,5 +581,30 @@ mod testes {
         assert!(mundo.get_entity(filho).is_err());
         assert!(mundo.get_entity(camera).is_ok());
         assert!(mundo.get::<Pai>(camera).is_none());
+    }
+
+    #[test]
+    fn marca_so_o_que_difere_do_arquivo() {
+        let objeto = |nome: &str, pai| Objeto {
+            nome: nome.into(),
+            pai,
+            material: None,
+            scripts: Vec::new(),
+            script: None,
+            papel: None,
+            posicao: (0.0, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Tipo::Camera,
+            fisica: None,
+        };
+        let salvo = Cena {
+            objetos: vec![objeto("a", None), objeto("b", None), objeto("c", Some(1))],
+        };
+        // "a" foi excluído: "b" e "c" seguem iguais, mesmo mudando de posição.
+        let mut retrato = Instantaneo(vec![(1, objeto("b", None)), (2, objeto("c", Some(1)))]);
+        assert!(alterados(&retrato, Some(&salvo)).is_empty());
+        retrato.0[1].1.posicao.0 = 1.0;
+        assert_eq!(alterados(&retrato, Some(&salvo)), HashSet::from([2]));
     }
 }
