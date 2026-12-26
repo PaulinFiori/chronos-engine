@@ -28,6 +28,8 @@ const MAIOR_CORPO: usize = 64 * 1024;
 const AO_MESMO_TEMPO: usize = 8;
 /// Quanto uma ferramenta espera o editor.
 const PRAZO: Duration = Duration::from_secs(5);
+/// `avancar` espera os quadros rodarem, o que demora com a janela lenta.
+const PRAZO_DO_AVANCO: Duration = Duration::from_secs(30);
 
 pub struct Servidor {
     http: Arc<tiny_http::Server>,
@@ -233,16 +235,20 @@ impl Compartilhado {
 
     /// Pede ao editor e espera o fim do quadro.
     fn consultar(&self, consulta: Consulta) -> Result<Retorno, String> {
+        let limite = match &consulta {
+            Consulta::Play { ferramenta, .. } if ferramenta == "avancar" => PRAZO_DO_AVANCO,
+            _ => PRAZO,
+        };
         let (envia, recebe) = mpsc::sync_channel(1);
         let pedido = Pedido {
             consulta,
             resposta: envia,
             // Com folga, para nada ser alterado depois do aviso de demora.
-            prazo: Instant::now() + PRAZO - Duration::from_secs(1),
+            prazo: Instant::now() + limite - Duration::from_secs(1),
         };
         let parado = || "o servidor foi desligado".to_string();
         self.pedidos.send(pedido).map_err(|_| parado())?;
-        recebe.recv_timeout(PRAZO).map_err(|_| {
+        recebe.recv_timeout(limite).map_err(|_| {
             "o editor não respondeu a tempo (a janela pode estar minimizada)".to_string()
         })?
     }

@@ -60,6 +60,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/mcp/ferramentas.rs` | Lista das ferramentas e as de leitura de arquivo |
 | `src/mcp/mundo.rs` | O que as ferramentas leem do mundo |
 | `src/mcp/escrita.rs` | Ferramentas que alteram: permissão, recusas, validação e desfazer |
+| `src/mcp/play.rs` | `jogar`, `pausar`, `avancar` e `parar` |
 | `src/mcp/arquivos.rs` | Leitura e escrita presas à pasta `assets/` |
 | `src/editor/mod.rs` | Conteúdo dos painéis, atalhos e comandos |
 | `src/editor/paineis.rs` | Painéis encaixáveis: arranjo inicial, abrir, fechar e gravar |
@@ -274,7 +275,7 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 
 ## MCP (acesso para IAs)
 
-Leitura e edição (fases 1 e 2 de `docs/novas_features.md`). Começa desligado a
+Leitura, edição e controle do Play (fases 1 a 3 de `docs/novas_features.md`). Começa desligado a
 cada abertura do editor; liga em **Editar > Acesso para IAs (MCP)**, que mostra o
 comando para conectar. As alterações pedem uma segunda chave, **Permitir
 alterações**, na mesma janela: ela volta a ficar desligada quando o editor fecha
@@ -296,6 +297,25 @@ Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
 `escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena` e
 `salvar_cena`.
+
+Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
+
+### Play
+
+- Usam a permissão **Permitir alterações**, escrevem "IA: ..." no Console e não
+  entram no Ctrl+Z.
+- `jogar` (`pausado`) é o botão de Play, mas recusa com script não salvo (a IA
+  não salva), janela aberta ou arrasto. Os outros três valem também num Play que
+  a pessoa iniciou, e não olham o editor ocupado.
+- `pausar` alterna, ou segue `pausado`. `avancar` (`quadros`, 1 a 120) só com o
+  jogo pausado, um por vez; `quadros_avancados` é menor se algo o interrompeu.
+- Respondem com `modo`, `mensagens` (no `jogar`, as dele; nos outros, as novas
+  desde a resposta anterior de um comando de Play) e `ponto_de_parada`, se o
+  depurador pausou o jogo (`estado` também o traz).
+- `jogar` e continuar respondem depois do primeiro quadro, para os erros do
+  começo virem juntos. `parar` restaura a cena na própria chamada e responde um
+  update depois, com a física já desmontada.
+- `avancar` espera até 30 s no servidor (as outras ferramentas, 5 s).
 
 ### Edição
 
@@ -326,6 +346,9 @@ Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
   histórico e escreve "IA: ..." no Console. Ferramenta nova entra também em
   `ferramentas::QUE_ALTERAM`, sem `readOnlyHint` (com `destructiveHint` se exclui
   ou substitui), e ganha teste em `mcp/testes_escrita.rs`.
+- Comando de Play que depende de quadros fica em `Mcp` como `play::Espera` e é
+  respondido em `atender`, antes dos pedidos novos. O "quadro" é um passo de
+  60 Hz (`Jogo::avancar`, `Jogo::passos`).
 - Proteção (há testes em `mcp/`): só `127.0.0.1`; `Host` local; pedido com
   `Origin` (navegador) é recusado; `Authorization: Bearer`; pedidos de até
   64 KiB; nada fora de `assets/`, nem oculto, nem por `..` ou link.

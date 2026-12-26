@@ -23,7 +23,7 @@ pub struct Contexto<'a> {
 }
 
 /// As que alteram, e se excluem ou substituem algo.
-const QUE_ALTERAM: [(&str, bool); 9] = [
+const QUE_ALTERAM: [(&str, bool); 13] = [
     ("criar_objeto", false),
     ("mudar_objeto", true),
     ("excluir_objetos", true),
@@ -33,7 +33,15 @@ const QUE_ALTERAM: [(&str, bool); 9] = [
     ("excluir_arquivo", true),
     ("abrir_cena", false),
     ("salvar_cena", true),
+    ("jogar", false),
+    ("pausar", false),
+    ("avancar", false),
+    // Descarta o que aconteceu no Play.
+    ("parar", true),
 ];
+
+/// Controlam o Play em vez de alterar o projeto.
+const DO_PLAY: [&str; 4] = ["jogar", "pausar", "avancar", "parar"];
 
 pub fn lista() -> Vec<Value> {
     let ferramenta = |nome: &str, descricao: &str, propriedades: Value| {
@@ -55,6 +63,7 @@ pub fn lista() -> Vec<Value> {
     let inteiro =
         |descricao: &str| json!({ "type": "integer", "minimum": 0, "description": descricao });
     let texto = |descricao: &str| json!({ "type": "string", "description": descricao });
+    let booleano = |descricao: &str| json!({ "type": "boolean", "description": descricao });
     let vetor = |descricao: &str| {
         json!({ "type": "array", "items": { "type": "number" }, "minItems": 3,
                 "maxItems": 3, "description": descricao })
@@ -201,6 +210,31 @@ pub fn lista() -> Vec<Value> {
             "O mesmo que o Ctrl+S: salva a cena aberta e os scripts abertos no editor.",
             json!({}),
         ),
+        ferramenta(
+            "jogar",
+            "Dá Play na cena aberta. Responde com o modo, as mensagens novas do Console (erros \
+             dos scripts inclusive) e o ponto_de_parada, se um pausou o jogo. Recusa com script \
+             não salvo.",
+            json!({ "pausado": booleano("começar pausado, sem simular nenhum quadro") }),
+        ),
+        ferramenta(
+            "pausar",
+            "Pausa ou continua o Play. Responde como jogar, com as mensagens desde o último \
+             comando de Play.",
+            json!({ "pausado": booleano("true pausa, false continua; sem ele, alterna") }),
+        ),
+        ferramenta(
+            "avancar",
+            "Com o jogo pausado, simula quadros de 1/60 s e responde quando terminarem, com \
+             quadros_avancados. Um ponto de parada interrompe antes.",
+            json!({ "quadros": { "type": "integer", "minimum": 1, "maximum": 120,
+                                 "description": "o padrão é 1" } }),
+        ),
+        ferramenta(
+            "parar",
+            "Para o Play e devolve a cena como estava antes dele. Só responde com ela restaurada.",
+            json!({}),
+        ),
     ]
 }
 
@@ -217,6 +251,13 @@ pub fn chamar(nome: &str, argumentos: &Value, contexto: &Contexto) -> Option<Val
         "erros_dos_scripts" => erros_dos_scripts(contexto),
         "capturar_vista" => return Some(capturar_vista(argumentos, contexto).unwrap_or_else(erro)),
         "api_dos_scripts" => Ok(texto(api_dos_scripts().to_string())),
+        _ if DO_PLAY.contains(&nome) => consultar(
+            contexto,
+            Consulta::Play {
+                ferramenta: nome.to_string(),
+                argumentos: argumentos.clone(),
+            },
+        ),
         _ if QUE_ALTERAM.iter().any(|f| f.0 == nome) => consultar(
             contexto,
             Consulta::Alterar {

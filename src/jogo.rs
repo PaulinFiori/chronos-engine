@@ -45,7 +45,10 @@ pub struct Jogo {
     /// O Play acabou de começar.
     comecou: bool,
     antes: Option<Instantaneo>,
-    um_quadro: bool,
+    /// Quadros que faltam avançar com o jogo pausado.
+    quadros_pedidos: u32,
+    /// Quadros simulados neste Play.
+    passos: u64,
 }
 
 impl Default for Jogo {
@@ -59,14 +62,15 @@ impl Default for Jogo {
             cena_do_play: None,
             comecou: false,
             antes: None,
-            um_quadro: false,
+            quadros_pedidos: 0,
+            passos: 0,
         }
     }
 }
 
 impl Jogo {
     fn deve_avancar(&self) -> bool {
-        self.modo == Modo::Jogando || self.um_quadro
+        self.modo == Modo::Jogando || self.quadros_pedidos > 0
     }
 
     pub fn rodando(&self) -> bool {
@@ -84,15 +88,23 @@ impl Jogo {
         self.comecou = true;
         self.escala_do_tempo = 1.0;
         self.modo = Modo::Jogando;
+        self.quadros_pedidos = 0;
+        self.passos = 0;
     }
 
     /// Volta a cena ao estado de antes do Play.
     pub fn parar(&mut self, pedidos: &mut MessageWriter<PedidoDeCena>) {
-        if let Some(cena) = self.antes.take() {
+        if let Some(cena) = self.encerrar() {
             pedidos.write(PedidoDeCena::Restaurar(cena));
         }
+    }
+
+    /// Sai do Play e devolve a cena de antes dele, para quem chama restaurar.
+    pub fn encerrar(&mut self) -> Option<Instantaneo> {
         self.cena_do_play = None;
         self.modo = Modo::Editando;
+        self.quadros_pedidos = 0;
+        self.antes.take()
     }
 
     pub fn alternar_pausa(&mut self) {
@@ -101,10 +113,28 @@ impl Jogo {
             Modo::Pausado => Modo::Jogando,
             Modo::Editando => Modo::Editando,
         };
+        self.quadros_pedidos = 0;
     }
 
     pub fn avancar_um_quadro(&mut self) {
-        self.um_quadro = self.modo == Modo::Pausado;
+        self.avancar(self.quadros_pedidos.max(1));
+    }
+
+    /// Com o jogo pausado, simula esta quantidade de quadros.
+    pub fn avancar(&mut self, quadros: u32) {
+        if self.modo == Modo::Pausado {
+            self.quadros_pedidos = quadros;
+        }
+    }
+
+    /// Falso quando o avanço terminou ou foi interrompido.
+    pub fn avancando(&self) -> bool {
+        self.quadros_pedidos > 0
+    }
+
+    /// Quadros simulados neste Play.
+    pub fn passos(&self) -> u64 {
+        self.passos
     }
 }
 
@@ -249,7 +279,8 @@ fn simular(
     if !jogo.deve_avancar() {
         return;
     }
-    jogo.um_quadro = false;
+    jogo.quadros_pedidos = jogo.quadros_pedidos.saturating_sub(1);
+    jogo.passos += 1;
     if std::mem::take(&mut jogo.comecou) {
         scripts.reiniciar();
     }
@@ -695,8 +726,12 @@ fn despachar(
     for mensagem in scripts.tirar_mensagens() {
         console.escrever(mensagem);
     }
-    if scripts.parou() && jogo.modo == Modo::Jogando {
-        jogo.modo = Modo::Pausado;
+    // Um ponto de parada pausa o jogo e interrompe o avanço de vários quadros.
+    if scripts.parou() {
+        jogo.quadros_pedidos = 0;
+        if jogo.modo == Modo::Jogando {
+            jogo.modo = Modo::Pausado;
+        }
     }
     if let Some(escala) = scripts.pedido_de_escala() {
         jogo.escala_do_tempo = escala;
@@ -727,6 +762,19 @@ fn despachar(
             Err(erro) => console.escrever(format!("Erro ao trocar para {arquivo}: {erro}")),
         }
     }
+}
+
+/// Um mundo de teste que simula quadros sem a janela nem a física.
+#[cfg(test)]
+pub fn preparar_passo_de_teste(world: &mut World) {
+    world.init_resource::<Time>();
+    world.init_resource::<Passo>();
+    world.init_resource::<MouseAcumulado>();
+    world.init_resource::<ButtonInput<KeyCode>>();
+    world.add_schedule(Schedule::new(FixedUpdate));
+    world.schedule_scope(FixedUpdate, |_, passo| {
+        passo.add_systems((simular, despachar).chain());
+    });
 }
 
 fn ler_proxima(projeto: &Projeto, arquivo: &str) -> Result<cena::Cena, String> {

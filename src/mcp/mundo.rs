@@ -13,7 +13,7 @@ use image::DynamicImage;
 use rhai::Dynamic;
 use serde_json::{Map, Value, json};
 
-use super::{Mcp, escrita};
+use super::{Mcp, escrita, play};
 use crate::{
     cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar},
     config::ConfigDoProjeto,
@@ -37,6 +37,11 @@ pub enum Consulta {
     Vista,
     /// Uma ferramenta que altera o projeto.
     Alterar {
+        ferramenta: String,
+        argumentos: Value,
+    },
+    /// Uma ferramenta que controla o Play.
+    Play {
         ferramenta: String,
         argumentos: Value,
     },
@@ -87,12 +92,21 @@ pub fn atender(world: &mut World, pedido: Pedido) {
             }
             escrita::executar(world, &ferramenta, &argumentos)
         }
+        Consulta::Play {
+            ferramenta,
+            argumentos,
+        } => {
+            if Instant::now() <= prazo {
+                play::executar(world, &ferramenta, &argumentos, resposta, prazo);
+            }
+            return;
+        }
     };
     // Quem pediu pode já ter desistido.
     let _ = resposta.send(resultado.map(Retorno::Json));
 }
 
-fn nome_do_modo(modo: Modo) -> &'static str {
+pub(super) fn nome_do_modo(modo: Modo) -> &'static str {
     match modo {
         Modo::Editando => "editando",
         Modo::Jogando => "jogando",
@@ -188,7 +202,7 @@ fn estado(world: &mut World) -> Value {
         .and_then(|m| m.nao_salvos.read().ok())
         .map(|t| t.keys().cloned().collect())
         .unwrap_or_default();
-    json!({
+    let mut saida = json!({
         "alteracoes_permitidas": world
             .get_resource::<Mcp>()
             .is_some_and(|m| m.permitir_alteracoes),
@@ -200,7 +214,11 @@ fn estado(world: &mut World) -> Value {
         "escala_do_tempo": jogo.escala_do_tempo,
         "globais": mapa_de(&world.resource::<Scripts>().globais.ler()),
         "scripts_nao_salvos": nao_salvos,
-    })
+    });
+    if let Some(parada) = play::ponto_de_parada(world) {
+        saida["ponto_de_parada"] = parada;
+    }
+    saida
 }
 
 fn nome_do_tipo(objeto: &Objeto) -> String {

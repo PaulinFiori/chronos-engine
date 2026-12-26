@@ -235,7 +235,7 @@ própria engine, com o editor aberto.
 - [x] Criar, mudar e excluir objetos e componentes.
 - [x] Ler scripts, materiais, prefabs, cenas e `projeto.ron`.
 - [x] Criar e alterar esses arquivos.
-- [ ] Dar Play, pausar, avançar um quadro e parar.
+- [x] Dar Play, pausar, avançar um quadro e parar.
 - [x] Ler o Console e os erros dos scripts.
 - [x] Capturar a imagem da vista.
 - [x] Ler a API dos scripts.
@@ -253,7 +253,8 @@ própria engine, com o editor aberto.
    conectar está no `AGENTS.md`. **Não foi usado no Windows.**
 2. ~~Edição de objetos e arquivos.~~ Feito (26/12/2026). **Não foi usada no
    Windows.**
-3. Controle do Play.
+3. ~~Controle do Play.~~ Feito (26/12/2026). Simular teclas e mouse ficou de
+   fora. **Não foi usado no Windows.**
 
 **Pronto quando:** uma IA monta um objeto com script, dá Play e confere o
 resultado sem o usuário copiar nada.
@@ -318,7 +319,7 @@ o build.
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
 2. ~~Publicar versões (índice e pacotes).~~ Feito: GitHub Releases.
-3. **MCP**: fases 1 e 2 feitas; falta o controle do Play.
+3. ~~MCP, fases 1 a 3.~~ Feito.
 4. **Jogos 2D**.
 
 ## A decidir

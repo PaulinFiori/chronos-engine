@@ -11,8 +11,8 @@ const ATUAL: &str = "2026-07-28";
 const ANTIGAS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const INSTRUCOES: &str = "Editor da Chronos Engine aberto. As ferramentas que alteram só \
     funcionam se a pessoa marcar \"Permitir alterações\" no editor; cada chamada entra no \
-    desfazer dela. A cena não é salva sozinha: use salvar_cena. O Play não pode ser \
-    controlado. Os caminhos são relativos a assets/.";
+    desfazer dela. A cena não é salva sozinha: use salvar_cena. Para testar, use \
+    jogar, pausar, avancar e parar (com a mesma permissão); no Play nada se altera. Os caminhos são relativos a assets/.";
 
 const METADADO: &str = "io.modelcontextprotocol/";
 

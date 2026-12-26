@@ -413,8 +413,8 @@ fn acesso_para_ias(
         let antes = mcp.permitir_alteracoes;
         ui.checkbox(&mut mcp.permitir_alteracoes, "Permitir alterações");
         ui.weak(
-            "A IA pode criar, mudar e excluir objetos e arquivos de assets/. \
-             Ctrl+Z desfaz. Volta a ficar desligado quando o editor fecha.",
+            "A IA pode criar, mudar e excluir objetos e arquivos de assets/ (o Ctrl+Z \
+             desfaz) e controlar o Play. Volta a ficar desligado quando o editor fecha.",
         );
         if antes != mcp.permitir_alteracoes {
             console.escrever(if antes {

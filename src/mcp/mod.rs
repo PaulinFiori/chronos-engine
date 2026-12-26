@@ -10,6 +10,7 @@ pub(crate) mod arquivos;
 mod escrita;
 mod ferramentas;
 mod mundo;
+mod play;
 mod protocolo;
 mod servidor;
 #[cfg(test)]
@@ -106,6 +107,8 @@ pub struct ParaOEditor {
     pub perguntas: Option<Vec<(u32, String)>>,
     /// Outra cena foi aberta: a seleção não vale mais.
     pub cena_trocada: bool,
+    /// Uma ferramenta deu Play (`true`) ou parou (`false`): a vista acompanha.
+    pub play: Option<bool>,
 }
 
 #[derive(Resource)]
@@ -120,6 +123,10 @@ pub struct Mcp {
     pub propagadas: Copias,
     /// Por que não ligou, da última vez.
     pub erro: Option<String>,
+    /// Comandos de Play que ainda não responderam.
+    esperas: Vec<play::Espera>,
+    /// Até onde as respostas do Play já levaram o Console.
+    console_lido: u64,
     arquivo: Option<PathBuf>,
     nao_salvos: NaoSalvos,
     servidor: Option<Servidor>,
@@ -134,6 +141,8 @@ impl Mcp {
             para_o_editor: ParaOEditor::default(),
             propagadas: Copias::new(),
             erro: None,
+            esperas: Vec::new(),
+            console_lido: 0,
             arquivo,
             nao_salvos: NaoSalvos::default(),
             servidor: None,
@@ -171,6 +180,7 @@ impl Mcp {
     pub fn desligar(&mut self) {
         self.servidor = None;
         self.permitir_alteracoes = false;
+        self.esperas.clear();
         self.erro = None;
     }
 
@@ -251,6 +261,8 @@ fn atender(world: &mut World) {
         Some(servidor) => servidor.pedidos(),
         None => return,
     };
+    // Antes dos pedidos novos: os antigos já viram os quadros deste update.
+    play::responder_esperas(world);
     for pedido in pedidos {
         mundo::atender(world, pedido);
     }

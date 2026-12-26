@@ -25,19 +25,19 @@ const TORRE: &str = r#"(objetos: [
      prefab: Some((arquivo: "prefabs/torre.ron", parte: 1))),
 ])"#;
 
-fn editando() -> Teste {
+pub(super) fn editando() -> Teste {
     let mut t = Teste::novo();
     t.mundo.resource_mut::<Mcp>().permitir_alteracoes = true;
     t
 }
 
-fn cena_atual(t: &mut Teste) -> Instantaneo {
+pub(super) fn cena_atual(t: &mut Teste) -> Instantaneo {
     t.mundo
         .run_system_once(|objetos: DadosDaCena| capturar(&objetos))
         .unwrap()
 }
 
-fn gravar(t: &Teste, caminho: &str, texto: &str) {
+pub(super) fn gravar(t: &Teste, caminho: &str, texto: &str) {
     let destino = t.pasta.assets().join(caminho);
     fs::create_dir_all(destino.parent().unwrap()).unwrap();
     fs::write(destino, texto).unwrap();
@@ -77,7 +77,7 @@ fn voltar(t: &mut Teste, desfazendo: bool) -> Vec<String> {
     historico::trocar_arquivos(&projeto, &volta.arquivos, desfazendo, |_| None).1
 }
 
-fn desfazer(t: &mut Teste) {
+pub(super) fn desfazer(t: &mut Teste) {
     assert_eq!(voltar(t, true), Vec::<String>::new());
 }
 
@@ -89,12 +89,12 @@ fn objeto(t: &mut Teste, id: u64) -> Value {
     t.dados("ler_objeto", json!({ "id": id }))
 }
 
-fn passos(t: &Teste) -> bool {
+pub(super) fn passos(t: &Teste) -> bool {
     t.mundo.resource::<Historico>().pode_desfazer()
 }
 
 /// Uma chamada de cada ferramenta que altera.
-fn todas() -> Vec<(&'static str, Value)> {
+pub(super) fn todas() -> Vec<(&'static str, Value)> {
     vec![
         ("criar_objeto", json!({ "tipo": "Caixa" })),
         ("mudar_objeto", json!({ "id": 0, "nome": "Outra" })),

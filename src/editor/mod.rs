@@ -1181,6 +1181,15 @@ fn atender_o_mcp(estado: &mut Estado) {
     if pedido.salvar_scripts {
         salvar_scripts(estado);
     }
+    // Como o botão de Play, menos salvar os scripts.
+    match pedido.play {
+        Some(true) => {
+            estado.layout.mostrar(Painel::Vista);
+            *estado.aba = Aba::Jogo;
+        }
+        Some(false) => *estado.aba = Aba::Cena,
+        None => {}
+    }
     if let Some(perguntas) = pedido.perguntas {
         *estado.perguntas = perguntas;
     }

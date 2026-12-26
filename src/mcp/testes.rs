@@ -15,6 +15,8 @@ use super::{Acesso, Mcp, arquivos, atender};
 
 #[path = "testes_escrita.rs"]
 mod escrita;
+#[path = "testes_play.rs"]
+mod play;
 use crate::{
     cena::{self, ArquivoDaCena, Cena, VersaoDosMateriais},
     config::ConfigDoProjeto,
@@ -132,6 +134,11 @@ impl Teste {
             resposta
         });
         while !cliente.is_finished() {
+            // Só os testes do Play têm o que simular a cada volta.
+            if let Some(mut tempo) = self.mundo.get_resource_mut::<Time>() {
+                tempo.advance_by(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                let _ = self.mundo.try_run_schedule(FixedUpdate);
+            }
             atender(&mut self.mundo);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -373,7 +380,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(nomes.len(), 18);
+    assert_eq!(nomes.len(), 22);
     for ferramenta in r["result"]["tools"].as_array().unwrap() {
         let nome = ferramenta["name"].as_str().unwrap();
         let anotacoes = &ferramenta["annotations"];
@@ -383,15 +390,19 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
             "criar_objeto",
             "criar_prefab",
             "abrir_cena",
+            "jogar",
+            "pausar",
+            "avancar",
             "mudar_objeto",
             "excluir_objetos",
             "escrever_arquivo",
             "editar_arquivo",
             "excluir_arquivo",
             "salvar_cena",
+            "parar",
         ];
         assert_eq!(le, !altera.contains(&nome), "{nome}");
-        let destrutivas = &altera[3..];
+        let destrutivas = &altera[6..];
         assert_eq!(destroi, destrutivas.contains(&nome), "{nome}");
     }
     assert!(r["result"]["ttlMs"].is_number() && r["result"]["cacheScope"] == "private");
