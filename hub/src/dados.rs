@@ -11,6 +11,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::tema::Tema;
+
 /// O mesmo nome que o editor usa ao se instalar.
 const ARQUIVO_DO_EDITOR: &str = "editor.ron";
 
@@ -56,6 +58,7 @@ pub struct Lista {
     /// Versão dos projetos novos.
     pub padrao: String,
     pub ao_abrir: AoAbrir,
+    pub tema: Tema,
 }
 
 /// O que o Hub lê do `projeto.ron`; o resto do arquivo é do editor.

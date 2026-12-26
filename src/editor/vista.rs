@@ -328,7 +328,7 @@ fn contornar(
         let p = camera.0.world_to_viewport(camera.1, ponto).ok()?;
         Some(egui::pos2(p.x, p.y) / zoom)
     };
-    let traco = egui::Stroke::new(2.0, tema::DESTAQUE);
+    let traco = egui::Stroke::new(2.0, tema::ESCURA.destaque);
     for (a, b) in arestas() {
         if let (Some(a), Some(b)) = (na_tela(cantos[a]), na_tela(cantos[b])) {
             pintor.line_segment([a, b], traco);

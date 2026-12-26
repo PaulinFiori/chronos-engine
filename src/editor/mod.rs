@@ -22,7 +22,7 @@ mod prefab;
 mod realce;
 mod script;
 mod selecao;
-mod tema;
+pub mod tema;
 mod vista;
 
 use bevy::{
@@ -137,6 +137,8 @@ struct Estado<'w, 's> {
     versao: ResMut<'w, VersaoDosMateriais>,
     scripts: ResMut<'w, Scripts>,
     preparado: Local<'s, bool>,
+    /// O tema desta sessão: o gravado, ou o de `CHRONOS_TEMA` até trocarem.
+    tema: Local<'s, tema::Tema>,
     inicio: Local<'s, bool>,
     layout: ResMut<'w, paineis::Layout>,
     janela: Local<'s, janelas::Janela>,
@@ -186,10 +188,20 @@ fn desenhar_editor(
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     if !*estado.preparado {
-        tema::aplicar(ctx);
+        *estado.tema = tema::Tema::do_ambiente().unwrap_or(estado.preferencias.tema);
+        tema::aplicar(ctx, *estado.tema);
         *estado.preparado = true;
         // As fontes novas só valem no quadro seguinte.
         return Ok(());
+    }
+
+    // Nas Preferências, o tema do rascunho já aparece; Cancelar o desfaz.
+    let desejado = match &*estado.janela {
+        janelas::Janela::Preferencias(rascunho) => rascunho.tema,
+        _ => *estado.tema,
+    };
+    if desejado != tema::atual() {
+        tema::aplicar(ctx, desejado);
     }
 
     if *estado.escala != estado.preferencias.escala {
@@ -424,6 +436,9 @@ fn desenhar_editor(
         projeto: &estado.projeto,
     };
     let mut do_menu = None;
+    // Cantos e frestas entre os painéis: só se sabe onde fica a vista depois
+    // de desenhar tudo, por isso o lugar do fundo é reservado antes.
+    let fundo_da_janela = tela.painter().add(egui::Shape::Noop);
     egui::Panel::top("menus")
         .frame(menu::moldura())
         .show_separator_line(false)
@@ -584,13 +599,13 @@ fn desenhar_editor(
         Painel::Vista => {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::Frame::new()
-                .fill(tema::FUNDO)
+                .fill(tema::paleta().fundo)
                 .inner_margin(egui::Margin::symmetric(6, 4))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let abas = [(Aba::Cena, "Cena"), (Aba::Jogo, "Jogo")];
-                        tema::segmentos(ui, &mut *estado.aba, &abas, tema::DESTAQUE);
+                        tema::segmentos(ui, &mut *estado.aba, &abas, tema::paleta().destaque);
                         if *estado.aba == Aba::Cena {
                             barra::ferramentas(ui, &mut estado.ferramenta);
                         }
@@ -659,6 +674,15 @@ fn desenhar_editor(
                 );
         });
     estado.layout.dock = dock;
+    let zoom = ctx.zoom_factor();
+    let vista = estado.area.0.map(|a| {
+        egui::Rect::from_min_max(
+            (a.min.to_vec2() / zoom).to_pos2(),
+            (a.max.to_vec2() / zoom).to_pos2(),
+        )
+    });
+    let em_volta = paineis::em_volta(ctx.viewport_rect(), vista);
+    tela.painter().set(fundo_da_janela, em_volta);
     match pedido_do_codigo {
         Some(script::Pedido::Novo) => {
             let estado = &mut estado;
@@ -847,8 +871,16 @@ fn desenhar_editor(
             Pedido::ApiDosScripts => *estado.janela = janelas::Janela::ApiDosScripts,
             Pedido::Sobre => *estado.janela = janelas::Janela::Sobre,
             Pedido::Preferencias => {
-                let rascunho = estado.preferencias.clone();
+                let mut rascunho = estado.preferencias.clone();
+                rascunho.tema = tema::atual();
                 *estado.janela = janelas::Janela::Preferencias(rascunho);
+            }
+            Pedido::Tema(novo) => {
+                *estado.tema = novo;
+                estado.preferencias.tema = novo;
+                if let Err(erro) = estado.preferencias.gravar() {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                }
             }
             Pedido::Configuracoes => {
                 let rascunho = estado.config.clone();
@@ -905,6 +937,7 @@ fn desenhar_editor(
             if let Err(erro) = novas.gravar() {
                 estado.console.escrever(format!("Erro: {erro}"));
             }
+            *estado.tema = novas.tema;
             *estado.preferencias = novas;
         }
         Some(janelas::Resposta::Configuracoes(nova)) => {

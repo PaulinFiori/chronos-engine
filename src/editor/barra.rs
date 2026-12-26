@@ -36,15 +36,17 @@ pub fn cor_do_modo(modo: Modo) -> Option<Color32> {
 
 /// A barra inteira muda de tom no Play.
 pub fn moldura(modo: Modo) -> egui::Frame {
-    let fundo = cor_do_modo(modo).map_or(tema::BARRA, |cor| tema::BARRA.lerp_to_gamma(cor, 0.3));
+    let fundo = cor_do_modo(modo).map_or(tema::paleta().barra, |cor| {
+        tema::paleta().barra.lerp_to_gamma(cor, 0.3)
+    });
     tema::barra().fill(fundo)
 }
 
 /// Botões de um mesmo assunto, colados num bloco com borda.
 fn grupo(ui: &mut egui::Ui, conteudo: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(tema::BOTAO)
-        .stroke(Stroke::new(1.0, tema::BORDA))
+        .fill(tema::paleta().botao)
+        .stroke(Stroke::new(1.0, tema::paleta().borda))
         .corner_radius(6)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -161,7 +163,7 @@ pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados, cena: &str) -> 
         if ui.available_width() > 140.0 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::Frame::new()
-                    .fill(tema::CARTAO)
+                    .fill(tema::paleta().cartao)
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(10, 3))
                     .show(ui, |ui| ui.label(cena));
@@ -187,8 +189,16 @@ fn selo(ui: &mut egui::Ui, pausado: bool, cor: Color32) {
                 0.65 + 0.35 * (tempo * 4.0).sin() as f32
             };
             let pintor = ui.painter();
-            pintor.circle_filled(area.center(), 4.0, Color32::BLACK.gamma_multiply(brilho));
-            ui.label(egui::RichText::new(texto).strong().color(Color32::BLACK));
+            pintor.circle_filled(
+                area.center(),
+                4.0,
+                tema::ESCURO_SOBRE_COR.gamma_multiply(brilho),
+            );
+            ui.label(
+                egui::RichText::new(texto)
+                    .strong()
+                    .color(tema::ESCURO_SOBRE_COR),
+            );
         });
 }
 
@@ -218,10 +228,18 @@ pub fn ferramentas(ui: &mut egui::Ui, atual: &mut Ferramenta) {
             }
             let marcado = *atual == valor;
             if marcado || resposta.hovered() || resposta.has_focus() {
-                let fundo = if marcado { tema::SELECAO } else { tema::BORDA };
+                let fundo = if marcado {
+                    tema::paleta().selecao
+                } else {
+                    tema::paleta().borda
+                };
                 ui.painter().rect_filled(area, 5.0, fundo);
             }
-            let cor = if marcado { tema::DESTAQUE } else { tema::TEXTO };
+            let cor = if marcado {
+                tema::paleta().destaque
+            } else {
+                tema::paleta().texto
+            };
             desenhar_icone(ui.painter(), area.center(), icone, cor);
             resposta.on_hover_text(nome);
         }
@@ -248,11 +266,15 @@ fn botao_com_icone(
     let (area, resposta) = ui.allocate_exact_size(tamanho, sentido);
     let visual = ui.style().interact(&resposta);
     let (fundo, cor) = match fundo {
-        _ if !ligado => (Color32::TRANSPARENT, tema::FRACO.gamma_multiply(0.6)),
-        Some(fundo) if resposta.hovered() => {
-            (fundo.lerp_to_gamma(Color32::WHITE, 0.15), Color32::WHITE)
-        }
-        Some(fundo) => (fundo, Color32::WHITE),
+        _ if !ligado => (
+            Color32::TRANSPARENT,
+            tema::paleta().fraco.gamma_multiply(0.6),
+        ),
+        Some(fundo) if resposta.hovered() => (
+            fundo.lerp_to_gamma(tema::CLARO_SOBRE_COR, 0.15),
+            tema::CLARO_SOBRE_COR,
+        ),
+        Some(fundo) => (fundo, tema::CLARO_SOBRE_COR),
         None => (visual.weak_bg_fill, visual.fg_stroke.color),
     };
     let pintor = ui.painter();

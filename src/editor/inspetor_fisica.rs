@@ -12,9 +12,6 @@ use crate::{
 };
 
 const ROTULO: f32 = 96.0;
-const EIXO_X: Color32 = Color32::from_rgb(235, 90, 90);
-const EIXO_Y: Color32 = Color32::from_rgb(110, 200, 100);
-const EIXO_Z: Color32 = Color32::from_rgb(95, 150, 240);
 
 /// O que se pediu para mudar; quem aplica é quem chamou.
 pub struct Mudanca {
@@ -110,11 +107,13 @@ pub fn desenhar(
 
     ui.add_space(8.0);
     let largura = ui.available_width();
-    let botao = egui::Button::new(egui::RichText::new("+ Adicionar componente").color(tema::TEXTO))
-        .fill(tema::BOTAO)
-        .stroke(Stroke::new(1.0, tema::BORDA))
-        .corner_radius(6)
-        .min_size(vec2(largura, 28.0));
+    let botao = egui::Button::new(
+        egui::RichText::new("+ Adicionar componente").color(tema::paleta().texto),
+    )
+    .fill(tema::paleta().botao)
+    .stroke(Stroke::new(1.0, tema::paleta().borda))
+    .corner_radius(6)
+    .min_size(vec2(largura, 28.0));
     let (resposta, _) = ui
         .with_layout(
             egui::Layout::top_down_justified(egui::Align::Center),
@@ -135,7 +134,7 @@ pub fn desenhar(
         ui.painter().rect_stroke(
             resposta.rect,
             6.0,
-            Stroke::new(1.0, tema::DESTAQUE),
+            Stroke::new(1.0, tema::paleta().destaque),
             egui::StrokeKind::Inside,
         );
     }
@@ -274,15 +273,19 @@ pub fn botao_remover(ui: &mut egui::Ui) -> bool {
             let sobre = resposta.hovered() || resposta.has_focus();
             let pintor = ui.painter();
             if sobre {
-                pintor.rect_filled(area, 4.0, tema::PERIGO.gamma_multiply(0.16));
+                pintor.rect_filled(area, 4.0, tema::paleta().perigo.gamma_multiply(0.16));
                 pintor.rect_stroke(
                     area,
                     4.0,
-                    Stroke::new(1.0, tema::PERIGO.gamma_multiply(0.6)),
+                    Stroke::new(1.0, tema::paleta().perigo.gamma_multiply(0.6)),
                     egui::StrokeKind::Inside,
                 );
             }
-            let cor = if sobre { tema::PERIGO } else { tema::FRACO };
+            let cor = if sobre {
+                tema::paleta().perigo
+            } else {
+                tema::paleta().fraco
+            };
             let onde = egui::pos2(
                 area.center().x - letras.size().x / 2.0,
                 area.center().y - letras.size().y / 2.0,
@@ -300,7 +303,7 @@ fn rotulo(ui: &mut egui::Ui, texto: &str, largura: f32) {
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.set_min_width(largura);
-            ui.label(egui::RichText::new(texto).color(tema::FRACO));
+            ui.label(egui::RichText::new(texto).color(tema::paleta().fraco));
         },
     );
 }
@@ -321,9 +324,9 @@ fn vetor(ui: &mut egui::Ui, texto: &str, v: &mut (f32, f32, f32)) {
     let desenhar_campos = |ui: &mut egui::Ui, v: &mut (f32, f32, f32)| {
         let largura = ((ui.available_width() - 48.0) / 3.0).max(36.0);
         let eixos = [
-            ("X", &mut v.0, EIXO_X),
-            ("Y", &mut v.1, EIXO_Y),
-            ("Z", &mut v.2, EIXO_Z),
+            ("X", &mut v.0, tema::paleta().eixo_x),
+            ("Y", &mut v.1, tema::paleta().eixo_y),
+            ("Z", &mut v.2, tema::paleta().eixo_z),
         ];
         for (eixo, valor, cor) in eixos {
             ui.colored_label(cor, eixo);
@@ -335,7 +338,7 @@ fn vetor(ui: &mut egui::Ui, texto: &str, v: &mut (f32, f32, f32)) {
         }
     };
     if texto.chars().count() > 10 {
-        ui.label(egui::RichText::new(texto).color(tema::FRACO));
+        ui.label(egui::RichText::new(texto).color(tema::paleta().fraco));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             desenhar_campos(ui, v);
@@ -355,9 +358,9 @@ fn eixos(ui: &mut egui::Ui, texto: &str, v: &mut (bool, bool, bool)) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let largura = ((ui.available_width() - 8.0) / 3.0).max(28.0);
         for (nome, ligado, cor) in [
-            ("X", &mut v.0, EIXO_X),
-            ("Y", &mut v.1, EIXO_Y),
-            ("Z", &mut v.2, EIXO_Z),
+            ("X", &mut v.0, tema::paleta().eixo_x),
+            ("Y", &mut v.1, tema::paleta().eixo_y),
+            ("Z", &mut v.2, tema::paleta().eixo_z),
         ] {
             if chip(ui, nome, *ligado, cor, largura).clicked() {
                 *ligado = !*ligado;
@@ -379,9 +382,17 @@ fn chip(
     let (fundo, borda, cor_texto) = if ligado {
         (cor_acesa.gamma_multiply(0.22), cor_acesa, cor_acesa)
     } else if sobre {
-        (tema::BOTAO_SOBRE, tema::FRACO, tema::TEXTO)
+        (
+            tema::paleta().botao_sobre,
+            tema::paleta().fraco,
+            tema::paleta().texto,
+        )
     } else {
-        (tema::CAMPO, tema::BORDA, tema::FRACO)
+        (
+            tema::paleta().campo,
+            tema::paleta().borda,
+            tema::paleta().fraco,
+        )
     };
     let pintor = ui.painter();
     pintor.rect_filled(area, 4.0, fundo);
@@ -405,7 +416,7 @@ fn editar_corpo(ui: &mut egui::Ui, corpo: &mut Corpo) {
             (TipoDeCorpo::Cinematico, "Cinemático"),
             (TipoDeCorpo::Estatico, "Estático"),
         ];
-        tema::segmentos(ui, &mut corpo.tipo, &opcoes, tema::DESTAQUE);
+        tema::segmentos(ui, &mut corpo.tipo, &opcoes, tema::paleta().destaque);
     });
     if corpo.tipo != TipoDeCorpo::Dinamico {
         return;
@@ -459,15 +470,25 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
     tema::linha(ui);
     ui.add_space(3.0);
 
-    ui.label(egui::RichText::new("Camada").size(11.5).color(tema::FRACO));
+    ui.label(
+        egui::RichText::new("Camada")
+            .size(11.5)
+            .color(tema::paleta().fraco),
+    );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         let largura = ((ui.available_width() - 21.0) / 8.0).max(20.0);
         for camada in 0..8u8 {
             let ligado = colisor.camada == camada;
-            if chip(ui, &camada.to_string(), ligado, tema::DESTAQUE, largura)
-                .on_hover_text(format!("Definir camada {camada}"))
-                .clicked()
+            if chip(
+                ui,
+                &camada.to_string(),
+                ligado,
+                tema::paleta().destaque,
+                largura,
+            )
+            .on_hover_text(format!("Definir camada {camada}"))
+            .clicked()
             {
                 colisor.camada = camada;
             }
@@ -478,7 +499,7 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
     ui.label(
         egui::RichText::new("Colide com")
             .size(11.5)
-            .color(tema::FRACO),
+            .color(tema::paleta().fraco),
     );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -486,9 +507,15 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
         for camada in 0..8u8 {
             let bit = 1u8 << camada;
             let ligado = colisor.colide_com & bit != 0;
-            if chip(ui, &camada.to_string(), ligado, tema::DESTAQUE, largura)
-                .on_hover_text(format!("Colidir com camada {camada}"))
-                .clicked()
+            if chip(
+                ui,
+                &camada.to_string(),
+                ligado,
+                tema::paleta().destaque,
+                largura,
+            )
+            .on_hover_text(format!("Colidir com camada {camada}"))
+            .clicked()
             {
                 colisor.colide_com ^= bit;
             }

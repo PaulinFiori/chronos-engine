@@ -76,7 +76,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
 | `src/editor/prefab.rs` | Prefabs: criar, comparar cópias e propagar mudanças |
 | `src/editor/historico.rs` | Desfazer e refazer |
-| `src/editor/tema.rs` | Cores, fontes, cartões e botões segmentados |
+| `src/editor/tema.rs` | Temas claro e escuro (`Paleta`), fontes, cartões e botões segmentados |
 | `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas no editor |
 
 ## Dados
@@ -121,6 +121,10 @@ necessidade, e não use esses arquivos como base de testes.
 - Item de menu novo: desenhe em `menu.rs` e atenda o `Pedido` em `editor/mod.rs`.
 - O painel Script guarda o texto na memória: Ctrl+S, Salvar e o Play gravam e
   o motor relê. Arquivo mudado fora não é sobrescrito sem a pessoa escolher.
+- Cor de interface vem de `tema::paleta()` (Editor e Hub), nunca fixa no
+  código: há tema claro e escuro, trocados em tempo real. O que se desenha
+  sobre a vista 3D, escura nos dois, usa `tema::ESCURA`. O código Rhai tem as
+  cores em `realce.rs`. O tema fica em `preferencias.ron` e no `hub.ron`.
 - No egui, uma `ScrollArea` horizontal engole o pedido de rolagem vertical:
   peça a rolagem do lado de fora dela. Campo sem foco perde a seleção.
 - Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem
@@ -300,7 +304,7 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
 `CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_PAINEL=Eventos`,
 `CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_FERRAMENTA=escalar` (ou
-`mover`, `girar`). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
+`mover`, `girar`), `CHRONOS_TEMA=claro` (ou `escuro`; vale também no Hub). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
 arquivo.
 

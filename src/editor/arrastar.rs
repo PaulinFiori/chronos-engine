@@ -52,9 +52,9 @@ pub fn zona(ui: &egui::Ui, area: egui::Rect) -> bool {
 pub fn zona_de<T: Send + Sync + 'static>(ui: &egui::Ui, area: egui::Rect) -> bool {
     let sobre = ui.rect_contains_pointer(area);
     let traco = if sobre {
-        Stroke::new(2.0, tema::DESTAQUE)
+        Stroke::new(2.0, tema::paleta().destaque)
     } else {
-        Stroke::new(1.0, tema::DESTAQUE.gamma_multiply(0.45))
+        Stroke::new(1.0, tema::paleta().destaque.gamma_multiply(0.45))
     };
     ui.painter()
         .rect_stroke(area, 6.0, traco, egui::StrokeKind::Inside);

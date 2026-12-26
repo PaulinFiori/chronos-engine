@@ -227,6 +227,11 @@ pub fn desenhar(
                 Janela::Preferencias(p) => {
                     ui.label(tema::titulo("Preferências"));
                     ui.weak("Valem para o editor, neste computador.");
+                    ui.horizontal(|ui| {
+                        ui.label("Tema");
+                        let destaque = tema::paleta().destaque;
+                        tema::segmentos(ui, &mut p.tema, &tema::Tema::OPCOES, destaque);
+                    });
                     ui.add(egui::Slider::new(&mut p.escala, 0.75..=2.0).text("Escala"));
                     ui.checkbox(&mut p.grade, "Mostrar grade");
                     let faixa = 0.2..=3.0;

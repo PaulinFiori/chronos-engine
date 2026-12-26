@@ -177,37 +177,54 @@ pub fn estilo(ui: &egui::Ui) -> Style {
     let mut estilo = Style::from_egui(ui.style());
     estilo.separator.width = 6.0;
     estilo.separator.extra_interact_width = 2.0;
-    estilo.separator.color_idle = tema::JANELA;
-    estilo.separator.color_hovered = tema::BORDA;
-    estilo.separator.color_dragged = tema::DESTAQUE;
-    estilo.tab_bar.bg_fill = tema::BARRA;
+    estilo.separator.color_idle = tema::paleta().janela;
+    estilo.separator.color_hovered = tema::paleta().borda;
+    estilo.separator.color_dragged = tema::paleta().destaque;
+    estilo.tab_bar.bg_fill = tema::paleta().barra;
     estilo.tab_bar.height = 30.0;
-    estilo.tab_bar.hline_color = tema::BORDA;
-    estilo.tab.tab_body.bg_fill = tema::FUNDO;
+    estilo.tab_bar.hline_color = tema::paleta().borda;
+    estilo.tab.tab_body.bg_fill = tema::paleta().fundo;
     estilo.tab.tab_body.inner_margin = egui::Margin::same(8);
-    estilo.tab.tab_body.stroke = egui::Stroke::new(1.0, tema::BORDA);
+    estilo.tab.tab_body.stroke = egui::Stroke::new(1.0, tema::paleta().borda);
     for aba in [
         &mut estilo.tab.active,
         &mut estilo.tab.focused,
         &mut estilo.tab.active_with_kb_focus,
         &mut estilo.tab.focused_with_kb_focus,
     ] {
-        aba.bg_fill = tema::FUNDO;
-        aba.outline_color = tema::BORDA;
-        aba.text_color = egui::Color32::WHITE;
+        aba.bg_fill = tema::paleta().fundo;
+        aba.outline_color = tema::paleta().borda;
+        aba.text_color = tema::paleta().forte;
     }
     for aba in [
         &mut estilo.tab.inactive,
         &mut estilo.tab.inactive_with_kb_focus,
         &mut estilo.tab.hovered,
     ] {
-        aba.bg_fill = tema::BARRA;
-        aba.outline_color = tema::BARRA;
-        aba.text_color = tema::FRACO;
+        aba.bg_fill = tema::paleta().barra;
+        aba.outline_color = tema::paleta().barra;
+        aba.text_color = tema::paleta().fraco;
     }
-    estilo.tab.hovered.text_color = egui::Color32::WHITE;
-    estilo.overlay.selection_color = tema::DESTAQUE.gamma_multiply(0.35);
+    estilo.tab.hovered.text_color = tema::paleta().forte;
+    estilo.overlay.selection_color = tema::paleta().destaque.gamma_multiply(0.35);
     estilo
+}
+
+/// O fundo da janela em volta da vista, que precisa continuar transparente.
+pub fn em_volta(tudo: egui::Rect, vista: Option<egui::Rect>) -> egui::Shape {
+    let cor = tema::paleta().janela;
+    let pintar = |area| egui::Shape::rect_filled(area, 0.0, cor);
+    let Some(vista) = vista else {
+        return pintar(tudo);
+    };
+    let (mut cima, mut baixo) = (tudo, tudo);
+    cima.max.y = vista.min.y;
+    baixo.min.y = vista.max.y;
+    let meio = egui::Rect::from_x_y_ranges(tudo.x_range(), vista.y_range());
+    let (mut esquerda, mut direita) = (meio, meio);
+    esquerda.max.x = vista.min.x;
+    direita.min.x = vista.max.x;
+    egui::Shape::Vec([cima, baixo, esquerda, direita].map(pintar).to_vec())
 }
 
 /// Liga o `egui_dock` à função que desenha o conteúdo de cada painel.

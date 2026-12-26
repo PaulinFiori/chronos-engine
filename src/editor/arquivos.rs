@@ -5,7 +5,7 @@ use std::{
     time::SystemTime,
 };
 
-use bevy_egui::egui::{self, Color32};
+use bevy_egui::egui;
 
 use super::{arrastar, tema};
 use crate::{
@@ -75,7 +75,7 @@ pub fn desenhar(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Da direita para a esquerda: "Lista" aparece primeiro.
             let modos = [(true, "Grade"), (false, "Lista")];
-            tema::segmentos(ui, grade, &modos, tema::DESTAQUE);
+            tema::segmentos(ui, grade, &modos, tema::paleta().destaque);
         });
     });
     if let Some(aberta) = painel.pasta_aberta.clone() {
@@ -169,7 +169,7 @@ fn arvore(
         let resposta = if item == Some(Item::Pasta) {
             let mut titulo = egui::RichText::new(&nome);
             if marcado {
-                titulo = titulo.strong().color(Color32::WHITE);
+                titulo = titulo.strong().color(tema::paleta().forte);
             }
             egui::CollapsingHeader::new(titulo)
                 .id_salt(&caminho)
@@ -190,7 +190,7 @@ fn arvore(
                 // A etiqueta também vale como parte da linha clicável.
                 let etiqueta = egui::RichText::new("aberta")
                     .small()
-                    .background_color(tema::BOTAO);
+                    .background_color(tema::paleta().botao);
                 resposta.union(ui.add(egui::Label::new(etiqueta).sense(egui::Sense::click())))
             })
             .inner
@@ -300,16 +300,20 @@ fn em_grade(
             });
             let marcado = painel.selecionado.as_ref() == Some(&caminho);
             if marcado || resposta.hovered() || resposta.has_focus() {
-                let fundo = if marcado { tema::SELECAO } else { tema::BOTAO };
+                let fundo = if marcado {
+                    tema::paleta().selecao
+                } else {
+                    tema::paleta().botao
+                };
                 ui.painter().rect_filled(area, 6.0, fundo);
             }
             let centro = area.center_top() + egui::vec2(0.0, 30.0);
             pintar_icone(ui.painter(), centro, Item::de(&caminho), 3.0);
             // A cena aberta fica com o nome na cor de destaque.
             let cor = if caminho == arquivo.caminho {
-                tema::DESTAQUE
+                tema::paleta().destaque
             } else {
-                tema::TEXTO
+                tema::paleta().texto
             };
             let mut texto = egui::text::LayoutJob::simple_singleline(
                 nome.clone(),
@@ -338,23 +342,23 @@ fn icone(ui: &mut egui::Ui, item: Option<Item>) {
 fn pintar_icone(pintor: &egui::Painter, c: egui::Pos2, item: Option<Item>, escala: f32) {
     let p = |x: f32, y: f32| c + egui::vec2(x, y) * escala;
     if item == Some(Item::Material) {
-        pintor.circle_filled(c, 5.5 * escala, Color32::from_rgb(178, 108, 214));
+        pintor.circle_filled(c, 5.5 * escala, tema::paleta().material);
         return;
     }
     if item == Some(Item::Pasta) {
         let aba = egui::Rect::from_min_max(p(-6.0, -5.0), p(-1.0, -2.0));
         let corpo = egui::Rect::from_min_max(p(-6.0, -3.5), p(6.0, 5.0));
-        pintor.rect_filled(aba, escala, tema::FRACO);
-        pintor.rect_filled(corpo, escala, tema::FRACO);
+        pintor.rect_filled(aba, escala, tema::paleta().fraco);
+        pintor.rect_filled(corpo, escala, tema::paleta().fraco);
         return;
     }
     // Uma folha com o canto dobrado; a cor diz se é cena ou script.
     let cor = match item {
-        Some(Item::Cena) => tema::DESTAQUE,
-        Some(Item::Script) => Color32::from_rgb(120, 196, 110),
-        Some(Item::Prefab) => tema::PREFAB,
-        Some(Item::Modelo) => Color32::from_rgb(90, 200, 200),
-        _ => tema::FRACO,
+        Some(Item::Cena) => tema::paleta().destaque,
+        Some(Item::Script) => tema::paleta().sucesso,
+        Some(Item::Prefab) => tema::paleta().prefab,
+        Some(Item::Modelo) => tema::paleta().modelo,
+        _ => tema::paleta().fraco,
     };
     let traco = egui::Stroke::new(1.2 * escala.sqrt(), cor);
     let folha = vec![

@@ -23,6 +23,7 @@ use bevy_egui::{
 };
 
 use dados::{AoAbrir, Lista, agora};
+use tema::Tema;
 
 const LARGURA_MENU: f32 = 220.0;
 const LARGURA_MAXIMA: f32 = 960.0;
@@ -52,6 +53,8 @@ struct Hub {
     lista: Lista,
     arquivo: PathBuf,
     aba: Aba,
+    /// O gravado, ou o de `CHRONOS_TEMA` até trocarem.
+    tema: Tema,
     busca: String,
     janela: Janela,
     /// Erro ou notícia da última ação.
@@ -75,6 +78,7 @@ impl Hub {
             _ => Aba::Projetos,
         };
         Self {
+            tema: Tema::do_ambiente().unwrap_or(lista.tema),
             lista,
             arquivo,
             aba,
@@ -137,7 +141,6 @@ fn main() {
         ..default()
     }))
     .add_plugins(EguiPlugin::default())
-    .insert_resource(ClearColor(Color::srgb_u8(20, 22, 26)))
     .insert_resource(Hub::carregar())
     .add_systems(Startup, |mut commands: Commands| {
         commands.spawn(Camera2d);
@@ -208,13 +211,17 @@ fn desenhar(
     mut janela: Single<&mut Window>,
     mut sair: MessageWriter<AppExit>,
     mut preparado: Local<bool>,
+    mut fundo: ResMut<ClearColor>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     if !*preparado {
-        tema::aplicar(ctx);
+        aplicar_tema(ctx, hub.tema, &mut fundo);
         *preparado = true;
         // As fontes novas só valem no quadro seguinte.
         return Ok(());
+    }
+    if hub.tema != tema::atual() {
+        aplicar_tema(ctx, hub.tema, &mut fundo);
     }
     let mut tela = egui::Ui::new(
         ctx.clone(),
@@ -228,13 +235,13 @@ fn desenhar(
         egui::Panel::bottom("mensagem")
             .frame(
                 egui::Frame::new()
-                    .fill(tema::BARRA)
-                    .stroke(Stroke::new(1.0, tema::BORDA))
+                    .fill(tema::paleta().barra)
+                    .stroke(Stroke::new(1.0, tema::paleta().borda))
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(&mut tela, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(tema::DESTAQUE, &hub.mensagem);
+                    ui.colored_label(tema::paleta().destaque, &hub.mensagem);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tema::botao_fechar(ui, 20.0, "Fechar aviso").clicked() {
                             hub.mensagem.clear();
@@ -248,15 +255,15 @@ fn desenhar(
         .exact_size(LARGURA_MENU)
         .frame(
             egui::Frame::new()
-                .fill(tema::BARRA)
-                .stroke(Stroke::new(1.0, tema::BORDA))
+                .fill(tema::paleta().barra)
+                .stroke(Stroke::new(1.0, tema::paleta().borda))
                 .inner_margin(egui::Margin::symmetric(14, 16)),
         )
         .show(&mut tela, |ui| barra_lateral(ui, &mut hub));
 
     let mut abrir = None;
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(tema::JANELA))
+        .frame(egui::Frame::new().fill(tema::paleta().janela))
         .show(&mut tela, |ui| match hub.aba {
             Aba::Projetos => abrir = projetos(ui, &mut hub),
             Aba::Editores => editores(ui, &mut hub),
@@ -274,6 +281,13 @@ fn desenhar(
     Ok(())
 }
 
+/// Aplica as cores na interface e no fundo da janela.
+fn aplicar_tema(ctx: &egui::Context, tema: Tema, fundo: &mut ClearColor) {
+    tema::aplicar(ctx, tema);
+    let [r, g, b, _] = tema::paleta().janela.to_array();
+    fundo.0 = Color::srgb_u8(r, g, b);
+}
+
 fn barra_lateral(ui: &mut egui::Ui, hub: &mut Hub) {
     // Identidade Chronos Hub no topo da lateral.
     ui.horizontal(|ui| {
@@ -283,9 +297,9 @@ fn barra_lateral(ui: &mut egui::Ui, hub: &mut Hub) {
         ui.label(
             egui::RichText::new("CHRONOS")
                 .font(tema::fonte_forte(15.0))
-                .color(Color32::from_rgb(236, 238, 244)),
+                .color(tema::paleta().titulo),
         );
-        tema::selo(ui, "HUB", tema::SELECAO, tema::DESTAQUE);
+        tema::selo(ui, "HUB", tema::paleta().selecao, tema::paleta().destaque);
     });
     ui.add_space(12.0);
     tema::linha(ui);
@@ -313,9 +327,9 @@ fn barra_lateral(ui: &mut egui::Ui, hub: &mut Hub) {
 
     // Empurra as preferências para o rodapé da barra lateral.
     let rodape = if hub.lista.padrao.is_empty() {
-        76.0
+        134.0
     } else {
-        98.0
+        156.0
     };
     let sobra = (ui.available_height() - rodape).max(16.0);
     ui.add_space(sobra);
@@ -323,9 +337,25 @@ fn barra_lateral(ui: &mut egui::Ui, hub: &mut Hub) {
     tema::linha(ui);
     ui.add_space(10.0);
     ui.label(
+        egui::RichText::new("Tema")
+            .size(11.5)
+            .color(tema::paleta().fraco),
+    );
+    ui.add_space(4.0);
+    let mut escolhido = hub.tema;
+    ui.horizontal(|ui| {
+        tema::segmentos(ui, &mut escolhido, &Tema::OPCOES, tema::paleta().destaque);
+    });
+    if escolhido != hub.tema {
+        hub.tema = escolhido;
+        hub.lista.tema = escolhido;
+        hub.gravar();
+    }
+    ui.add_space(10.0);
+    ui.label(
         egui::RichText::new("Ao abrir um projeto")
             .size(11.5)
-            .color(tema::FRACO),
+            .color(tema::paleta().fraco),
     );
     ui.add_space(4.0);
     let mut ao_abrir = hub.lista.ao_abrir;
@@ -334,7 +364,7 @@ fn barra_lateral(ui: &mut egui::Ui, hub: &mut Hub) {
         (AoAbrir::Fechar, "Fechar"),
     ];
     ui.horizontal(|ui| {
-        tema::segmentos(ui, &mut ao_abrir, &opcoes, tema::DESTAQUE);
+        tema::segmentos(ui, &mut ao_abrir, &opcoes, tema::paleta().destaque);
     });
     if ao_abrir != hub.lista.ao_abrir {
         hub.lista.ao_abrir = ao_abrir;
@@ -346,7 +376,7 @@ fn barra_lateral(ui: &mut egui::Ui, hub: &mut Hub) {
             egui::RichText::new(format!("Editor padrão: v{}", hub.lista.padrao))
                 .monospace()
                 .size(11.0)
-                .color(tema::FRACO),
+                .color(tema::paleta().fraco),
         );
     }
 }
@@ -369,21 +399,25 @@ fn item_menu(
     let sobre = resposta.hovered() || resposta.has_focus();
     let pintor = ui.painter();
     if ativo {
-        pintor.rect_filled(area, 6.0, tema::SELECAO);
+        pintor.rect_filled(area, 6.0, tema::paleta().selecao);
         let barra =
             egui::Rect::from_min_size(area.min + vec2(0.0, 5.0), vec2(2.5, area.height() - 10.0));
-        pintor.rect_filled(barra, 1.5, tema::DESTAQUE);
+        pintor.rect_filled(barra, 1.5, tema::paleta().destaque);
     } else if sobre {
-        pintor.rect_filled(area, 6.0, tema::CARTAO);
+        pintor.rect_filled(area, 6.0, tema::paleta().cartao);
     }
 
-    let cor_icone = if ativo { tema::DESTAQUE } else { tema::FRACO };
-    let cor_texto = if ativo {
-        Color32::from_rgb(240, 242, 248)
-    } else if sobre {
-        tema::TEXTO
+    let cor_icone = if ativo {
+        tema::paleta().destaque
     } else {
-        tema::FRACO
+        tema::paleta().fraco
+    };
+    let cor_texto = if ativo {
+        tema::paleta().titulo
+    } else if sobre {
+        tema::paleta().texto
+    } else {
+        tema::paleta().fraco
     };
     desenhar_icone_menu(
         pintor,
@@ -409,11 +443,15 @@ fn item_menu(
         vec2(pill_w, 18.0),
     );
     let fundo_pill = if ativo {
-        tema::DESTAQUE.gamma_multiply(0.22)
+        tema::paleta().destaque.gamma_multiply(0.22)
     } else {
-        tema::CAMPO
+        tema::paleta().campo
     };
-    let cor_num = if ativo { tema::DESTAQUE } else { tema::FRACO };
+    let cor_num = if ativo {
+        tema::paleta().destaque
+    } else {
+        tema::paleta().fraco
+    };
     pintor.rect_filled(pill, 9.0, fundo_pill);
     pintor.galley(
         pos2(
@@ -427,10 +465,16 @@ fn item_menu(
 }
 
 fn icone_marca(pintor: &egui::Painter, c: egui::Pos2) {
-    pintor.circle_stroke(c, 8.5, Stroke::new(1.6, tema::DESTAQUE));
-    pintor.line_segment([c, c + vec2(0.0, -4.5)], Stroke::new(1.6, tema::DESTAQUE));
-    pintor.line_segment([c, c + vec2(4.0, 2.0)], Stroke::new(1.5, tema::TEXTO));
-    pintor.circle_filled(c, 1.5, tema::DESTAQUE);
+    pintor.circle_stroke(c, 8.5, Stroke::new(1.6, tema::paleta().destaque));
+    pintor.line_segment(
+        [c, c + vec2(0.0, -4.5)],
+        Stroke::new(1.6, tema::paleta().destaque),
+    );
+    pintor.line_segment(
+        [c, c + vec2(4.0, 2.0)],
+        Stroke::new(1.5, tema::paleta().texto),
+    );
+    pintor.circle_filled(c, 1.5, tema::paleta().destaque);
 }
 
 fn desenhar_icone_menu(pintor: &egui::Painter, c: egui::Pos2, icone: IconeMenu, cor: Color32) {
@@ -489,9 +533,13 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                 ui.label(
                     egui::RichText::new("Projetos")
                         .font(tema::fonte_forte(20.0))
-                        .color(Color32::from_rgb(238, 240, 245)),
+                        .color(tema::paleta().titulo),
                 );
-                ui.label(egui::RichText::new(subtitulo).size(12.0).color(tema::FRACO));
+                ui.label(
+                    egui::RichText::new(subtitulo)
+                        .size(12.0)
+                        .color(tema::paleta().fraco),
+                );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let tem_editor = !hub.lista.editores.is_empty();
@@ -565,7 +613,7 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                     let alerta = if resumo.sumiu {
                         Some((
                             "A pasta do projeto não foi encontrada.".to_string(),
-                            tema::PERIGO,
+                            tema::paleta().perigo,
                         ))
                     } else if editor.is_none() {
                         let msg = if resumo.versao.is_empty() {
@@ -573,7 +621,7 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                         } else {
                             format!("O editor {} não está instalado.", resumo.versao)
                         };
-                        Some((msg, tema::DESTAQUE))
+                        Some((msg, tema::paleta().destaque))
                     } else {
                         None
                     };
@@ -591,9 +639,9 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                                     .map(|c| c.to_uppercase().to_string())
                                     .unwrap_or_else(|| "P".into());
                                 let cor_emblema = if resumo.sumiu {
-                                    tema::PERIGO
+                                    tema::paleta().perigo
                                 } else {
-                                    tema::DESTAQUE
+                                    tema::paleta().destaque
                                 };
                                 emblema(ui, &inicial, cor_emblema);
                                 ui.add_space(6.0);
@@ -604,18 +652,23 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                                         ui.label(
                                             egui::RichText::new(&resumo.nome)
                                                 .font(tema::fonte_forte(14.5))
-                                                .color(Color32::from_rgb(236, 238, 244)),
+                                                .color(tema::paleta().titulo),
                                         );
                                         let quando =
                                             dados::ha_quanto_tempo(projeto.aberto, agora());
-                                        tema::selo(ui, &quando, tema::BOTAO, tema::FRACO);
+                                        tema::selo(
+                                            ui,
+                                            &quando,
+                                            tema::paleta().botao,
+                                            tema::paleta().fraco,
+                                        );
                                     });
                                     ui.add_space(2.0);
                                     ui.label(
                                         egui::RichText::new(&caminho_str)
                                             .monospace()
                                             .size(11.5)
-                                            .color(tema::FRACO),
+                                            .color(tema::paleta().fraco),
                                     );
                                     if let Some((msg, cor)) = &alerta {
                                         ui.add_space(3.0);
@@ -713,9 +766,13 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
                 ui.label(
                     egui::RichText::new("Editores")
                         .font(tema::fonte_forte(20.0))
-                        .color(Color32::from_rgb(238, 240, 245)),
+                        .color(tema::paleta().titulo),
                 );
-                ui.label(egui::RichText::new(subtitulo).size(12.0).color(tema::FRACO));
+                ui.label(
+                    egui::RichText::new(subtitulo)
+                        .size(12.0)
+                        .color(tema::paleta().fraco),
+                );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if tema::botao_destaque(ui, "+ Adicionar editor", true).clicked() {
@@ -752,7 +809,11 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                let cor = if existe { tema::DESTAQUE } else { tema::PERIGO };
+                                let cor = if existe {
+                                    tema::paleta().destaque
+                                } else {
+                                    tema::paleta().perigo
+                                };
                                 emblema(ui, "C", cor);
                                 ui.add_space(6.0);
                                 ui.vertical(|ui| {
@@ -763,10 +824,15 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
                                                 editor.versao
                                             ))
                                             .font(tema::fonte_forte(14.5))
-                                            .color(Color32::from_rgb(236, 238, 244)),
+                                            .color(tema::paleta().titulo),
                                         );
                                         if e_padrao {
-                                            tema::selo(ui, "Padrão", tema::SELECAO, tema::DESTAQUE);
+                                            tema::selo(
+                                                ui,
+                                                "Padrão",
+                                                tema::paleta().selecao,
+                                                tema::paleta().destaque,
+                                            );
                                         }
                                     });
                                     ui.add_space(2.0);
@@ -776,12 +842,12 @@ fn editores(ui: &mut egui::Ui, hub: &mut Hub) {
                                         )
                                         .monospace()
                                         .size(11.5)
-                                        .color(tema::FRACO),
+                                        .color(tema::paleta().fraco),
                                     );
                                     if !existe {
                                         ui.add_space(3.0);
                                         ui.colored_label(
-                                            tema::PERIGO,
+                                            tema::paleta().perigo,
                                             "O executável não foi encontrado.",
                                         );
                                     }
@@ -845,7 +911,7 @@ fn emblema(ui: &mut egui::Ui, letra: &str, cor: Color32) {
 
 fn estado_vazio(ui: &mut egui::Ui, titulo: &str, descricao: &str) {
     let resp = egui::Frame::new()
-        .fill(tema::FUNDO)
+        .fill(tema::paleta().fundo)
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(24, 32))
         .show(ui, |ui| {
@@ -854,10 +920,10 @@ fn estado_vazio(ui: &mut egui::Ui, titulo: &str, descricao: &str) {
                 ui.label(
                     egui::RichText::new(titulo)
                         .font(tema::fonte_forte(15.0))
-                        .color(tema::TEXTO),
+                        .color(tema::paleta().texto),
                 );
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(descricao).color(tema::FRACO));
+                ui.label(egui::RichText::new(descricao).color(tema::paleta().fraco));
             });
         })
         .response;
@@ -879,19 +945,21 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     ui.label(
                         egui::RichText::new("Novo projeto")
                             .font(tema::fonte_forte(16.0))
-                            .color(Color32::from_rgb(238, 240, 245)),
+                            .color(tema::paleta().titulo),
                     );
                     ui.add_space(8.0);
                     tema::linha(ui);
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Nome").color(tema::FRACO));
+                    ui.label(egui::RichText::new("Nome").color(tema::paleta().fraco));
                     campo(ui, nome, "Meu Jogo");
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Criar dentro da pasta").color(tema::FRACO));
+                    ui.label(
+                        egui::RichText::new("Criar dentro da pasta").color(tema::paleta().fraco),
+                    );
                     campo(ui, onde, "~/Jogos");
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Editor").color(tema::FRACO));
+                        ui.label(egui::RichText::new("Editor").color(tema::paleta().fraco));
                         egui::ComboBox::from_id_salt("versao-nova")
                             .selected_text(format!("v{versao}"))
                             .show_ui(ui, |ui| {
@@ -910,14 +978,14 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     ui.label(
                         egui::RichText::new("Adicionar projeto")
                             .font(tema::fonte_forte(16.0))
-                            .color(Color32::from_rgb(238, 240, 245)),
+                            .color(tema::paleta().titulo),
                     );
                     ui.add_space(8.0);
                     tema::linha(ui);
                     ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new("Pasta do projeto (a que contém assets/)")
-                            .color(tema::FRACO),
+                            .color(tema::paleta().fraco),
                     );
                     campo(ui, caminho, "~/Jogos/MeuJogo");
                     "Adicionar"
@@ -926,14 +994,14 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     ui.label(
                         egui::RichText::new("Adicionar editor")
                             .font(tema::fonte_forte(16.0))
-                            .color(Color32::from_rgb(238, 240, 245)),
+                            .color(tema::paleta().titulo),
                     );
                     ui.add_space(8.0);
                     tema::linha(ui);
                     ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new("Pasta instalada ou executável do editor")
-                            .color(tema::FRACO),
+                            .color(tema::paleta().fraco),
                     );
                     campo(ui, caminho, "~/Chronos/0.1.0");
                     "Adicionar"
@@ -942,7 +1010,7 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
             };
             if !hub.mensagem.is_empty() {
                 ui.add_space(6.0);
-                ui.colored_label(tema::PERIGO, &hub.mensagem);
+                ui.colored_label(tema::paleta().perigo, &hub.mensagem);
             }
             ui.add_space(14.0);
             tema::linha(ui);

@@ -7,7 +7,7 @@ use std::{
 };
 
 use bevy_egui::egui::{
-    self, Color32, FontId, Key, Modifiers,
+    self, FontId, Key, Modifiers,
     text::{CCursor, CCursorRange, CharIndex, LayoutJob, TextFormat},
 };
 
@@ -15,8 +15,6 @@ use super::{completar, realce, tema};
 use crate::{console::Console, projeto::Projeto, scripts::Parada};
 
 const RECUO: &str = "    ";
-const ERRO: Color32 = Color32::from_rgb(255, 110, 100);
-const PARADO: Color32 = Color32::from_rgb(255, 214, 90);
 
 struct Documento {
     caminho: PathBuf,
@@ -379,7 +377,7 @@ impl Editor {
             .size_range(160.0..=420.0)
             .frame(tema::cartao())
             .show(ui, |ui| {
-                ui.colored_label(PARADO, titulo);
+                ui.colored_label(tema::paleta().parado, titulo);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Voltar (F9)").clicked() {
                         andar = Some((false, false));
@@ -552,7 +550,7 @@ impl Editor {
             } else {
                 "O arquivo foi excluído."
             };
-            ui.colored_label(tema::DESTAQUE, aviso);
+            ui.colored_label(tema::paleta().destaque, aviso);
             let texto = if existe { "Usar o do disco" } else { "Fechar" };
             descartar = ui.button(texto).clicked();
             manter = ui.button("Gravar o meu").clicked();
@@ -673,7 +671,7 @@ impl Editor {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if let Some((linha, erro)) = &documento.erro {
                         let texto = format!("Linha {linha}: {erro}");
-                        let texto = egui::RichText::new(texto).color(ERRO);
+                        let texto = egui::RichText::new(texto).color(tema::paleta().erro);
                         ui.add(egui::Label::new(texto).truncate());
                     }
                 });
@@ -854,7 +852,7 @@ impl Editor {
                                 let de = saida.galley.pos_from_cursor(cursor_em(a));
                                 let ate = saida.galley.pos_from_cursor(cursor_em(b));
                                 let area = de.union(ate).translate(saida.galley_pos.to_vec2());
-                                let cor = tema::DESTAQUE.gamma_multiply(0.3);
+                                let cor = tema::paleta().destaque.gamma_multiply(0.3);
                                 ui.painter().rect_filled(area, 2.0, cor);
                             }
                             // Números e faixas vão fora do recorte horizontal.
@@ -872,16 +870,24 @@ impl Editor {
                                 let com_erro =
                                     documento.erro.as_ref().is_some_and(|e| e.0 == numero);
                                 if linha_parada == Some(numero) {
-                                    pintor.rect_filled(faixa, 0.0, PARADO.gamma_multiply(0.22));
+                                    pintor.rect_filled(
+                                        faixa,
+                                        0.0,
+                                        tema::paleta().parado.gamma_multiply(0.22),
+                                    );
                                 } else if com_erro {
-                                    pintor.rect_filled(faixa, 0.0, ERRO.gamma_multiply(0.18));
+                                    pintor.rect_filled(
+                                        faixa,
+                                        0.0,
+                                        tema::paleta().erro.gamma_multiply(0.18),
+                                    );
                                 } else if linha_do_cursor == Some(numero) {
-                                    let cor = Color32::from_white_alpha(8);
+                                    let cor = tema::paleta().linha_do_cursor;
                                     pintor.rect_filled(faixa, 0.0, cor);
                                 }
                                 if pontos.contains(&numero) {
                                     let centro = egui::pos2(margem.min.x + 7.0, area.center().y);
-                                    pintor.circle_filled(centro, 4.5, ERRO);
+                                    pintor.circle_filled(centro, 4.5, tema::paleta().erro);
                                 }
                                 if ligadas.contains(&numero) {
                                     pintor.text(
@@ -889,7 +895,7 @@ impl Editor {
                                         egui::Align2::CENTER_CENTER,
                                         "»",
                                         fonte.clone(),
-                                        Color32::from_rgb(120, 196, 110),
+                                        tema::paleta().sucesso,
                                     );
                                 }
                                 if margem_clicada.clicked()
@@ -904,7 +910,11 @@ impl Editor {
                                     egui::Align2::RIGHT_CENTER,
                                     numero,
                                     fonte.clone(),
-                                    if com_erro { ERRO } else { tema::FRACO },
+                                    if com_erro {
+                                        tema::paleta().erro
+                                    } else {
+                                        tema::paleta().fraco
+                                    },
                                 );
                             }
                         });

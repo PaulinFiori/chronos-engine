@@ -2,7 +2,7 @@
 //! a qualquer distância, e clicáveis.
 
 use bevy::prelude::*;
-use bevy_egui::egui::{self, Color32, Stroke};
+use bevy_egui::egui::{self, Stroke};
 
 use super::{Objetos, hierarquia, tema};
 use crate::cena::{Limites, Tipo};
@@ -65,11 +65,11 @@ pub fn desenhar(
             continue;
         };
         let cor = if marcado(icone.entidade) {
-            tema::DESTAQUE
+            tema::ESCURA.destaque
         } else {
-            tema::TEXTO
+            tema::ESCURA.texto
         };
-        let fundo = Color32::from_rgba_unmultiplied(20, 22, 26, 200);
+        let fundo = tema::ESCURA.janela.gamma_multiply(0.8);
         pintor.circle(icone.onde, RAIO, fundo, Stroke::new(1.0, cor));
         hierarquia::icone(pintor, icone.onde, item.4, cor);
     }

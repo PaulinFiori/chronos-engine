@@ -179,14 +179,14 @@ struct Item<'a> {
 /// Faixa acima da árvore enquanto houver o que salvar.
 fn aviso_de_nao_salvo(ui: &mut egui::Ui) {
     egui::Frame::new()
-        .fill(tema::SELECAO)
-        .stroke(egui::Stroke::new(1.0, tema::DESTAQUE))
+        .fill(tema::paleta().selecao)
+        .stroke(egui::Stroke::new(1.0, tema::paleta().destaque))
         .corner_radius(5)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.colored_label(tema::DESTAQUE, "Não salvo");
+                ui.colored_label(tema::paleta().destaque, "Não salvo");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("Ctrl+S salva");
                 });
@@ -229,9 +229,10 @@ fn ramo(
             let linha = linha(ui, item.nome, item.tipo, marcado, item.de_prefab);
             if item.alterado {
                 let onde = linha.rect.right_center() - egui::vec2(10.0, 0.0);
-                ui.painter().circle_filled(onde, 3.5, tema::DESTAQUE);
+                ui.painter()
+                    .circle_filled(onde, 3.5, tema::paleta().destaque);
             }
-            let traco = egui::Stroke::new(1.0, tema::BORDA);
+            let traco = egui::Stroke::new(1.0, tema::paleta().borda);
             let fim = linha.rect.left() - 1.0;
             if !ramo_aberto {
                 ui.painter().hline(guia..=fim, linha.rect.center().y, traco);
@@ -243,7 +244,7 @@ fn ramo(
             linha.dnd_set_drag_payload(item.entidade);
             if let Some(solto) = linha.dnd_hover_payload::<Entity>() {
                 if *solto != item.entidade {
-                    let borda = egui::Stroke::new(1.0, tema::DESTAQUE);
+                    let borda = egui::Stroke::new(1.0, tema::paleta().destaque);
                     ui.painter()
                         .rect_stroke(linha.rect, 4.0, borda, egui::StrokeKind::Inside);
                 }
@@ -302,26 +303,26 @@ fn linha(
     let tamanho = egui::vec2(ui.available_width(), 24.0);
     let (area, resposta) = ui.allocate_exact_size(tamanho, egui::Sense::click_and_drag());
     let fundo = if marcado {
-        tema::SELECAO
+        tema::paleta().selecao
     } else if resposta.hovered() {
-        tema::BOTAO
+        tema::paleta().botao
     } else {
         Color32::TRANSPARENT
     };
     let (cor_texto, cor_icone) = if marcado {
-        (tema::DESTAQUE, tema::DESTAQUE)
+        (tema::paleta().destaque, tema::paleta().destaque)
     } else if de_prefab {
         // Cópias de prefab em azul, como na Unity.
-        (tema::PREFAB, tema::PREFAB)
+        (tema::paleta().prefab, tema::paleta().prefab)
     } else {
-        (tema::TEXTO, tema::FRACO)
+        (tema::paleta().texto, tema::paleta().fraco)
     };
     let fonte = egui::TextStyle::Body.resolve(ui.style());
     let pintor = ui.painter_at(area);
     pintor.rect_filled(area, 4.0, fundo);
     if marcado {
         let faixa = egui::Rect::from_min_size(area.min, egui::vec2(3.0, area.height()));
-        pintor.rect_filled(faixa, 1.0, tema::DESTAQUE);
+        pintor.rect_filled(faixa, 1.0, tema::paleta().destaque);
     }
     icone(
         &pintor,

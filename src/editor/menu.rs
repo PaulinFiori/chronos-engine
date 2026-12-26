@@ -6,7 +6,7 @@ use bevy_egui::egui;
 use super::{
     hierarquia, inspetor_fisica,
     paineis::{Layout, Painel},
-    tema,
+    tema::{self, Tema},
 };
 use crate::{
     cena::Tipo,
@@ -41,6 +41,7 @@ pub enum Pedido {
     ApiDosScripts,
     Sobre,
     Preferencias,
+    Tema(Tema),
     Configuracoes,
     Build,
     FonteDeAudio,
@@ -68,7 +69,7 @@ pub struct Contexto<'a> {
 
 pub fn moldura() -> egui::Frame {
     egui::Frame::new()
-        .fill(tema::JANELA)
+        .fill(tema::paleta().janela)
         .inner_margin(egui::Margin::symmetric(8, 2))
 }
 
@@ -215,6 +216,19 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             item(ui, true, "Ir para Projeto", "", Pedido::MostrarProjeto, s);
             item(ui, true, "Ir para Console", "", Pedido::MostrarConsole, s);
             item(ui, true, "Restaurar layout", "", Pedido::RestaurarLayout, s);
+            ui.separator();
+            for (valor, nome) in Tema::OPCOES {
+                if ui
+                    .radio(
+                        tema::atual() == valor,
+                        format!("Tema {}", nome.to_lowercase()),
+                    )
+                    .clicked()
+                {
+                    *s = Some(Pedido::Tema(valor));
+                    ui.close();
+                }
+            }
         });
         menu(ui, "Ajuda", &mut |ui| {
             item(ui, true, "Documentação", "", Pedido::Documentacao, s);

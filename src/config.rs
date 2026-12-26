@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
+    editor::tema::Tema,
     entrada::{Acao, acoes_iniciais},
     projeto::Projeto,
 };
@@ -91,6 +92,8 @@ pub struct Preferencias {
     pub projeto_em_grade: bool,
     /// Comando do editor externo de scripts; vazio usa o programa padrão do sistema.
     pub editor_externo: String,
+    /// Cores da interface.
+    pub tema: Tema,
 }
 
 impl Default for Preferencias {
@@ -105,6 +108,7 @@ impl Default for Preferencias {
             passo_da_escala: 0.25,
             projeto_em_grade: false,
             editor_externo: String::new(),
+            tema: Tema::default(),
         }
     }
 }

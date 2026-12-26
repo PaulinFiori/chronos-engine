@@ -108,7 +108,7 @@ pub fn desenhar(
             ui.horizontal(|ui| {
                 let (area, _) =
                     ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                hierarquia::icone(ui.painter(), area.center(), &tipo, tema::DESTAQUE);
+                hierarquia::icone(ui.painter(), area.center(), &tipo, tema::paleta().destaque);
                 let mut texto = nome.to_string();
                 let campo = egui::TextEdit::singleline(&mut texto).desired_width(f32::INFINITY);
                 if ui.add(campo).changed() {
@@ -121,7 +121,7 @@ pub fn desenhar(
             }
             if let Some(prefab) = prefab {
                 ui.horizontal(|ui| {
-                    ui.colored_label(tema::PREFAB, format!("Prefab: {}", prefab.arquivo));
+                    ui.colored_label(tema::paleta().prefab, format!("Prefab: {}", prefab.arquivo));
                     if ui
                         .small_button("Desligar")
                         .on_hover_text("Este objeto deixa de acompanhar o prefab")
@@ -252,8 +252,8 @@ pub fn item_script(ui: &mut egui::Ui, arquivo: &str, dica_remover: &str) -> bool
         .unwrap_or(arquivo);
     let pasta = arquivo.strip_suffix(nome).unwrap_or("");
     egui::Frame::new()
-        .fill(tema::CAMPO)
-        .stroke(egui::Stroke::new(1.0, tema::BORDA))
+        .fill(tema::paleta().campo)
+        .stroke(egui::Stroke::new(1.0, tema::paleta().borda))
         .corner_radius(5)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -269,7 +269,11 @@ pub fn item_script(ui: &mut egui::Ui, arquivo: &str, dica_remover: &str) -> bool
                 let sobre = resposta.hovered() || resposta.has_focus();
                 let pintor = ui.painter_at(area_texto);
                 let fonte = egui::TextStyle::Body.resolve(ui.style());
-                let cor_nome = if sobre { tema::DESTAQUE } else { tema::TEXTO };
+                let cor_nome = if sobre {
+                    tema::paleta().destaque
+                } else {
+                    tema::paleta().texto
+                };
                 let x = area_texto.left();
                 let y = area_texto.center().y;
                 let texto_nome = pintor.layout_no_wrap(nome.to_string(), fonte.clone(), cor_nome);
@@ -282,11 +286,11 @@ pub fn item_script(ui: &mut egui::Ui, arquivo: &str, dica_remover: &str) -> bool
                 if !pasta.is_empty() && larg_nome + 14.0 < area_texto.width() {
                     let fonte_menor = egui::FontId::proportional(11.0);
                     let texto_pasta =
-                        pintor.layout_no_wrap(pasta.to_string(), fonte_menor, tema::FRACO);
+                        pintor.layout_no_wrap(pasta.to_string(), fonte_menor, tema::paleta().fraco);
                     pintor.galley(
                         egui::pos2(x + larg_nome + 6.0, y - texto_pasta.size().y / 2.0),
                         texto_pasta,
-                        tema::FRACO,
+                        tema::paleta().fraco,
                     );
                 }
                 if resposta
@@ -317,10 +321,11 @@ pub fn botao_adicionar_script(
     let mut escolhido = None;
     ui.add_space(2.0);
     let largura = ui.available_width();
-    let botao = egui::Button::new(egui::RichText::new("+ Adicionar script").color(tema::TEXTO))
-        .fill(Color32::TRANSPARENT)
-        .stroke(egui::Stroke::NONE)
-        .min_size(egui::vec2(largura, 26.0));
+    let botao =
+        egui::Button::new(egui::RichText::new("+ Adicionar script").color(tema::paleta().texto))
+            .fill(Color32::TRANSPARENT)
+            .stroke(egui::Stroke::NONE)
+            .min_size(egui::vec2(largura, 26.0));
     let (resposta, _) = ui
         .with_layout(
             egui::Layout::top_down_justified(egui::Align::Center),
@@ -345,8 +350,11 @@ pub fn botao_adicionar_script(
         )
         .inner;
     if resposta.hovered() {
-        ui.painter()
-            .rect_filled(resposta.rect, 5.0, tema::SELECAO.gamma_multiply(0.45));
+        ui.painter().rect_filled(
+            resposta.rect,
+            5.0,
+            tema::paleta().selecao.gamma_multiply(0.45),
+        );
     }
     tema::tracejado(
         ui.painter(),
@@ -357,7 +365,7 @@ pub fn botao_adicionar_script(
 }
 
 fn icone_script(pintor: &egui::Painter, c: egui::Pos2) {
-    let cor = Color32::from_rgb(110, 200, 100);
+    let cor = tema::paleta().sucesso;
     let p = |x: f32, y: f32| c + egui::vec2(x, y);
     let traco = egui::Stroke::new(1.3, cor);
     pintor.add(egui::Shape::line(
@@ -462,9 +470,9 @@ pub fn linha_vetor(
             });
         let largura = ((ui.available_width() - 48.0) / 3.0).max(36.0);
         let eixos = [
-            ("X", &mut vetor.x, Color32::from_rgb(235, 90, 90)),
-            ("Y", &mut vetor.y, Color32::from_rgb(110, 200, 100)),
-            ("Z", &mut vetor.z, Color32::from_rgb(95, 150, 240)),
+            ("X", &mut vetor.x, tema::paleta().eixo_x),
+            ("Y", &mut vetor.y, tema::paleta().eixo_y),
+            ("Z", &mut vetor.z, tema::paleta().eixo_z),
         ];
         for (i, (eixo, valor, cor)) in eixos.into_iter().enumerate() {
             ui.colored_label(cor, eixo);
@@ -622,7 +630,7 @@ fn medida(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_width(92.0);
-                ui.label(egui::RichText::new(rotulo).color(tema::FRACO));
+                ui.label(egui::RichText::new(rotulo).color(tema::paleta().fraco));
             },
         );
         let largura = ui.available_width().max(50.0);
