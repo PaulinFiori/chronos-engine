@@ -7,6 +7,7 @@ Planejamento. **Os itens sem marca ainda não existem.**
 3. [Eventos e scripts como no Godot](#3-eventos-e-scripts-como-no-godot)
 4. [MCP: acesso para IAs](#4-mcp-acesso-para-ias)
 5. [Tema claro e escuro](#5-tema-claro-e-escuro)
+6. [Jogos 2D](#6-jogos-2d) (depois do MCP)
 
 ---
 
@@ -281,12 +282,41 @@ dois, sem fechar o editor.
 
 ---
 
+## 6. Jogos 2D
+
+### Objetivo
+
+Fazer também jogos 2D, além dos 3D, com o mesmo editor, os mesmos scripts e o
+mesmo build. Vem **depois do MCP**.
+
+### O que precisa ser feito
+
+- [ ] Escolher 2D ou 3D ao criar o projeto; os projetos atuais continuam 3D.
+- [ ] Câmera ortográfica e vista 2D no editor, com grade e alças no plano.
+- [ ] Sprites, com ordem de desenho (camadas).
+- [ ] Animação de sprites a partir de uma folha de imagens.
+- [ ] Mapa de blocos (tilemap).
+- [ ] Física 2D: corpos, colisores, gatilhos e personagem.
+- [ ] Texto e interface do jogo na tela.
+- [ ] Scripts: o necessário para sprites e física no plano.
+
+### Pontos de atenção
+
+- O formato da cena precisa continuar lendo o atual.
+- Decidir se a física 2D usa o `avian2d` ou o `avian3d` preso a um plano.
+
+**Pronto quando:** dá para montar um jogo 2D simples no editor, dar Play e gerar
+o build.
+
+---
+
 ## Ordem sugerida
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
 2. **Publicar versões** (índice e pacotes), quando se decidir onde.
 
-A posição do MCP nesta ordem está a decidir.
+3. **MCP**.
+4. **Jogos 2D**.
 
 ## A decidir
 
