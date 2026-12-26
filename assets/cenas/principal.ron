@@ -1,0 +1,53 @@
+(
+    objetos: [
+        (
+            nome: "Chao",
+            posicao: (0.0, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Plano(
+                tamanho: 20.0,
+                cor: (72, 255, 147),
+            ),
+        ),
+        (
+            nome: "Jogador",
+            papel: Some(Jogador),
+            posicao: (-2.0, 0.9, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Capsula(
+                raio: 0.4,
+                comprimento: 1.0,
+                cor: (51, 140, 242),
+            ),
+        ),
+        (
+            nome: "Inimigo",
+            papel: Some(Inimigo),
+            posicao: (2.0, 0.9, 0.0),
+            rotacao: (180.0, -25.6714, 180.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Caixa(
+                tamanho: (0.9, 1.8, 0.9),
+                cor: (217, 64, 51),
+            ),
+        ),
+        (
+            nome: "Sol",
+            posicao: (4.0, 8.0, 4.0),
+            rotacao: (-63.4349, 24.0948, 39.2315),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Sol(
+                lux: 10000.0,
+            ),
+        ),
+        (
+            nome: "Camera",
+            posicao: (0.0, 4.0, 9.0),
+            rotacao: (-19.5731, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Camera,
+        ),
+    ],
+)
