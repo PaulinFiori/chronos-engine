@@ -4,7 +4,7 @@
             nome: "Chao",
             posicao: (0.0, 0.0, 0.0),
             rotacao: (0.0, 0.0, 0.0),
-            escala: (1.0, 1.0, 1.0),
+            escala: (1.0, 1.0, 1.3848),
             tipo: Plano(
                 tamanho: 20.0,
                 cor: (72, 255, 147),
