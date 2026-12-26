@@ -8,9 +8,12 @@ use super::*;
 use crate::cena::Tipo;
 use crate::{
     cena::{Instantaneo, NaCena, PedidoDeCena, UsaScripts},
+    config::ConfigDoProjeto,
     console::Console,
-    jogo::{Jogo, JogoPlugin},
+    jogo::{Jogo, JogoPlugin, Modo},
+    logica::{Ligacao, Logica, Valor},
     projeto::Projeto,
+    scripts::Scripts,
 };
 
 fn app(pasta: &str) -> App {
@@ -427,4 +430,193 @@ fn script_controla_o_tempo_com_uma_tecla() {
     assert_eq!(apertar_q(&mut app), 0.3);
     assert_eq!(apertar_q(&mut app), 1.0);
     sem_erros(&app);
+}
+
+fn valor(app: &App, e: Entity, nome: &str) -> i64 {
+    let mundo = app.world().resource::<Mundo>();
+    mundo.estados[&e]
+        .variaveis
+        .get(nome)
+        .and_then(|v| v.as_int().ok())
+        .unwrap_or(-999)
+}
+
+fn nomes(app: &mut App) -> Vec<String> {
+    let mut consulta = app.world_mut().query::<&Name>();
+    let mut nomes: Vec<String> = consulta.iter(app.world()).map(|n| n.to_string()).collect();
+    nomes.sort();
+    nomes
+}
+
+#[test]
+fn iniciar_roda_uma_vez_e_as_variaveis_duram_com_o_valor_do_inspetor() {
+    let mut app = app("variaveis");
+    let a = objeto(&mut app, "A", Vec3::ZERO, Tipo::Vazio, Fisica::default());
+    script(
+        &mut app,
+        a,
+        "v.rhai",
+        "fn variaveis() { #{ passo: 1, vida: faixa(10, 0, 100) } }
+         fn ao_iniciar(obj) { obj.inicios = 1; obj.total = obj.vida; obj }
+         fn atualizar(obj, dt) { obj.total += obj.passo; obj }",
+    );
+    let mut logica = Logica::default();
+    logica.variaveis.insert("passo".into(), Valor::Inteiro(5));
+    app.world_mut().entity_mut(a).insert(logica);
+    jogar(&mut app, 4);
+    sem_erros(&app);
+    let quadros = (valor(&app, a, "total") - 10) / 5;
+    assert!(quadros >= 3, "{quadros}");
+    assert_eq!(valor(&app, a, "inicios"), 1);
+    assert_eq!(valor(&app, a, "vida"), 10);
+}
+
+#[test]
+fn timers_grupos_e_eventos_ligados_chamam_o_alvo() {
+    let mut app = app("eventos");
+    let porta = objeto(
+        &mut app,
+        "Porta",
+        Vec3::ZERO,
+        Tipo::Vazio,
+        Fisica::default(),
+    );
+    let luz = objeto(&mut app, "Luz", Vec3::ZERO, Tipo::Vazio, Fisica::default());
+    script(
+        &mut app,
+        porta,
+        "porta.rhai",
+        "fn ao_iniciar(obj) { depois(0.05, \"abrir\"); a_cada(0.02, \"bater\"); obj.batidas = 0; obj }
+         fn abrir(obj) { emitir(\"abriu\", 7); avisar_grupo(\"lampadas\", \"piscar\"); obj }
+         fn bater(obj) { obj.batidas += 1; if obj.batidas == 3 { cancelar(\"bater\"); } obj }",
+    );
+    script(
+        &mut app,
+        luz,
+        "luz.rhai",
+        "fn ao_iniciar(obj) { obj.piscou = 0; obj.acesa = 0; obj.viu = grupo(\"lampadas\").len; obj }
+         fn acender(obj, quem, forca, valor) { if quem == \"Porta\" { obj.acesa += forca + valor; } obj }
+         fn piscar(obj, quem) { obj.piscou += 1; obj }",
+    );
+    app.world_mut().entity_mut(porta).insert(Logica {
+        eventos: vec![Ligacao {
+            evento: "abriu".into(),
+            alvo: "Luz".into(),
+            funcao: "acender".into(),
+            args: vec![Valor::Inteiro(100)],
+        }],
+        ..default()
+    });
+    app.world_mut().entity_mut(luz).insert(Logica {
+        grupos: vec!["lampadas".into()],
+        ..default()
+    });
+    jogar(&mut app, 30);
+    sem_erros(&app);
+    assert_eq!(valor(&app, luz, "acesa"), 107);
+    assert_eq!(valor(&app, luz, "piscou"), 1);
+    assert_eq!(valor(&app, luz, "viu"), 1);
+    assert_eq!(valor(&app, porta, "batidas"), 3);
+}
+
+#[test]
+fn script_cria_e_destroi_objetos_com_fisica() {
+    let mut app = app("criar");
+    chao(&mut app);
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    std::fs::write(
+        raiz.join("bola.ron"),
+        "(objetos: [(nome: \"Bola\", tipo: Esfera(raio: 0.5, cor: (0,0,0)),
+            fisica: Some((corpo: Some(()), colisores: [(forma: Esfera(raio: 0.5))])))])",
+    )
+    .unwrap();
+    let dono = objeto(&mut app, "Dono", Vec3::ZERO, Tipo::Vazio, Fisica::default());
+    script(
+        &mut app,
+        dono,
+        "dono.rhai",
+        "fn ao_iniciar(obj) { criar(\"bola.ron\", 0, 3, 0); obj.nome2 = criar(\"bola.ron\", 4.0, 3.0, 0.0); depois(0.5, \"limpar\"); obj }
+         fn limpar(obj) { destruir(\"bola 2\"); obj }",
+    );
+    jogar(&mut app, 10);
+    sem_erros(&app);
+    assert_eq!(nomes(&mut app), ["Chao", "Dono", "bola", "bola 2"]);
+    let mut consulta = app.world_mut().query::<(Entity, &Name)>();
+    let bola = consulta
+        .iter(app.world())
+        .find(|(_, n)| n.as_str() == "bola")
+        .unwrap()
+        .0;
+    jogar(&mut app, 80);
+    sem_erros(&app);
+    assert_eq!(nomes(&mut app), ["Chao", "Dono", "bola"]);
+    // O criado ganhou corpo, caiu e parou no chão.
+    let y = posicao(&app, bola).y;
+    assert!((y - 0.5).abs() < 0.1, "{y}");
+}
+
+#[test]
+fn acao_do_mapa_de_entrada_dispara_o_evento() {
+    let mut app = app("acao");
+    app.insert_resource(ConfigDoProjeto::default());
+    let a = objeto(&mut app, "A", Vec3::ZERO, Tipo::Vazio, Fisica::default());
+    script(
+        &mut app,
+        a,
+        "a.rhai",
+        "fn ao_iniciar(obj) { obj.pulos = 0; obj.segurando = 0; obj }
+         fn atualizar(obj, dt, jogo) { if jogo.acao.pular { obj.segurando = 1; } obj }
+         fn pular(obj, quem) { obj.pulos += 1; obj }",
+    );
+    app.world_mut().entity_mut(a).insert(Logica {
+        eventos: vec![Ligacao {
+            evento: "ao_apertar:pular".into(),
+            alvo: String::new(),
+            funcao: "pular".into(),
+            args: Vec::new(),
+        }],
+        ..default()
+    });
+    jogar(&mut app, 2);
+    app.world_mut().resource_mut::<Jogo>().teclado_livre = true;
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    jogar(&mut app, 1);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    jogar(&mut app, 3);
+    sem_erros(&app);
+    assert_eq!(valor(&app, a, "segurando"), 1);
+    assert_eq!(valor(&app, a, "pulos"), 1);
+}
+
+#[test]
+fn ponto_de_parada_pausa_o_jogo_e_guarda_os_passos() {
+    let mut app = app("parada");
+    let a = objeto(&mut app, "A", Vec3::ZERO, Tipo::Vazio, Fisica::default());
+    script(
+        &mut app,
+        a,
+        "p.rhai",
+        "fn dobro(n) {\n    n * 2\n}\nfn atualizar(obj, dt) {\n    let a = 1;\n    let b = dobro(a);\n    obj.x = b;\n    obj\n}",
+    );
+    app.world()
+        .resource::<Scripts>()
+        .definir_pontos([("p.rhai".to_string(), [6].into())].into());
+    jogar(&mut app, 3);
+    sem_erros(&app);
+    assert_eq!(app.world().resource::<Jogo>().modo, Modo::Pausado);
+    let parada = app.world().resource::<Scripts>().parada().unwrap();
+    assert_eq!(parada.objeto, "A");
+    let linhas: Vec<usize> = parada.passos.iter().map(|p| p.linha).collect();
+    assert_eq!(linhas, [6, 2, 7, 8]);
+    assert!(parada.passos[1].nivel > parada.passos[0].nivel);
+    assert!(
+        parada.passos[2]
+            .variaveis
+            .contains(&("b".into(), "2".into()))
+    );
+    assert_eq!(posicao(&app, a).x, 2.0);
 }

@@ -15,6 +15,7 @@ use crate::{
     audio::Audio,
     config::ConfigDoProjeto,
     fisica::Fisica,
+    logica::Logica,
     parentesco::{self, Pai},
     projeto::{Material, Projeto},
 };
@@ -56,6 +57,9 @@ pub struct Objeto {
     pub fisica: Option<Fisica>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<Audio>,
+    /// Variáveis do Inspetor, grupos e ligações de eventos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logica: Option<Logica>,
     /// Faz parte de uma cópia de prefab (ou do próprio arquivo de prefab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<DoPrefab>,
@@ -344,6 +348,7 @@ pub type DadosDaCena<'w, 's> = Query<
         Option<&'static Pai>,
         Option<&'static Audio>,
         Option<&'static DoPrefab>,
+        Option<&'static Logica>,
     ),
 >;
 
@@ -450,6 +455,10 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
             Some(fisica) => alvo.insert(fisica.clone()),
             None => alvo.remove::<Fisica>(),
         };
+        match &objeto.logica {
+            Some(logica) => alvo.insert(logica.clone()),
+            None => alvo.remove::<Logica>(),
+        };
         match objeto.scripts.is_empty() {
             false => alvo.insert(UsaScripts(objeto.scripts.clone())),
             true => alvo.remove::<UsaScripts>(),
@@ -474,7 +483,7 @@ pub fn transform_de(objeto: &Objeto) -> Transform {
     }
 }
 
-fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
+pub fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) -> Entity {
     let transform = transform_de(&objeto);
     let mut entidade = commands.spawn((
         NaCena(ordem),
@@ -500,6 +509,63 @@ fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
     if let Some(fisica) = objeto.fisica {
         entidade.insert(fisica);
     }
+    if let Some(logica) = objeto.logica {
+        entidade.insert(logica);
+    }
+    entidade.id()
+}
+
+/// Uma cópia de prefab criada por um script: a raiz vai para `posicao` com o
+/// nome dado, e os de dentro mantêm a distância dela.
+pub fn instanciar(
+    commands: &mut Commands,
+    caminho: &Path,
+    nome: &str,
+    posicao: Vec3,
+    primeiro: u32,
+    ocupados: &mut std::collections::BTreeSet<String>,
+) -> Result<u32, String> {
+    let mut objetos = ler_objetos(caminho)?.objetos;
+    if objetos.iter().any(|o| o.tipo == Tipo::Camera) {
+        return Err("um prefab com câmera não pode ser criado".into());
+    }
+    let raiz = objetos.iter().position(|o| o.pai.is_none());
+    let raiz = raiz.ok_or("o prefab está vazio")?;
+    let deslocamento = posicao - Vec3::from(objetos[raiz].posicao);
+    // Os nomes de antes, para juntas e eventos entre eles apontarem para a cópia.
+    let mut nomes = std::collections::HashMap::new();
+    for (i, objeto) in objetos.iter().enumerate() {
+        let novo = if i == raiz {
+            nome.to_string()
+        } else {
+            let mut novo = objeto.nome.clone();
+            let mut n = 1;
+            while !ocupados.insert(novo.clone()) {
+                n += 1;
+                novo = format!("{} {n}", objeto.nome);
+            }
+            novo
+        };
+        nomes.insert(objeto.nome.clone(), novo);
+    }
+    let total = objetos.len() as u32;
+    for (i, objeto) in objetos.iter_mut().enumerate() {
+        objeto.nome = nomes[&objeto.nome].clone();
+        objeto.pai = objeto.pai.map(|p| primeiro + p);
+        objeto.posicao = (Vec3::from(objeto.posicao) + deslocamento).into();
+        for junta in objeto.fisica.iter_mut().flat_map(|f| &mut f.juntas) {
+            if let Some(novo) = junta.com.as_ref().and_then(|c| nomes.get(c)) {
+                junta.com = Some(novo.clone());
+            }
+        }
+        for ligacao in objeto.logica.iter_mut().flat_map(|l| &mut l.eventos) {
+            if let Some(novo) = nomes.get(&ligacao.alvo) {
+                ligacao.alvo = novo.clone();
+            }
+        }
+        criar(commands, primeiro + i as u32, objeto.clone());
+    }
+    Ok(total)
 }
 
 /// Cria ou atualiza malha, material e luz quando o `Tipo` ou o material mudam.
@@ -637,7 +703,20 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
     let objetos = lista
         .into_iter()
         .map(
-            |(_, ordem, nome, transform, tipo, material, scripts, fisica, pai, audio, prefab)| {
+            |(
+                _,
+                ordem,
+                nome,
+                transform,
+                tipo,
+                material,
+                scripts,
+                fisica,
+                pai,
+                audio,
+                prefab,
+                logica,
+            )| {
                 let mut objeto = Objeto {
                     nome: nome.to_string(),
                     pai: pai.map(|p| p.numero),
@@ -652,6 +731,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                     fisica: fisica.filter(|f| !f.vazia()).cloned(),
                     audio: audio.cloned(),
                     prefab: prefab.cloned(),
+                    logica: logica.filter(|l| !l.vazia()).cloned(),
                 };
                 posicionar(&mut objeto, transform);
                 (ordem.0, objeto)

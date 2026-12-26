@@ -5,9 +5,11 @@ mod cena;
 mod config;
 mod console;
 mod editor;
+mod entrada;
 mod exportar;
 mod fisica;
 mod jogo;
+mod logica;
 mod parentesco;
 mod projeto;
 mod scripts;
@@ -87,6 +89,7 @@ fn comecar_o_jogo(mut jogo: ResMut<Jogo>, objetos: DadosDaCena) {
     let cena = capturar(&objetos);
     if !cena.0.is_empty() {
         jogo.teclado_livre = true;
+        jogo.mouse_livre = true;
         jogo.iniciar(cena);
     }
 }

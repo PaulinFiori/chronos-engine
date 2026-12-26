@@ -1,77 +1,211 @@
 //! Scripts Rhai, executados em cada quadro do Play.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::{Arc, RwLock},
 };
 
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
-use rhai::{AST, Dynamic, Engine, Map, Scope};
+use rhai::{AST, ASTNode, Array, Dynamic, Engine, Map, Scope, debugger::DebuggerCommand};
 
-/// Teclas que os scripts enxergam, em `jogo.tecla`.
-const TECLAS: [(&str, KeyCode); 14] = [
-    ("q", KeyCode::KeyQ),
-    ("e", KeyCode::KeyE),
-    ("r", KeyCode::KeyR),
-    ("f", KeyCode::KeyF),
-    ("w", KeyCode::KeyW),
-    ("a", KeyCode::KeyA),
-    ("s", KeyCode::KeyS),
-    ("d", KeyCode::KeyD),
-    ("espaco", KeyCode::Space),
-    ("shift", KeyCode::ShiftLeft),
-    ("cima", KeyCode::ArrowUp),
-    ("baixo", KeyCode::ArrowDown),
-    ("esquerda", KeyCode::ArrowLeft),
-    ("direita", KeyCode::ArrowRight),
+use crate::{
+    entrada::{Acao, BOTOES, TECLAS},
+    logica::{Ligacao, Valor},
+};
+
+/// Campos do `obj` que a engine controla; os outros são variáveis do script.
+const DA_ENGINE: [&str; 24] = [
+    "x",
+    "y",
+    "z",
+    "rot_x",
+    "rot_y",
+    "rot_z",
+    "vx",
+    "vy",
+    "vz",
+    "forca_x",
+    "forca_y",
+    "forca_z",
+    "impulso_x",
+    "impulso_y",
+    "impulso_z",
+    "torque_x",
+    "torque_y",
+    "torque_z",
+    "no_chao",
+    "teleportar",
+    "tocar_som",
+    "parar_som",
+    "destruir",
+    "nome",
 ];
+/// Passos guardados depois de um ponto de parada.
+const MAXIMO_DE_PASSOS: usize = 2000;
 
-/// O argumento `jogo` de um quadro: tempo real, teclas e posições por nome.
-pub struct Entrada(Map);
+/// O que o jogador está fazendo neste quadro.
+#[derive(Default)]
+pub struct Comandos<'a> {
+    pub teclado: Option<&'a ButtonInput<KeyCode>>,
+    pub botoes: Option<&'a ButtonInput<MouseButton>>,
+    /// Posição na vista do jogo, movimento e rolagem.
+    pub mouse: (Vec2, Vec2, f32),
+    pub acoes: &'a [Acao],
+}
+
+impl Comandos<'_> {
+    /// (segurada, apertada agora, solta agora)
+    fn estado(&self, nome: &str) -> (bool, bool, bool) {
+        fn de<T: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(
+            entrada: Option<&ButtonInput<T>>,
+            codigo: T,
+        ) -> (bool, bool, bool) {
+            entrada.map_or((false, false, false), |e| {
+                (
+                    e.pressed(codigo),
+                    e.just_pressed(codigo),
+                    e.just_released(codigo),
+                )
+            })
+        }
+        if let Some((_, codigo)) = TECLAS.iter().find(|t| t.0 == nome) {
+            de(self.teclado, *codigo)
+        } else if let Some((_, botao)) = BOTOES.iter().find(|b| b.0 == nome) {
+            de(self.botoes, *botao)
+        } else {
+            (false, false, false)
+        }
+    }
+}
+
+/// O argumento `jogo` de um quadro: tempo real, comandos e posições por nome.
+#[derive(Default, Clone)]
+pub struct Entrada {
+    mapa: Map,
+    /// Ações que acabaram de ser acionadas, para os eventos `ao_apertar`.
+    pub apertadas: Vec<String>,
+}
 
 impl Entrada {
+    #[cfg(test)]
     pub fn nova(
         dt_real: f32,
         escala: f32,
         teclado: Option<&ButtonInput<KeyCode>>,
         objetos: &[(String, Vec3)],
     ) -> Self {
+        let comandos = Comandos {
+            teclado,
+            ..default()
+        };
+        Self::com_comandos(dt_real, escala, &comandos, objetos)
+    }
+
+    pub fn com_comandos(
+        dt_real: f32,
+        escala: f32,
+        comandos: &Comandos,
+        objetos: &[(String, Vec3)],
+    ) -> Self {
         let mut teclas = Map::new();
         let mut apertadas_agora = Map::new();
-        for (nome, codigo) in TECLAS {
-            let apertada = teclado.is_some_and(|t| t.pressed(codigo));
-            teclas.insert(nome.into(), apertada.into());
-            let agora = teclado.is_some_and(|t| t.just_pressed(codigo));
+        for &(nome, _) in TECLAS {
+            let (segurada, agora, _) = comandos.estado(nome);
+            teclas.insert(nome.into(), segurada.into());
             apertadas_agora.insert(nome.into(), agora.into());
+        }
+        let (mut acao, mut apertou, mut soltou) = (Map::new(), Map::new(), Map::new());
+        let mut apertadas = Vec::new();
+        for definida in comandos.acoes {
+            let estados: Vec<_> = definida
+                .entradas
+                .iter()
+                .map(|e| comandos.estado(e))
+                .collect();
+            let nome = definida.nome.as_str();
+            let agora = estados.iter().any(|e| e.1);
+            acao.insert(nome.into(), estados.iter().any(|e| e.0).into());
+            apertou.insert(nome.into(), agora.into());
+            soltou.insert(nome.into(), estados.iter().any(|e| e.2).into());
+            if agora {
+                apertadas.push(definida.nome.clone());
+            }
+        }
+        let numero = |v: f32| Dynamic::from_float(v as f64);
+        let (posicao, movimento, rolagem) = comandos.mouse;
+        let mut mouse = Map::new();
+        for (chave, valor) in [
+            ("x", posicao.x),
+            ("y", posicao.y),
+            ("dx", movimento.x),
+            ("dy", movimento.y),
+            ("rolagem", rolagem),
+        ] {
+            mouse.insert(chave.into(), numero(valor));
+        }
+        for &(nome, _) in BOTOES {
+            let chave = nome.trim_start_matches("mouse_");
+            mouse.insert(chave.into(), comandos.estado(nome).0.into());
         }
         let mut posicoes = Map::new();
         for (nome, p) in objetos {
             let mut ponto = Map::new();
             for (eixo, valor) in [("x", p.x), ("y", p.y), ("z", p.z)] {
-                ponto.insert(eixo.into(), Dynamic::from_float(valor as f64));
+                ponto.insert(eixo.into(), numero(valor));
             }
             posicoes.insert(nome.as_str().into(), ponto.into());
         }
         let mut jogo = Map::new();
-        jogo.insert("dt_real".into(), Dynamic::from_float(dt_real as f64));
+        jogo.insert("dt_real".into(), numero(dt_real));
         jogo.insert("tecla".into(), teclas.into());
         jogo.insert("apertou".into(), apertadas_agora.into());
-        jogo.insert("escala".into(), Dynamic::from_float(escala as f64));
+        jogo.insert("acao".into(), acao.into());
+        jogo.insert("apertou_acao".into(), apertou.into());
+        jogo.insert("soltou_acao".into(), soltou.into());
+        jogo.insert("mouse".into(), mouse.into());
+        jogo.insert("escala".into(), numero(escala));
         jogo.insert("objetos".into(), posicoes.into());
-        Self(jogo)
+        Self {
+            mapa: jogo,
+            apertadas,
+        }
+    }
+
+    /// Junta as variáveis de um objeto ao `jogo.objetos["Nome"]`.
+    pub fn com_variaveis(&mut self, nome: &str, variaveis: &Map) {
+        let Some(mut objetos) = self
+            .mapa
+            .get_mut("objetos")
+            .and_then(|o| o.write_lock::<Map>())
+        else {
+            return;
+        };
+        if let Some(mut ponto) = objetos.get_mut(nome).and_then(|o| o.write_lock::<Map>()) {
+            for (chave, valor) in variaveis {
+                ponto.entry(chave.clone()).or_insert_with(|| valor.clone());
+            }
+        }
     }
 }
 
 /// O que os scripts leem e pedem à física sobre um objeto.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct DoObjeto {
     pub velocidade: Vec3,
     pub no_chao: bool,
     pub pedido: PedidoAFisica,
     /// `obj.tocar_som` (verdadeiro) ou `obj.parar_som`, até o som atender.
     pub som: Option<bool>,
+    /// Variáveis dos scripts, que duram até o fim do Play.
+    pub variaveis: Map,
+    /// Scripts que já passaram pelo `ao_iniciar`.
+    pub iniciados: Vec<String>,
+    /// `obj.destruir = true`.
+    pub destruir: bool,
+    /// As ligações de eventos do objeto já entraram no Play.
+    pub registrado: bool,
 }
 
 /// Vale só para o quadro em que foi feito.
@@ -128,14 +262,96 @@ fn lancar_raio(alvos: &[Alvo], origem: Vec3, direcao: Vec3, alcance: f32) -> Dyn
     toque.into()
 }
 
+/// O que um script pediu e a engine atende no fim do quadro.
+pub enum Pedido {
+    /// Um evento de `origem`; quem estiver ligado recebe `outro` e os `args`.
+    Emitir {
+        origem: String,
+        evento: String,
+        outro: String,
+        args: Vec<Dynamic>,
+    },
+    Criar {
+        arquivo: String,
+        posicao: Vec3,
+        nome: String,
+    },
+    Destruir(String),
+    Ligar(String, Ligacao),
+    Desligar(String, Ligacao),
+    /// Chama `funcao` em todos do grupo.
+    Avisar {
+        grupo: String,
+        funcao: String,
+        origem: String,
+    },
+}
+
+/// Uma função marcada para depois.
+pub struct Espera {
+    pub objeto: Entity,
+    pub arquivo: String,
+    pub funcao: String,
+    pub falta: f32,
+    pub intervalo: Option<f32>,
+}
+
+/// O que as funções registradas enxergam enquanto um script roda.
+#[derive(Default)]
+struct Anfitriao {
+    nome: String,
+    objeto: Option<Entity>,
+    arquivo: String,
+    pedidos: Vec<Pedido>,
+    esperas: Vec<Espera>,
+    grupos: HashMap<String, Vec<String>>,
+    nomes: BTreeSet<String>,
+    mensagens: Vec<String>,
+}
+
+/// Uma linha executada, com o que as variáveis valiam antes dela.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instrucao {
+    pub linha: usize,
+    pub nivel: usize,
+    pub variaveis: Vec<(String, String)>,
+}
+
+/// O que rodou a partir de um ponto de parada.
+#[derive(Debug, Clone)]
+pub struct Parada {
+    pub arquivo: String,
+    pub objeto: String,
+    pub passos: Vec<Instrucao>,
+}
+
+#[derive(Default)]
+struct Depuracao {
+    /// Linhas com ponto de parada, por arquivo.
+    pontos: HashMap<String, BTreeSet<usize>>,
+    gravando: Vec<Instrucao>,
+    parada: Option<Parada>,
+}
+
 #[derive(Resource)]
 pub struct Scripts {
     alvos: Arc<RwLock<Vec<Alvo>>>,
     escala_pedida: Arc<RwLock<Option<f32>>>,
+    anfitriao: Arc<RwLock<Anfitriao>>,
+    depuracao: Arc<RwLock<Depuracao>>,
     motor: Engine,
     /// `None` marca um script com erro, para avisar uma vez só.
     prontos: HashMap<String, Option<AST>>,
+    /// O `jogo` do quadro atual.
+    pub entrada: Entrada,
+    /// Ligações de eventos valendo neste Play: (nome de quem emite, ligação).
+    pub ligacoes: Vec<(String, Ligacao)>,
+    /// Próximo número `NaCena` de um objeto criado no Play.
+    pub proximo_numero: u32,
 }
+
+/// Longe dos números da cena, para o Parar nunca confundir um com o outro.
+const PRIMEIRO_CRIADO: u32 = 1_000_000;
 
 impl Default for Scripts {
     fn default() -> Self {
@@ -164,19 +380,416 @@ impl Default for Scripts {
                 *pedida = Some((escala as f32).clamp(0.05, 5.0));
             }
         });
+        let anfitriao = Arc::new(RwLock::new(Anfitriao::default()));
+        registrar_objetos(&mut motor, &anfitriao);
+        registrar_declaracoes(&mut motor);
+        let depuracao = Arc::new(RwLock::new(Depuracao::default()));
+        registrar_depurador(&mut motor, &depuracao);
         Self {
             escala_pedida,
             alvos,
+            anfitriao,
+            depuracao,
             motor,
             prontos: HashMap::new(),
+            entrada: Entrada::default(),
+            ligacoes: Vec::new(),
+            proximo_numero: PRIMEIRO_CRIADO,
         }
     }
+}
+
+/// Aceita `2` onde se espera `2.0`.
+fn real(valor: &Dynamic) -> f64 {
+    valor
+        .as_float()
+        .or_else(|_| valor.as_int().map(|n| n as f64))
+        .unwrap_or(0.0)
+}
+
+/// Eventos, grupos, timers, criar e destruir.
+fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
+    macro_rules! registrar {
+        ($nome:literal, |$h:ident $(, $arg:ident: $tipo:ty)*| $corpo:expr) => {{
+            let anfitriao = anfitriao.clone();
+            motor.register_fn($nome, move |$($arg: $tipo),*| {
+                #[allow(unused_mut)]
+                let mut $h = anfitriao.write().unwrap_or_else(|e| e.into_inner());
+                $corpo
+            });
+        }};
+    }
+    fn emitir(h: &mut Anfitriao, evento: &str, args: Vec<Dynamic>) {
+        let origem = h.nome.clone();
+        h.pedidos.push(Pedido::Emitir {
+            outro: origem.clone(),
+            origem,
+            evento: evento.to_string(),
+            args,
+        });
+    }
+    registrar!("emitir", |h, evento: &str| emitir(
+        &mut h,
+        evento,
+        Vec::new()
+    ));
+    registrar!("emitir", |h, evento: &str, valor: Dynamic| emitir(
+        &mut h,
+        evento,
+        vec![valor]
+    ));
+    let ligacao = |evento: &str, alvo: &str, funcao: &str| Ligacao {
+        evento: evento.to_string(),
+        alvo: alvo.to_string(),
+        funcao: funcao.to_string(),
+        args: Vec::new(),
+    };
+    registrar!("ligar", |h,
+                         de: &str,
+                         evento: &str,
+                         alvo: &str,
+                         funcao: &str| {
+        h.pedidos
+            .push(Pedido::Ligar(de.to_string(), ligacao(evento, alvo, funcao)))
+    });
+    registrar!("desligar", |h,
+                            de: &str,
+                            evento: &str,
+                            alvo: &str,
+                            funcao: &str| {
+        h.pedidos.push(Pedido::Desligar(
+            de.to_string(),
+            ligacao(evento, alvo, funcao),
+        ))
+    });
+    registrar!("grupo", |h, nome: &str| h
+        .grupos
+        .get(nome)
+        .into_iter()
+        .flatten()
+        .map(|n| Dynamic::from(n.clone()))
+        .collect::<Array>());
+    registrar!("avisar_grupo", |h, grupo: &str, funcao: &str| {
+        let pedido = Pedido::Avisar {
+            grupo: grupo.to_string(),
+            funcao: funcao.to_string(),
+            origem: h.nome.clone(),
+        };
+        h.pedidos.push(pedido)
+    });
+    fn esperar(h: &mut Anfitriao, segundos: f64, funcao: &str, repetir: bool) {
+        let Some(objeto) = h.objeto else {
+            return;
+        };
+        let arquivo = h.arquivo.clone();
+        // Pedir de novo recomeça a contagem, em vez de juntar várias.
+        h.esperas
+            .retain(|e| e.objeto != objeto || e.funcao != funcao || e.arquivo != arquivo);
+        let segundos = (segundos as f32).max(0.001);
+        h.esperas.push(Espera {
+            objeto,
+            arquivo,
+            funcao: funcao.to_string(),
+            falta: segundos,
+            intervalo: repetir.then_some(segundos),
+        });
+    }
+    registrar!("depois", |h, segundos: Dynamic, funcao: &str| esperar(
+        &mut h,
+        real(&segundos),
+        funcao,
+        false
+    ));
+    registrar!("a_cada", |h, segundos: Dynamic, funcao: &str| esperar(
+        &mut h,
+        real(&segundos),
+        funcao,
+        true
+    ));
+    registrar!("cancelar", |h, funcao: &str| {
+        let objeto = h.objeto;
+        h.esperas
+            .retain(|e| Some(e.objeto) != objeto || e.funcao != funcao)
+    });
+    fn criar(h: &mut Anfitriao, arquivo: &str, posicao: [Dynamic; 3]) -> String {
+        let base = Path::new(arquivo)
+            .file_stem()
+            .map_or_else(|| "Objeto".into(), |n| n.to_string_lossy().into_owned());
+        // O nome já é conhecido na hora, para o script guardar.
+        let mut nome = base.clone();
+        let mut n = 1;
+        while !h.nomes.insert(nome.clone()) {
+            n += 1;
+            nome = format!("{base} {n}");
+        }
+        let [x, y, z] = posicao.map(|v| real(&v) as f32);
+        h.pedidos.push(Pedido::Criar {
+            arquivo: arquivo.to_string(),
+            posicao: Vec3::new(x, y, z),
+            nome: nome.clone(),
+        });
+        nome
+    }
+    registrar!("criar", |h,
+                         arquivo: &str,
+                         x: Dynamic,
+                         y: Dynamic,
+                         z: Dynamic| criar(
+        &mut h,
+        arquivo,
+        [x, y, z]
+    ));
+    registrar!("destruir", |h, nome: &str| h
+        .pedidos
+        .push(Pedido::Destruir(nome.to_string())));
+    let mensagens = anfitriao.clone();
+    motor.on_print(move |texto| {
+        if let Ok(mut h) = mensagens.write() {
+            let nome = h.nome.clone();
+            h.mensagens.push(format!("{nome}: {texto}"));
+        }
+    });
+}
+
+/// As funções usadas dentro de `variaveis()` para pedir um campo especial.
+fn registrar_declaracoes(motor: &mut Engine) {
+    fn marcado(tipo: &str, campos: &[(&str, Dynamic)]) -> Map {
+        let mut mapa = Map::new();
+        mapa.insert("__tipo".into(), tipo.to_string().into());
+        for (chave, valor) in campos {
+            mapa.insert((*chave).into(), valor.clone());
+        }
+        mapa
+    }
+    motor.register_fn("faixa", |v: Dynamic, minimo: Dynamic, maximo: Dynamic| {
+        marcado("faixa", &[("valor", v), ("min", minimo), ("max", maximo)])
+    });
+    motor.register_fn("opcoes", |v: &str, lista: Array| {
+        marcado(
+            "opcoes",
+            &[("valor", v.to_string().into()), ("lista", lista.into())],
+        )
+    });
+    motor.register_fn("cor", |r: i64, g: i64, b: i64| {
+        marcado("cor", &[("r", r.into()), ("g", g.into()), ("b", b.into())])
+    });
+    motor.register_fn("objeto", |nome: &str| {
+        marcado("objeto", &[("valor", nome.to_string().into())])
+    });
+    motor.register_fn("arquivo", |nome: &str| {
+        marcado("arquivo", &[("valor", nome.to_string().into())])
+    });
+}
+
+/// Como o Inspetor edita uma variável.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Campo {
+    Simples,
+    Faixa(f64, f64),
+    Opcoes(Vec<String>),
+    Objeto,
+    Arquivo,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declaracao {
+    pub nome: String,
+    pub padrao: Valor,
+    pub campo: Campo,
+}
+
+fn declaracao(nome: &str, valor: &Dynamic) -> Option<Declaracao> {
+    let mut campo = Campo::Simples;
+    let padrao = if let Some(mapa) = valor.read_lock::<Map>() {
+        let texto = |chave: &str| mapa.get(chave).map(|v| v.to_string()).unwrap_or_default();
+        let inteiro = |chave: &str| mapa.get(chave).map_or(0.0, real).clamp(0.0, 255.0) as u8;
+        match texto("__tipo").as_str() {
+            "faixa" => {
+                let (min, max) = (mapa.get("min")?, mapa.get("max")?);
+                campo = Campo::Faixa(real(min), real(max));
+                simples(mapa.get("valor")?)?
+            }
+            "opcoes" => {
+                let lista = mapa.get("lista")?.read_lock::<Array>()?;
+                campo = Campo::Opcoes(lista.iter().map(|v| v.to_string()).collect());
+                Valor::Texto(texto("valor"))
+            }
+            "cor" => Valor::Cor(inteiro("r"), inteiro("g"), inteiro("b")),
+            "objeto" => {
+                campo = Campo::Objeto;
+                Valor::Texto(texto("valor"))
+            }
+            "arquivo" => {
+                campo = Campo::Arquivo;
+                Valor::Texto(texto("valor"))
+            }
+            _ => return None,
+        }
+    } else {
+        simples(valor)?
+    };
+    Some(Declaracao {
+        nome: nome.to_string(),
+        padrao,
+        campo,
+    })
+}
+
+fn simples(valor: &Dynamic) -> Option<Valor> {
+    if let Ok(b) = valor.as_bool() {
+        Some(Valor::Logico(b))
+    } else if let Ok(n) = valor.as_int() {
+        Some(Valor::Inteiro(n))
+    } else if let Ok(n) = valor.as_float() {
+        Some(Valor::Numero(n))
+    } else {
+        valor.clone().into_string().ok().map(Valor::Texto)
+    }
+}
+
+/// O valor como o script o recebe. A cor vira `[r, g, b]`.
+pub fn para_dynamic(valor: &Valor) -> Dynamic {
+    match valor {
+        Valor::Numero(n) => Dynamic::from_float(*n),
+        Valor::Inteiro(n) => (*n).into(),
+        Valor::Logico(b) => (*b).into(),
+        Valor::Texto(t) => t.clone().into(),
+        Valor::Cor(r, g, b) => [r, g, b]
+            .iter()
+            .map(|&&c| Dynamic::from(i64::from(c)))
+            .collect::<Array>()
+            .into(),
+    }
+}
+
+fn declaracoes_de(motor: &Engine, programa: &AST) -> Result<Vec<Declaracao>, String> {
+    let existe = programa
+        .iter_functions()
+        .any(|f| f.name == "variaveis" && f.params.is_empty());
+    if !existe {
+        return Ok(Vec::new());
+    }
+    let mapa: Map = motor
+        .call_fn(&mut Scope::new(), programa, "variaveis", ())
+        .map_err(|e| e.to_string())?;
+    Ok(mapa
+        .iter()
+        .filter_map(|(nome, valor)| declaracao(nome, valor))
+        .collect())
+}
+
+/// As variáveis que um script declara, para o Inspetor.
+pub fn declaracoes(codigo: &str) -> Vec<Declaracao> {
+    let mut motor = Engine::new();
+    motor.set_max_operations(10_000);
+    registrar_declaracoes(&mut motor);
+    motor
+        .compile(codigo)
+        .ok()
+        .and_then(|p| declaracoes_de(&motor, &p).ok())
+        .unwrap_or_default()
+}
+
+fn texto_curto(valor: &Dynamic) -> String {
+    let texto = format!("{valor:?}");
+    match texto.char_indices().nth(80) {
+        Some((fim, _)) => format!("{}…", &texto[..fim]),
+        None => texto,
+    }
+}
+
+/// O depurador grava o que roda a partir do ponto de parada, sem travar o
+/// editor: os passos são percorridos depois, com o jogo pausado.
+fn registrar_depurador(motor: &mut Engine, depuracao: &Arc<RwLock<Depuracao>>) {
+    let depuracao = depuracao.clone();
+    // Sem otimizar, nenhuma linha some do que é executado.
+    motor.set_optimization_level(rhai::OptimizationLevel::None);
+    #[allow(deprecated)]
+    motor.register_debugger(
+        |_, depurador| depurador,
+        move |contexto, _evento, no, arquivo, posicao| {
+            let Ok(mut d) = depuracao.write() else {
+                return Ok(DebuggerCommand::Continue);
+            };
+            if d.pontos.is_empty() || d.parada.is_some() {
+                return Ok(DebuggerCommand::Continue);
+            }
+            let Some(linha) = posicao.line() else {
+                return Ok(DebuggerCommand::StepInto);
+            };
+            let nivel = contexto.call_level();
+            let conta = match no {
+                // As chaves viram comandos vazios, que não são um passo. O tipo
+                // do comando não é público no Rhai, só a descrição.
+                ASTNode::Stmt(comando) => !format!("{comando:?}").starts_with("Noop"),
+                // A última expressão de uma função (o `obj`) não é um comando:
+                // vale a primeira de cada linha.
+                _ => d
+                    .gravando
+                    .last()
+                    .is_none_or(|p| (p.linha, p.nivel) != (linha, nivel)),
+            };
+            if !conta {
+                return Ok(DebuggerCommand::StepInto);
+            }
+            let marcada = arquivo
+                .and_then(|a| d.pontos.get(a))
+                .is_some_and(|linhas| linhas.contains(&linha));
+            if (marcada || !d.gravando.is_empty()) && d.gravando.len() < MAXIMO_DE_PASSOS {
+                let mut variaveis = Vec::new();
+                for (nome, _, valor) in contexto.scope().iter_raw() {
+                    match valor.read_lock::<Map>() {
+                        // O `obj` aparece aberto; o `jogo` é grande demais.
+                        Some(_) if nome == "jogo" => {}
+                        Some(mapa) => variaveis.extend(
+                            mapa.iter()
+                                .map(|(c, v)| (format!("{nome}.{c}"), texto_curto(v))),
+                        ),
+                        None => variaveis.push((nome.to_string(), texto_curto(valor))),
+                    }
+                }
+                d.gravando.push(Instrucao {
+                    linha,
+                    nivel,
+                    variaveis,
+                });
+            }
+            Ok(DebuggerCommand::StepInto)
+        },
+    );
+}
+
+/// Quem está rodando: o que `emitir`, `depois` e o depurador precisam saber.
+pub struct Dono<'a> {
+    pub objeto: Entity,
+    pub nome: &'a str,
+}
+
+/// Uma função a chamar. Os `extras` vêm depois do `obj`, e o `jogo` por último,
+/// se a função o declarar.
+pub struct Chamada<'a> {
+    pub funcao: &'a str,
+    pub extras: Vec<Dynamic>,
 }
 
 impl Scripts {
     /// Relê os arquivos na próxima execução.
     pub fn limpar(&mut self) {
         self.prontos.clear();
+    }
+
+    /// Esquece o que era do Play anterior.
+    pub fn reiniciar(&mut self) {
+        self.limpar();
+        self.ligacoes.clear();
+        self.proximo_numero = PRIMEIRO_CRIADO;
+        if let Ok(mut h) = self.anfitriao.write() {
+            *h = Anfitriao::default();
+        }
+        if let Ok(mut d) = self.depuracao.write() {
+            d.gravando.clear();
+            d.parada = None;
+        }
     }
 
     /// O último `escala_do_tempo()` chamado pelos scripts, se houve algum.
@@ -190,6 +803,91 @@ impl Scripts {
         }
     }
 
+    /// Os nomes e grupos dos objetos que existem agora.
+    pub fn definir_objetos(&self, nomes: BTreeSet<String>, grupos: HashMap<String, Vec<String>>) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.nomes = nomes;
+            h.grupos = grupos;
+        }
+    }
+
+    pub fn do_grupo(&self, grupo: &str) -> Vec<String> {
+        self.anfitriao
+            .read()
+            .ok()
+            .and_then(|h| h.grupos.get(grupo).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn tirar_pedidos(&self) -> Vec<Pedido> {
+        self.anfitriao
+            .write()
+            .map_or_else(|_| Vec::new(), |mut h| std::mem::take(&mut h.pedidos))
+    }
+
+    pub fn pedir(&self, pedido: Pedido) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.pedidos.push(pedido);
+        }
+    }
+
+    pub fn tirar_mensagens(&self) -> Vec<String> {
+        self.anfitriao
+            .write()
+            .map_or_else(|_| Vec::new(), |mut h| std::mem::take(&mut h.mensagens))
+    }
+
+    /// Passa o tempo e devolve o que venceu: (objeto, arquivo, função).
+    pub fn vencidas(&self, dt: f32) -> Vec<(Entity, String, String)> {
+        let Ok(mut h) = self.anfitriao.write() else {
+            return Vec::new();
+        };
+        let mut vencidas = Vec::new();
+        h.esperas.retain_mut(|e| {
+            e.falta -= dt;
+            if e.falta > 1e-4 {
+                return true;
+            }
+            vencidas.push((e.objeto, e.arquivo.clone(), e.funcao.clone()));
+            match e.intervalo {
+                Some(intervalo) => {
+                    e.falta += intervalo;
+                    true
+                }
+                None => false,
+            }
+        });
+        vencidas
+    }
+
+    pub fn esquecer(&self, objeto: Entity) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.esperas.retain(|e| e.objeto != objeto);
+        }
+    }
+
+    pub fn definir_pontos(&self, pontos: HashMap<String, BTreeSet<usize>>) {
+        if let Ok(mut d) = self.depuracao.write() {
+            d.pontos = pontos;
+            d.pontos.retain(|_, linhas| !linhas.is_empty());
+        }
+    }
+
+    pub fn parada(&self) -> Option<Parada> {
+        self.depuracao.read().ok()?.parada.clone()
+    }
+
+    pub fn parou(&self) -> bool {
+        self.depuracao.read().is_ok_and(|d| d.parada.is_some())
+    }
+
+    pub fn continuar(&self) {
+        if let Ok(mut d) = self.depuracao.write() {
+            d.parada = None;
+        }
+    }
+
+    #[cfg(test)]
     /// Chama `atualizar(obj, dt)` ou `atualizar(obj, dt, jogo)`. Devolve o erro na primeira vez que ele acontece.
     pub fn executar(
         &mut self,
@@ -202,96 +900,125 @@ impl Scripts {
     ) -> Result<(), String> {
         let chamada = Chamada {
             funcao: "atualizar",
-            outro: None,
+            extras: vec![Dynamic::from_float(dt as f64)],
         };
-        self.chamar(raiz, arquivo, chamada, transform, fisica, dt, entrada)
+        let dono = Dono {
+            objeto: Entity::PLACEHOLDER,
+            nome: "",
+        };
+        self.chamar(raiz, arquivo, &dono, chamada, transform, fisica, entrada)
+            .map(|_| ())
     }
 
-    /// Chama um aviso de colisão (`ao_colidir`, ...), se o script tiver um.
-    #[allow(clippy::too_many_arguments)]
-    pub fn avisar(
-        &mut self,
-        raiz: &Path,
-        arquivo: &str,
-        funcao: &str,
-        outro: &str,
-        transform: &mut Transform,
-        fisica: &mut DoObjeto,
-        dt: f32,
-        entrada: &Entrada,
-    ) -> Result<(), String> {
-        let chamada = Chamada {
-            funcao,
-            outro: Some(outro),
-        };
-        self.chamar(raiz, arquivo, chamada, transform, fisica, dt, entrada)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn chamar(
-        &mut self,
-        raiz: &Path,
-        arquivo: &str,
-        chamada: Chamada,
-        transform: &mut Transform,
-        fisica: &mut DoObjeto,
-        dt: f32,
-        entrada: &Entrada,
-    ) -> Result<(), String> {
+    fn programa(&mut self, raiz: &Path, arquivo: &str) -> Result<Option<AST>, String> {
         let motor = &self.motor;
         let mut falha = None;
         let pronto = self.prontos.entry(arquivo.to_string()).or_insert_with(|| {
             std::fs::read_to_string(raiz.join(arquivo))
                 .map_err(|e| e.to_string())
                 .and_then(|texto| motor.compile(texto).map_err(|e| e.to_string()))
+                .map(|mut programa| {
+                    programa.set_source(arquivo);
+                    programa
+                })
                 .map_err(|e| falha = Some(e))
                 .ok()
         });
-        if let Some(erro) = falha {
-            return Err(format!("{arquivo}: {erro}"));
-        }
-        let Some(programa) = pronto else {
-            return Ok(());
-        };
-        match rodar(motor, programa, chamada, transform, fisica, dt, entrada) {
-            Ok(()) => Ok(()),
-            Err(erro) => {
-                *pronto = None;
-                Err(format!("{arquivo}: {erro}"))
-            }
+        match falha {
+            Some(erro) => Err(format!("{arquivo}: {erro}")),
+            None => Ok(pronto.clone()),
         }
     }
-}
 
-struct Chamada<'a> {
-    funcao: &'a str,
-    /// Nome do outro objeto, nos avisos de colisão.
-    outro: Option<&'a str>,
+    /// Dá às variáveis declaradas o valor do Inspetor, ou o padrão.
+    pub fn declarar(
+        &mut self,
+        raiz: &Path,
+        arquivo: &str,
+        do_inspetor: &BTreeMap<String, Valor>,
+        estado: &mut DoObjeto,
+    ) -> Result<(), String> {
+        let Some(programa) = self.programa(raiz, arquivo)? else {
+            return Ok(());
+        };
+        let declaradas =
+            declaracoes_de(&self.motor, &programa).map_err(|e| format!("{arquivo}: {e}"))?;
+        for declarada in declaradas {
+            let valor = do_inspetor
+                .get(&declarada.nome)
+                .unwrap_or(&declarada.padrao);
+            estado
+                .variaveis
+                .entry(declarada.nome.as_str().into())
+                .or_insert_with(|| para_dynamic(valor));
+        }
+        Ok(())
+    }
+
+    /// Chama a função, se o script a tiver. Devolve se tinha.
+    #[allow(clippy::too_many_arguments)]
+    pub fn chamar(
+        &mut self,
+        raiz: &Path,
+        arquivo: &str,
+        dono: &Dono,
+        chamada: Chamada,
+        transform: &mut Transform,
+        fisica: &mut DoObjeto,
+        entrada: &Entrada,
+    ) -> Result<bool, String> {
+        let Some(programa) = self.programa(raiz, arquivo)? else {
+            return Ok(false);
+        };
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.nome = dono.nome.to_string();
+            h.objeto = Some(dono.objeto);
+            h.arquivo = arquivo.to_string();
+        }
+        let resultado = rodar(
+            &self.motor,
+            &programa,
+            dono,
+            chamada,
+            transform,
+            fisica,
+            entrada,
+        );
+        if let Ok(mut d) = self.depuracao.write()
+            && !d.gravando.is_empty()
+        {
+            let passos = std::mem::take(&mut d.gravando);
+            d.parada = Some(Parada {
+                arquivo: arquivo.to_string(),
+                objeto: dono.nome.to_string(),
+                passos,
+            });
+        }
+        resultado.map_err(|erro| {
+            self.prontos.insert(arquivo.to_string(), None);
+            format!("{arquivo}: {erro}")
+        })
+    }
 }
 
 fn rodar(
     motor: &Engine,
     programa: &AST,
+    dono: &Dono,
     chamada: Chamada,
     transform: &mut Transform,
     fisica: &mut DoObjeto,
-    dt: f32,
     entrada: &Entrada,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let funcao = chamada.funcao;
-    let parametros = |nome: &str, n: usize| {
+    let parametros = |n: usize| {
         programa
             .iter_functions()
-            .any(|f| f.name == nome && f.params.len() == n)
+            .any(|f| f.name == funcao && f.params.len() == n)
     };
-    // Avisos são opcionais. Um script só de avisos não precisa de `atualizar`.
-    // `(obj, dt ou outro, jogo)`, com o `jogo` opcional.
-    let com_jogo = parametros(funcao, 3);
-    if !com_jogo && !parametros(funcao, 2) {
-        let so_avisos = programa.iter_functions().any(|f| f.name.starts_with("ao_"));
-        if chamada.outro.is_some() || so_avisos {
-            return Ok(());
-        }
+    let com_jogo = parametros(chamada.extras.len() + 2);
+    if !com_jogo && !parametros(chamada.extras.len() + 1) {
+        return Ok(false);
     }
 
     let (giro_y, giro_x, giro_z) = transform.rotation.to_euler(EulerRot::YXZ);
@@ -316,26 +1043,27 @@ fn rodar(
         ("torque_y", 0.0),
         ("torque_z", 0.0),
     ];
-    let mut obj = Map::new();
+    let mut obj = fisica.variaveis.clone();
     for (chave, valor) in antes {
         obj.insert(chave.into(), Dynamic::from_float(valor as f64));
     }
+    obj.insert("nome".into(), dono.nome.to_string().into());
     obj.insert("no_chao".into(), fisica.no_chao.into());
-    obj.insert("teleportar".into(), false.into());
-    obj.insert("tocar_som".into(), false.into());
-    obj.insert("parar_som".into(), false.into());
+    for pedido in ["teleportar", "tocar_som", "parar_som", "destruir"] {
+        obj.insert(pedido.into(), false.into());
+    }
 
-    let (escopo, dt) = (&mut Scope::new(), dt as f64);
-    let jogo = || entrada.0.clone();
-    let depois: Result<Map, _> = match chamada.outro {
-        Some(outro) if com_jogo => {
-            motor.call_fn(escopo, programa, funcao, (obj, outro.to_string(), jogo()))
-        }
-        Some(outro) => motor.call_fn(escopo, programa, funcao, (obj, outro.to_string())),
-        None if com_jogo => motor.call_fn(escopo, programa, funcao, (obj, dt, jogo())),
-        None => motor.call_fn(escopo, programa, funcao, (obj, dt)),
-    };
-    let depois = depois.map_err(|e| e.to_string())?;
+    let mut argumentos: Vec<Dynamic> = vec![obj.into()];
+    argumentos.extend(chamada.extras);
+    if com_jogo {
+        argumentos.push(entrada.mapa.clone().into());
+    }
+    let depois: Dynamic = motor
+        .call_fn(&mut Scope::new(), programa, funcao, argumentos)
+        .map_err(|e| e.to_string())?;
+    let mut depois = depois
+        .try_cast::<Map>()
+        .ok_or_else(|| format!("`{funcao}` precisa devolver o obj"))?;
 
     let mut valores = [0.0f32; 18];
     for (i, (chave, _)) in antes.iter().enumerate() {
@@ -349,6 +1077,7 @@ fn rodar(
         }
     }
     let trio = |i: usize| Vec3::new(valores[i], valores[i + 1], valores[i + 2]);
+    // Comparado em f32, para quem não mexeu não sujar o `Transform`.
     transform.translation = trio(0);
     // Só recalcula o giro se o script mexeu nele, para não acumular arredondamento.
     if trio(3) != Vec3::new(antes[3].1, antes[4].1, antes[5].1) {
@@ -362,18 +1091,18 @@ fn rodar(
     fisica.pedido.forca += trio(9);
     fisica.pedido.impulso += trio(12);
     fisica.pedido.torque += trio(15);
-    fisica.pedido.teleportar |= depois
-        .get("teleportar")
-        .and_then(|v| v.as_bool().ok())
-        .unwrap_or(false);
     let marcado = |chave: &str| depois.get(chave).and_then(|v| v.as_bool().ok()) == Some(true);
+    fisica.pedido.teleportar |= marcado("teleportar");
+    fisica.destruir |= marcado("destruir");
     if marcado("parar_som") {
         fisica.som = Some(false);
     }
     if marcado("tocar_som") {
         fisica.som = Some(true);
     }
-    Ok(())
+    depois.retain(|chave, _| !DA_ENGINE.contains(&chave.as_str()));
+    fisica.variaveis = depois;
+    Ok(true)
 }
 
 #[cfg(test)]

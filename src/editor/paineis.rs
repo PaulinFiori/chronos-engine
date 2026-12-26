@@ -18,15 +18,19 @@ pub enum Painel {
     Inspetor,
     Projeto,
     Console,
+    Script,
+    Eventos,
 }
 
 impl Painel {
     /// Os que podem ser fechados, na ordem do menu Janela. A vista fica sempre.
-    pub const FECHAVEIS: [Self; 4] = [
+    pub const FECHAVEIS: [Self; 6] = [
         Self::Hierarquia,
         Self::Inspetor,
         Self::Projeto,
         Self::Console,
+        Self::Script,
+        Self::Eventos,
     ];
 
     pub fn nome(self) -> &'static str {
@@ -36,6 +40,8 @@ impl Painel {
             Self::Inspetor => "Inspetor",
             Self::Projeto => "Projeto",
             Self::Console => "Console",
+            Self::Script => "Script",
+            Self::Eventos => "Eventos",
         }
     }
 }
@@ -49,9 +55,13 @@ pub struct Layout {
 
 /// Inspetor na coluna da direita, Projeto e Console embaixo do resto.
 fn arranjo_inicial() -> DockState<Painel> {
-    let mut dock = DockState::new(vec![Painel::Vista]);
+    let mut dock = DockState::new(vec![Painel::Vista, Painel::Script]);
     let arvore = dock.main_surface_mut();
-    let [resto, _] = arvore.split_right(NodeIndex::root(), 0.77, vec![Painel::Inspetor]);
+    let [resto, _] = arvore.split_right(
+        NodeIndex::root(),
+        0.77,
+        vec![Painel::Inspetor, Painel::Eventos],
+    );
     let [cima, _] = arvore.split_below(resto, 0.66, vec![Painel::Projeto, Painel::Console]);
     arvore.split_left(cima, 0.22, vec![Painel::Hierarquia]);
     dock
@@ -80,7 +90,21 @@ impl Layout {
             .unwrap_or_default();
         let mut dock = interpretar(&gravado).unwrap_or_else(arranjo_inicial);
         traduzir(&mut dock);
-        Self { dock, gravado }
+        let mut layout = Self { dock, gravado };
+        if !layout.gravado.is_empty() && !layout.aberto(Painel::Eventos) {
+            layout.acrescentar_aba(Painel::Eventos, Painel::Inspetor);
+        }
+        layout
+    }
+
+    /// Põe a aba junto de `vizinha` sem tirar a que está na frente.
+    fn acrescentar_aba(&mut self, painel: Painel, vizinha: Painel) {
+        if let Some(onde) = self.dock.find_tab(&vizinha)
+            && let Ok(folha) = self.dock.leaf_mut(onde.node_path())
+        {
+            folha.append_tab(painel);
+            let _ = self.dock.set_active_tab(onde);
+        }
     }
 
     pub fn restaurar(&mut self) {
@@ -99,8 +123,10 @@ impl Layout {
             let _ = self.dock.set_active_tab(onde);
             return;
         }
-        // Projeto e Console voltam para perto um do outro.
+        // Projeto e Console voltam para perto um do outro; o Script, da vista.
         let par = match painel {
+            Painel::Script => Some(Painel::Vista),
+            Painel::Eventos => Some(Painel::Inspetor),
             Painel::Projeto => Some(Painel::Console),
             Painel::Console => Some(Painel::Projeto),
             _ => None,
@@ -221,10 +247,11 @@ impl TabViewer for Visor<'_> {
     fn scroll_bars(&self, painel: &Painel) -> [bool; 2] {
         // Os outros cuidam da própria rolagem.
         match painel {
-            Painel::Vista | Painel::Projeto | Painel::Console => [false, false],
+            Painel::Vista | Painel::Projeto | Painel::Console | Painel::Script => [false, false],
             Painel::Hierarquia => [false, true],
             // Estreito demais, o inspetor rola de lado em vez de cortar.
             Painel::Inspetor => [true, true],
+            Painel::Eventos => [false, false],
         }
     }
 

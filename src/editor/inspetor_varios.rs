@@ -379,7 +379,7 @@ fn editar_scripts(
             {
                 remover = Some(arquivo.clone());
             }
-            ui.label(arquivo);
+            super::inspetor::botao_do_script(ui, arquivo);
         });
     }
     let mut novo = None;

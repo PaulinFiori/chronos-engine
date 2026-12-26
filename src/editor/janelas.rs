@@ -8,6 +8,7 @@ use super::tema;
 use crate::{
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
+    entrada::{Acao, BOTOES, TECLAS},
     exportar,
     projeto::{Item, Projeto},
 };
@@ -66,6 +67,18 @@ Prefabs
   Arraste um objeto da Hierarquia para o Projeto para criar o prefab, e o
   prefab para a vista ou a Hierarquia para criar cópias (nome em azul). Ao
   salvar uma cópia alterada, o editor pergunta se as outras mudam também.
+
+Scripts
+  Dois cliques abrem no painel Script. Ctrl+S salva (o Play também) ·
+  Ctrl+F busca · F3 próximo · Ctrl+H substitui · Ctrl+L vai à linha ·
+  Ctrl+K comenta · Tab e Shift+Tab indentam · Ctrl+W fecha.
+  O autocompletar abre ao digitar (ou Ctrl+Espaço); Enter ou Tab aceita.
+  Clique à esquerda do número da linha para um ponto de parada: o jogo
+  pausa e F9, F10 e F11 percorrem os passos; F12 continua.
+
+Eventos
+  Na aba Eventos, dois cliques num evento escolhem o objeto e a função que
+  recebem. A função é criada no script do alvo.
 
 Projeto
   Arraste material ou script para um objeto ou para o Inspetor, áudio para a
@@ -135,6 +148,9 @@ pub fn desenhar(
         .frame(tema::cartao().inner_margin(12))
         .show(ctx, |ui| {
             ui.set_width(360.0);
+            if matches!(janela, Janela::Configuracoes(_)) {
+                ui.set_width(520.0);
+            }
             match janela {
                 Janela::Nenhuma => {}
                 Janela::NovaCena(nome) => {
@@ -232,7 +248,7 @@ pub fn desenhar(
                         egui::Slider::new(&mut p.passo_da_escala, 0.05..=1.0)
                             .text("Passo da escala com Ctrl"),
                     );
-                    ui.label("Editor de scripts");
+                    ui.label("Editor externo de scripts (opcional)");
                     ui.add(
                         egui::TextEdit::singleline(&mut p.editor_externo)
                             .hint_text("Padrão do sistema (ex.: code -r)")
@@ -282,6 +298,8 @@ pub fn desenhar(
                         ui.checkbox(&mut c.tela_cheia, "");
                         ui.end_row();
                     });
+                    tema::linha(ui);
+                    mapa_de_entrada(ui, &mut c.acoes);
                     ui.horizontal(|ui| {
                         if ui.button("Salvar").clicked() {
                             resposta = Some(Resposta::Configuracoes(c.clone()));
@@ -335,6 +353,67 @@ pub fn desenhar(
         *janela = Janela::Nenhuma;
     }
     resposta
+}
+
+/// As ações que os scripts consultam em `jogo.acao.nome`.
+fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>) {
+    ui.label(tema::titulo("Mapa de entrada"));
+    ui.weak("No script: jogo.acao.pular, jogo.apertou_acao.pular.");
+    let mut remover = None;
+    egui::ScrollArea::vertical()
+        .max_height(220.0)
+        .show(ui, |ui| {
+            for (i, acao) in acoes.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button("✖")
+                        .on_hover_text("Excluir a ação")
+                        .clicked()
+                    {
+                        remover = Some(i);
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut acao.nome)
+                            .hint_text("nome")
+                            .desired_width(110.0),
+                    );
+                    let mut tirar = None;
+                    for (n, entrada) in acao.entradas.iter().enumerate() {
+                        if ui
+                            .button(format!("{entrada} ×"))
+                            .on_hover_text("Tirar")
+                            .clicked()
+                        {
+                            tirar = Some(n);
+                        }
+                    }
+                    if let Some(n) = tirar {
+                        acao.entradas.remove(n);
+                    }
+                    ui.menu_button("+", |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                let botoes = BOTOES.iter().map(|b| b.0);
+                                for nome in botoes.chain(TECLAS.iter().map(|t| t.0)) {
+                                    if ui.button(nome).clicked() {
+                                        if !acao.entradas.iter().any(|e| e == nome) {
+                                            acao.entradas.push(nome.to_string());
+                                        }
+                                        ui.close();
+                                    }
+                                }
+                            });
+                    });
+                });
+            }
+        });
+    if let Some(i) = remover {
+        acoes.remove(i);
+    }
+    if ui.button("+ Ação").clicked() {
+        acoes.push(Acao::default());
+    }
 }
 
 /// Depois de salvar uma cópia alterada. `Some(true)` é alterar as outras.

@@ -1,0 +1,178 @@
+//! Sugestões do autocompletar do painel Script.
+
+use crate::entrada::TECLAS;
+
+const PALAVRAS: [&str; 14] = [
+    "fn", "let", "const", "if", "else", "for", "while", "loop", "return", "break", "continue",
+    "switch", "true", "false",
+];
+/// Funções da engine e as que ela chama pelo nome.
+const DA_ENGINE: [&str; 27] = [
+    "atualizar",
+    "ao_iniciar",
+    "ao_destruir",
+    "ao_colidir",
+    "ao_sair_colisao",
+    "ao_entrar_gatilho",
+    "ao_sair_gatilho",
+    "variaveis",
+    "raio",
+    "escala_do_tempo",
+    "emitir",
+    "ligar",
+    "desligar",
+    "grupo",
+    "avisar_grupo",
+    "depois",
+    "a_cada",
+    "cancelar",
+    "criar",
+    "destruir",
+    "print",
+    "faixa",
+    "opcoes",
+    "cor",
+    "objeto",
+    "arquivo",
+    "jogo",
+];
+const DO_OBJ: [&str; 24] = [
+    "x",
+    "y",
+    "z",
+    "rot_x",
+    "rot_y",
+    "rot_z",
+    "vx",
+    "vy",
+    "vz",
+    "forca_x",
+    "forca_y",
+    "forca_z",
+    "impulso_x",
+    "impulso_y",
+    "impulso_z",
+    "torque_x",
+    "torque_y",
+    "torque_z",
+    "no_chao",
+    "teleportar",
+    "tocar_som",
+    "parar_som",
+    "destruir",
+    "nome",
+];
+const DO_JOGO: [&str; 9] = [
+    "dt_real",
+    "tecla",
+    "apertou",
+    "acao",
+    "apertou_acao",
+    "soltou_acao",
+    "mouse",
+    "escala",
+    "objetos",
+];
+const DO_MOUSE: [&str; 8] = [
+    "x", "y", "dx", "dy", "rolagem", "esquerdo", "direito", "meio",
+];
+const MAXIMO: usize = 40;
+
+fn letra(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// O que dá para escrever no cursor: onde a palavra começa (em caracteres) e
+/// as opções. `pedido` é o Ctrl+Espaço, que sugere mesmo sem nada digitado.
+pub fn sugerir(
+    texto: &str,
+    cursor: usize,
+    acoes: &[String],
+    pedido: bool,
+) -> Option<(usize, Vec<String>)> {
+    let antes: String = texto.chars().take(cursor).collect();
+    let prefixo: String = {
+        let fim: Vec<char> = antes.chars().rev().take_while(|&c| letra(c)).collect();
+        fim.into_iter().rev().collect()
+    };
+    let inicio = cursor - prefixo.chars().count();
+    let resto = &antes[..antes.len() - prefixo.len()];
+    // Dentro de um comentário não há o que completar.
+    if resto.rsplit('\n').next().unwrap_or_default().contains("//") {
+        return None;
+    }
+    let caminho = resto.strip_suffix('.').map(|r| {
+        let fim: Vec<char> = r
+            .chars()
+            .rev()
+            .take_while(|&c| letra(c) || c == '.')
+            .collect();
+        fim.into_iter().rev().collect::<String>()
+    });
+    let textos = |lista: &[&str]| lista.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let opcoes = match caminho.as_deref() {
+        Some("obj") => {
+            let mut lista = textos(&DO_OBJ);
+            // As variáveis que este script já usa.
+            for (_, depois) in texto
+                .match_indices("obj.")
+                .map(|(i, m)| (i, &texto[i + m.len()..]))
+            {
+                lista.push(depois.chars().take_while(|&c| letra(c)).collect());
+            }
+            lista
+        }
+        Some("jogo") => textos(&DO_JOGO),
+        Some("jogo.tecla" | "jogo.apertou") => TECLAS.iter().map(|t| t.0.to_string()).collect(),
+        Some("jogo.acao" | "jogo.apertou_acao" | "jogo.soltou_acao") => acoes.to_vec(),
+        Some("jogo.mouse") => textos(&DO_MOUSE),
+        Some(_) => return None,
+        None if prefixo.is_empty() && !pedido => return None,
+        None if prefixo.starts_with(|c: char| c.is_ascii_digit()) => return None,
+        None => {
+            let mut lista = textos(&PALAVRAS);
+            lista.extend(textos(&DA_ENGINE));
+            lista.push("obj".into());
+            // E os nomes que o próprio script usa.
+            lista.extend(
+                texto
+                    .split(|c| !letra(c))
+                    .filter(|p| p.len() > 2 && !p.starts_with(|c: char| c.is_ascii_digit()))
+                    .map(str::to_string),
+            );
+            lista
+        }
+    };
+    let baixo = prefixo.to_lowercase();
+    let mut vistas = std::collections::HashSet::new();
+    let achadas: Vec<String> = opcoes
+        .into_iter()
+        .filter(|o| !o.is_empty() && *o != prefixo && o.to_lowercase().starts_with(&baixo))
+        .filter(|o| vistas.insert(o.clone()))
+        .take(MAXIMO)
+        .collect();
+    (!achadas.is_empty()).then_some((inicio, achadas))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn sugere_campos_nomes_do_script_e_acoes() {
+        let de = |texto: &str, acoes: &[String]| {
+            sugerir(texto, texto.chars().count(), acoes, false).map(|s| s.1)
+        };
+        assert_eq!(de("é; obj.ro", &[]).unwrap(), ["rot_x", "rot_y", "rot_z"]);
+        assert!(
+            de("obj.vida = 1; obj.vi", &[])
+                .unwrap()
+                .contains(&"vida".into())
+        );
+        assert_eq!(de("let velocidade = 1; velo", &[]).unwrap(), ["velocidade"]);
+        assert_eq!(de("jogo.acao.pu", &["pular".into()]).unwrap(), ["pular"]);
+        assert_eq!(de("// obj.", &[]), None);
+        assert_eq!(de("outro.", &[]), None);
+        assert_eq!(de("a = ", &[]), None);
+    }
+}

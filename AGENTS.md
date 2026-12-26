@@ -13,7 +13,8 @@ O usuário fala português: código, comentários, interface e respostas em port
 O GDD do jogo fica fora deste repositório, no projeto Unreal:
 `~/Documentos/Unreal Projects/ChronosEdge/Docs/gdd_chronos_edge.md`.
 
-Acesso da IA pela própria engine (MCP) está adiado pelo usuário. Não proponha.
+Features planejadas (C#, Hub, eventos e MCP para IAs) estão em
+`docs/novas_features.md`. Só implemente quando o usuário pedir.
 
 ## Comandos
 
@@ -34,7 +35,9 @@ cargo fmt      # antes de terminar
 | `src/config.rs` | Configurações do projeto e preferências do editor |
 | `src/exportar.rs` | Build do jogo (release + assets) |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
-| `src/scripts.rs` | Motor Rhai e o que os scripts enxergam |
+| `src/scripts.rs` | Motor Rhai, o que os scripts enxergam, timers e gravação do depurador |
+| `src/logica.rs` | `Logica`: variáveis do Inspetor, grupos e ligações de eventos |
+| `src/entrada.rs` | Teclas, botões do mouse e o mapa de entrada |
 | `src/fisica/mod.rs` | Componente `Fisica` (Rigidbody, colisores, personagem, juntas, força) |
 | `src/fisica/simulacao.rs` | Corpos do Avian no Play, personagem, colisões e gatilhos |
 | `src/fisica/testes.rs` | Simulação sem janela |
@@ -55,7 +58,12 @@ cargo fmt      # antes de terminar
 | `src/editor/orientacao.rs` | Gizmo de eixos no canto da vista |
 | `src/editor/icones.rs` | Ícones clicáveis de câmera, luzes e objeto vazio |
 | `src/editor/selecao.rs` | `Selecionado` (vários; o último é o principal) |
-| `src/editor/externo.rs` | Abre scripts no editor externo (no Inspetor é só prévia) |
+| `src/editor/inspetor_logica.rs` | Variáveis dos scripts e grupos, no Inspetor |
+| `src/editor/eventos.rs` | Aba Eventos: ligar eventos a funções |
+| `src/editor/script.rs` | Painel Script: editor de código, busca, substituir e depurador |
+| `src/editor/completar.rs` | Sugestões do autocompletar |
+| `src/editor/realce.rs` | Cores do código Rhai |
+| `src/editor/externo.rs` | Abre scripts no editor externo, como alternativa |
 | `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
 | `src/editor/prefab.rs` | Prefabs: criar, comparar cópias e propagar mudanças |
 | `src/editor/historico.rs` | Desfazer e refazer |
@@ -71,7 +79,7 @@ assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
-assets/projeto.ron        nome, cena inicial, gravidade e janela do jogo
+assets/projeto.ron        nome, cena inicial, gravidade, janela e mapa de entrada
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
 .lixeira/                 itens excluídos pelo editor (fora do Git)
@@ -87,7 +95,7 @@ necessidade, e não use esses arquivos como base de testes.
 - **Mecânicas do jogo não entram na engine.** O Chronos do GDD (barra, tecla,
   câmera lenta) é o usuário quem monta, com scripts; não o recoloque em Rust.
 - O editor altera componentes (`Tipo`, `UsaMaterial`, `UsaScripts`, `Transform`,
-  `Fisica`, `Name`). Quem cria malha, material e luz é `aplicar_tipo`, em `cena.rs`.
+  `Fisica`, `Logica`, `Name`). Quem cria malha, material e luz é `aplicar_tipo`, em `cena.rs`.
 - `NaCena(n)` marca o que pertence à cena e guarda a ordem.
 - Arquivos `.ron` são alterados por pedidos (`PedidoDeCena`), atendidos em `Last`.
 - Uma cena tem exatamente uma câmera.
@@ -98,6 +106,10 @@ necessidade, e não use esses arquivos como base de testes.
   `editor/mod.rs`. A vista 3D é transparente e não pode virar janela solta.
   O arranjo fica em `layout.ron`, na pasta das preferências.
 - Item de menu novo: desenhe em `menu.rs` e atenda o `Pedido` em `editor/mod.rs`.
+- O painel Script guarda o texto na memória: Ctrl+S, Salvar e o Play gravam e
+  o motor relê. Arquivo mudado fora não é sobrescrito sem a pessoa escolher.
+- No egui, uma `ScrollArea` horizontal engole o pedido de rolagem vertical:
+  peça a rolagem do lado de fora dela. Campo sem foco perde a seleção.
 - Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem
   o editor, lê os `assets/` vizinhos e dá Play. Nada do jogo pode depender do
   editor. As preferências ficam em `~/.config/chronos-engine/`.
@@ -110,6 +122,20 @@ necessidade, e não use esses arquivos como base de testes.
   `diferem`, `mesclar`, `aplicar`) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
+
+## Scripts no Play
+
+- Cada objeto guarda as variáveis no `Mundo`; o Parar descarta. O quadro é:
+  `ao_iniciar` de quem é novo, timers, `atualizar`, física e colisões, e então
+  `despachar` atende eventos, criar e destruir.
+- O que o script pede (`emitir`, `criar`, `destruir`…) vira um `Pedido`; não
+  altere o mundo de dentro de uma função registrada no Rhai.
+- Ligações e alvos usam o nome do objeto. Instanciar um prefab renomeia e
+  ajusta os alvos de dentro.
+- O ponto de parada não trava o quadro: grava os passos (linha e variáveis) e o
+  jogo pausa no fim dele. Por isso não dá para mudar valores no meio.
+- Função registrada nova: acrescente também em `editor/completar.rs`.
+- A fonte do editor não tem setas como `→`; use `»`.
 
 ## Prefabs
 
@@ -159,7 +185,13 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 - `jogo.dt_real`: tempo real (use no que não deve desacelerar, como o jogador).
 - `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto):
   `q e r f w a s d espaco shift cima baixo esquerda direita`.
-- Scripts não guardam variáveis entre quadros.
+- `jogo.mouse`: `x`, `y` (na vista do jogo), `dx`, `dy`, `rolagem`, `esquerdo`,
+  `direito`, `meio`.
+- `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` e
+  `jogo.soltou_acao.pular`: ações do mapa de entrada (Arquivo > Configurações do
+  projeto).
+- O que se põe em `obj` dura até o Parar: `obj.vida = 100`. Vale para todos os
+  scripts do objeto. Variáveis soltas (`let`) somem no fim da função.
 - `jogo.objetos["Nome"].x` (também `y`, `z`): posições no início do quadro.
 - Um objeto pode ter vários scripts; rodam na ordem da lista.
 
@@ -175,6 +207,62 @@ fn ao_colidir(obj, outro, jogo) { obj }   // `jogo` é opcional
 
 let t = raio(x, y, z, dx, dy, dz, alcance);  // () ou t.nome, t.distancia, t.x, t.nx...
 ```
+
+### Início e variáveis do Inspetor
+
+```rhai
+// Cada uma vira um campo no Inspetor e um `obj.nome` no Play.
+fn variaveis() {
+    #{
+        passo: 2.0,                          // número, texto ou verdadeiro/falso
+        vida: faixa(100, 0, 100),            // barra: valor, mínimo, máximo
+        modo: opcoes("parado", ["parado", "seguindo"]),
+        tinta: cor(200, 120, 40),
+        alvo: objeto("Jogador"),             // lista dos objetos da cena
+        bala: arquivo("prefabs/bala.ron"),
+    }
+}
+
+fn ao_iniciar(obj) { obj }   // uma vez, antes do primeiro `atualizar`
+fn ao_destruir(obj) { obj }  // quando o objeto é destruído
+```
+
+### Eventos
+
+Ligue na aba **Eventos** (dois cliques no evento) ou por script. A função que
+recebe leva quem emitiu, os argumentos da ligação e o valor do `emitir`:
+
+```rhai
+emitir("abriu");            // ou emitir("dano", 10)
+ligar("Porta", "abriu", "Luz", "acender");
+desligar("Porta", "abriu", "Luz", "acender");
+fn acender(obj, outro, jogo) { obj }   // `jogo` é opcional
+```
+
+A engine emite sozinha `ao_iniciar`, `ao_destruir`, as colisões e gatilhos e
+`ao_apertar:<ação>`.
+
+### Grupos, timers e objetos
+
+```rhai
+grupo("inimigos")                  // nomes (os grupos se editam no Inspetor)
+avisar_grupo("inimigos", "fugir")  // chama fn fugir(obj, quem) em cada um
+depois(2.0, "explodir")            // chama fn explodir(obj) daqui a 2 s
+a_cada(0.5, "atirar")              // repete
+cancelar("atirar")
+let nome = criar("prefabs/bala.ron", obj.x, obj.y, obj.z);
+destruir(nome);                    // ou obj.destruir = true
+print("vida " + obj.vida);         // vai para o Console
+```
+
+Criar, destruir e eventos acontecem no fim do quadro. Os timers seguem o tempo
+do mundo (a câmera lenta os atrasa).
+
+### Pontos de parada
+
+No painel Script, clique à esquerda do número da linha. Ao passar por ela o jogo
+pausa e mostra o trecho executado: F9 volta, F10 avança, F11 entra na função e
+F12 continua. Os valores são só para ver.
 
 ## Armadilhas já encontradas
 
@@ -192,7 +280,8 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 ```
 
 Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
-`CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_FERRAMENTA=escalar` (ou
+`CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_PAINEL=Eventos`,
+`CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_FERRAMENTA=escalar` (ou
 `mover`, `girar`). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
 arquivo.

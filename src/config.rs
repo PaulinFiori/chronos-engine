@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::projeto::Projeto;
+use crate::{
+    entrada::{Acao, acoes_iniciais},
+    projeto::Projeto,
+};
 
 pub const ARQUIVO_DO_PROJETO: &str = "projeto.ron";
 
@@ -22,6 +25,8 @@ pub struct ConfigDoProjeto {
     pub largura: u32,
     pub altura: u32,
     pub tela_cheia: bool,
+    /// Mapa de entrada: as ações que os scripts consultam pelo nome.
+    pub acoes: Vec<Acao>,
 }
 
 impl Default for ConfigDoProjeto {
@@ -33,6 +38,7 @@ impl Default for ConfigDoProjeto {
             largura: 1280,
             altura: 720,
             tela_cheia: false,
+            acoes: acoes_iniciais(),
         }
     }
 }
@@ -64,7 +70,7 @@ pub struct Preferencias {
     pub passo_da_escala: f32,
     /// O painel Projeto em grade, em vez de lista.
     pub projeto_em_grade: bool,
-    /// Comando que abre os scripts; vazio usa o programa padrão do sistema.
+    /// Comando do editor externo de scripts; vazio usa o programa padrão do sistema.
     pub editor_externo: String,
 }
 

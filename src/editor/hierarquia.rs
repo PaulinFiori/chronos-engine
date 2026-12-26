@@ -17,6 +17,7 @@ use crate::{
     audio::Audio,
     cena::{self, Cena, DoPrefab, Instantaneo, NaCena, Objeto, Tipo, UsaMaterial, UsaScripts},
     fisica::{Colisor, Fisica},
+    logica::Logica,
     parentesco::{Pai, descende},
 };
 
@@ -114,7 +115,7 @@ pub fn desenhar(
 
     // Buscando, a lista é plana; sem busca, os filhos ficam dentro dos pais.
     let mut filhos: HashMap<Option<u32>, Vec<Item>> = HashMap::new();
-    for (entidade, numero, nome, _, tipo, .., pai, _, prefab) in &lista {
+    for (entidade, numero, nome, _, tipo, .., pai, _, prefab, _) in &lista {
         let pai = pai.map(|p| p.numero).filter(|_| filtro.is_empty());
         filhos.entry(pai).or_default().push(Item {
             entidade: *entidade,
@@ -574,6 +575,7 @@ pub struct Copiado {
     pai: Option<u32>,
     audio: Option<Audio>,
     prefab: Option<DoPrefab>,
+    logica: Option<Logica>,
 }
 
 /// Os objetos e tudo o que está dentro deles, sempre o pai antes do filho.
@@ -596,6 +598,7 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
             pai,
             audio,
             prefab,
+            logica,
         )) = objetos.get(ramo[i])
         {
             if *tipo != Tipo::Camera {
@@ -614,6 +617,7 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
                     pai: pai.map(|p| p.numero),
                     audio: audio.cloned(),
                     prefab: prefab.cloned(),
+                    logica: logica.cloned(),
                 });
             }
         }
@@ -667,6 +671,7 @@ pub fn do_prefab(caminho: &Path) -> Result<Vec<Copiado>, String> {
             pai: o.pai,
             audio: o.audio,
             prefab: o.prefab,
+            logica: o.logica,
         })
         .collect())
 }
@@ -745,6 +750,15 @@ fn colar(
         }
         if let Some(prefab) = &copiado.prefab {
             novo.insert(prefab.clone());
+        }
+        if let Some(logica) = &copiado.logica {
+            let mut logica = logica.clone();
+            for ligacao in &mut logica.eventos {
+                if let Some(nome) = nomes.get(&ligacao.alvo) {
+                    ligacao.alvo = nome.clone();
+                }
+            }
+            novo.insert(logica);
         }
         // Ficam selecionadas as cópias de fora, sem os filhos que vieram junto.
         if copiado.pai.is_none_or(|pai| !origem.contains(&pai)) {
@@ -886,6 +900,7 @@ mod testes {
             fisica: None,
             audio: None,
             prefab: None,
+            logica: None,
         };
         let salvo = Cena {
             objetos: vec![objeto("a", None), objeto("b", None), objeto("c", Some(1))],

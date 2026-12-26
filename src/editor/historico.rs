@@ -82,6 +82,7 @@ mod testes {
                 fisica: None,
                 audio: None,
                 prefab: None,
+                logica: None,
             },
         )])
     }

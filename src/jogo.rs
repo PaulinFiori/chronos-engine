@@ -1,15 +1,25 @@
 //! Modo Play: scripts em passo fixo de 60 Hz. O comportamento dos objetos
 //! (movimento, perseguição, câmera lenta) mora nos scripts de `assets/scripts/`.
 
-use bevy::prelude::*;
+use std::collections::{BTreeSet, HashMap};
+
+use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
+use rhai::Dynamic;
 
 use crate::{
-    cena::{Instantaneo, NaCena, PedidoDeCena, UsaScripts},
+    cena::{self, Instantaneo, NaCena, PedidoDeCena, Tipo, UsaScripts},
+    config::ConfigDoProjeto,
     console::Console,
+    entrada::{MouseAcumulado, juntar_mouse},
     fisica::{Mundo, alvos_do_raio},
+    logica::Logica,
+    parentesco::Pai,
     projeto::Projeto,
-    scripts::{Entrada, Scripts},
+    scripts::{Chamada, Comandos, DoObjeto, Dono, Entrada, Pedido, Scripts, para_dynamic},
 };
+
+/// Eventos que geram outros eventos param aqui, para não travar o quadro.
+const RODADAS_DE_EVENTOS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Modo {
@@ -26,6 +36,10 @@ pub struct Jogo {
     pub escala_do_tempo: f32,
     /// Falso enquanto um campo de texto do editor está em uso.
     pub teclado_livre: bool,
+    /// Falso com o ponteiro fora da vista do jogo.
+    pub mouse_livre: bool,
+    /// O Play acabou de começar.
+    comecou: bool,
     antes: Option<Instantaneo>,
     um_quadro: bool,
 }
@@ -36,6 +50,8 @@ impl Default for Jogo {
             modo: Modo::default(),
             escala_do_tempo: 1.0,
             teclado_livre: false,
+            mouse_livre: false,
+            comecou: false,
             antes: None,
             um_quadro: false,
         }
@@ -53,6 +69,7 @@ impl Jogo {
 
     pub fn iniciar(&mut self, cena: Instantaneo) {
         self.antes = Some(cena);
+        self.comecou = true;
         self.escala_do_tempo = 1.0;
         self.modo = Modo::Jogando;
     }
@@ -85,6 +102,10 @@ pub struct Passo(pub Option<f32>);
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PassoDoJogo;
 
+/// Depois da física: eventos, criação e destruição de objetos.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FimDoPasso;
+
 pub struct JogoPlugin;
 
 impl Plugin for JogoPlugin {
@@ -94,19 +115,106 @@ impl Plugin for JogoPlugin {
             .init_resource::<Console>()
             .init_resource::<Passo>()
             .init_resource::<Mundo>()
+            .init_resource::<MouseAcumulado>()
             .insert_resource(Time::<Fixed>::from_hz(60.0))
-            .add_systems(FixedUpdate, simular.in_set(PassoDoJogo));
+            .configure_sets(FixedUpdate, FimDoPasso.after(PassoDoJogo))
+            .add_systems(PreUpdate, juntar_mouse.after(bevy::input::InputSystems))
+            .add_systems(FixedUpdate, simular.in_set(PassoDoJogo))
+            .add_systems(FixedUpdate, despachar.in_set(FimDoPasso));
+    }
+}
+
+/// O que um script pode alterar de um objeto, e o que o identifica.
+pub type Atores<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static NaCena,
+        &'static Name,
+        &'static mut Transform,
+        Option<&'static UsaScripts>,
+        Option<&'static Logica>,
+    ),
+>;
+
+/// Chama a função em todos os scripts do objeto. Devolve se algum a tinha.
+#[allow(clippy::too_many_arguments)]
+pub fn chamar_nos_scripts(
+    scripts: &mut Scripts,
+    projeto: &Projeto,
+    console: &mut Console,
+    dono: Dono,
+    usados: Option<&UsaScripts>,
+    funcao: &str,
+    extras: &[Dynamic],
+    transform: &mut Mut<Transform>,
+    estado: &mut DoObjeto,
+) -> bool {
+    let entrada = scripts.entrada.clone();
+    let mut tinha = false;
+    for arquivo in usados.iter().flat_map(|u| &u.0) {
+        let mut novo = **transform;
+        let chamada = Chamada {
+            funcao,
+            extras: extras.to_vec(),
+        };
+        match scripts.chamar(
+            &projeto.raiz,
+            arquivo,
+            &dono,
+            chamada,
+            &mut novo,
+            estado,
+            &entrada,
+        ) {
+            Ok(chamou) => {
+                tinha |= chamou;
+                transform.set_if_neq(novo);
+            }
+            Err(erro) => {
+                error!("{erro}");
+                console.escrever(format!("Erro no script {erro}"));
+            }
+        }
+    }
+    tinha
+}
+
+#[derive(SystemParam)]
+struct Controles<'w, 's> {
+    teclado: Res<'w, ButtonInput<KeyCode>>,
+    botoes: Option<Res<'w, ButtonInput<MouseButton>>>,
+    mouse: ResMut<'w, MouseAcumulado>,
+    janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    cameras: Query<'w, 's, &'static Camera, With<NaCena>>,
+    config: Option<Res<'w, ConfigDoProjeto>>,
+}
+
+impl Controles<'_, '_> {
+    /// Onde o ponteiro está dentro da vista do jogo, em pixels.
+    fn posicao_do_mouse(&self) -> Vec2 {
+        let Some(ponteiro) = self.janela.iter().next().and_then(Window::cursor_position) else {
+            return Vec2::ZERO;
+        };
+        let canto = self
+            .cameras
+            .iter()
+            .next()
+            .and_then(Camera::logical_viewport_rect)
+            .map_or(Vec2::ZERO, |r| r.min);
+        ponteiro - canto
     }
 }
 
 fn simular(
     mut jogo: ResMut<Jogo>,
     tempo: Res<Time>,
-    teclado: Res<ButtonInput<KeyCode>>,
+    mut controles: Controles,
     projeto: Res<Projeto>,
     mut scripts: ResMut<Scripts>,
     mut console: ResMut<Console>,
-    mut atores: Query<(Entity, &NaCena, &Name, &mut Transform, Option<&UsaScripts>)>,
+    mut atores: Atores,
     mut passo: ResMut<Passo>,
     mut mundo: ResMut<Mundo>,
 ) {
@@ -115,40 +223,387 @@ fn simular(
         return;
     }
     jogo.um_quadro = false;
+    if std::mem::take(&mut jogo.comecou) {
+        scripts.reiniciar();
+    }
+    // Voltar a andar sai do ponto de parada.
+    scripts.continuar();
     let dt_real = tempo.delta_secs();
     passo.0 = Some(dt_real);
     let dt = dt_real * jogo.escala_do_tempo;
 
-    // As teclas não chegam aos scripts enquanto se digita no editor.
-    let teclado = jogo.teclado_livre.then_some(&*teclado);
-    // Foto das posições antes do quadro, para a ordem dos scripts não importar.
-    let posicoes: Vec<(String, Vec3)> = atores
-        .iter()
-        .map(|(_, _, nome, transform, _)| (nome.to_string(), transform.translation))
-        .collect();
-    let entrada = Entrada::nova(dt_real, jogo.escala_do_tempo, teclado, &posicoes);
+    let mut nomes = BTreeSet::new();
+    let mut grupos: HashMap<String, Vec<String>> = HashMap::new();
+    let mut posicoes = Vec::new();
+    let mut ordem: Vec<_> = atores.iter().map(|a| (a.1.0, a.0)).collect();
+    ordem.sort_unstable();
+    for &(_, entidade) in &ordem {
+        let Ok((_, _, nome, transform, _, logica)) = atores.get(entidade) else {
+            continue;
+        };
+        nomes.insert(nome.to_string());
+        for grupo in logica.iter().flat_map(|l| &l.grupos) {
+            grupos
+                .entry(grupo.clone())
+                .or_default()
+                .push(nome.to_string());
+        }
+        // Foto das posições antes do quadro, para a ordem dos scripts não importar.
+        posicoes.push((nome.to_string(), transform.translation));
+    }
+    scripts.definir_objetos(nomes, grupos);
+
+    // Teclas e mouse não chegam aos scripts enquanto se usa o editor.
+    let movimento = std::mem::take(&mut controles.mouse.movimento);
+    let rolagem = std::mem::take(&mut controles.mouse.rolagem);
+    let mouse = if jogo.mouse_livre {
+        (controles.posicao_do_mouse(), movimento, rolagem)
+    } else {
+        default()
+    };
+    let comandos = Comandos {
+        teclado: jogo.teclado_livre.then_some(&*controles.teclado),
+        botoes: controles.botoes.as_deref().filter(|_| jogo.mouse_livre),
+        mouse,
+        acoes: controles.config.as_deref().map_or(&[], |c| &c.acoes),
+    };
+    let mut entrada = Entrada::com_comandos(dt_real, jogo.escala_do_tempo, &comandos, &posicoes);
+    for &(_, entidade) in &ordem {
+        if let (Ok(ator), Some(estado)) = (atores.get(entidade), mundo.estados.get(&entidade)) {
+            entrada.com_variaveis(ator.2.as_str(), &estado.variaveis);
+        }
+    }
+    let apertadas = entrada.apertadas.clone();
+    scripts.entrada = entrada;
     scripts.definir_alvos(alvos_do_raio(&mundo, |e| {
         atores.get(e).ok().map(|ator| *ator.3)
     }));
 
-    let mut ordem: Vec<_> = atores.iter_mut().collect();
-    ordem.sort_by_key(|ator| ator.1.0);
-    for (entidade, _, _, mut transform, usados) in ordem {
+    // Primeiro o `ao_iniciar` de quem é novo, para todos estarem prontos.
+    for &(_, entidade) in &ordem {
+        let Ok((_, _, nome, mut transform, usados, logica)) = atores.get_mut(entidade) else {
+            continue;
+        };
         let estado = mundo.estados.entry(entidade).or_default();
+        let novo = !std::mem::replace(&mut estado.registrado, true);
+        if novo {
+            for ligacao in logica.iter().flat_map(|l| &l.eventos) {
+                scripts.ligacoes.push((nome.to_string(), ligacao.clone()));
+            }
+        }
+        let do_inspetor = logica.map(|l| l.variaveis.clone()).unwrap_or_default();
         for arquivo in usados.iter().flat_map(|u| &u.0) {
-            let mut novo = *transform;
-            match scripts.executar(&projeto.raiz, arquivo, &mut novo, estado, dt, &entrada) {
-                Ok(()) => {
-                    transform.set_if_neq(novo);
+            if estado.iniciados.contains(arquivo) {
+                continue;
+            }
+            estado.iniciados.push(arquivo.clone());
+            if let Err(erro) = scripts.declarar(&projeto.raiz, arquivo, &do_inspetor, estado) {
+                console.escrever(format!("Erro no script {erro}"));
+                continue;
+            }
+            chamar_nos_scripts(
+                &mut scripts,
+                &projeto,
+                &mut console,
+                Dono {
+                    objeto: entidade,
+                    nome: nome.as_str(),
+                },
+                Some(&UsaScripts(vec![arquivo.clone()])),
+                "ao_iniciar",
+                &[],
+                &mut transform,
+                estado,
+            );
+        }
+        if novo {
+            scripts.pedir(Pedido::Emitir {
+                origem: nome.to_string(),
+                evento: "ao_iniciar".into(),
+                outro: nome.to_string(),
+                args: Vec::new(),
+            });
+        }
+    }
+
+    for (entidade, arquivo, funcao) in scripts.vencidas(dt) {
+        let Ok((_, _, nome, mut transform, _, _)) = atores.get_mut(entidade) else {
+            continue;
+        };
+        let estado = mundo.estados.entry(entidade).or_default();
+        chamar_nos_scripts(
+            &mut scripts,
+            &projeto,
+            &mut console,
+            Dono {
+                objeto: entidade,
+                nome: nome.as_str(),
+            },
+            Some(&UsaScripts(vec![arquivo])),
+            &funcao,
+            &[],
+            &mut transform,
+            estado,
+        );
+    }
+
+    let passo_do_tempo = [Dynamic::from_float(dt as f64)];
+    for &(_, entidade) in &ordem {
+        let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade) else {
+            continue;
+        };
+        let estado = mundo.estados.entry(entidade).or_default();
+        chamar_nos_scripts(
+            &mut scripts,
+            &projeto,
+            &mut console,
+            Dono {
+                objeto: entidade,
+                nome: nome.as_str(),
+            },
+            usados,
+            "atualizar",
+            &passo_do_tempo,
+            &mut transform,
+            estado,
+        );
+    }
+
+    // Eventos de tecla: `ao_apertar:pular`.
+    let mut avisados = BTreeSet::new();
+    let teclas: Vec<(String, String)> = scripts
+        .ligacoes
+        .iter()
+        .filter(|(_, l)| {
+            l.evento
+                .strip_prefix("ao_apertar:")
+                .is_some_and(|a| apertadas.iter().any(|x| x == a))
+        })
+        .map(|(origem, l)| (origem.clone(), l.evento.clone()))
+        .filter(|par| avisados.insert(par.clone()))
+        .collect();
+    for (origem, evento) in teclas {
+        scripts.pedir(Pedido::Emitir {
+            outro: origem.clone(),
+            origem,
+            evento,
+            args: Vec::new(),
+        });
+    }
+    // Vale a partir da física deste quadro.
+    if let Some(escala) = scripts.pedido_de_escala() {
+        jogo.escala_do_tempo = escala;
+    }
+}
+
+/// Atende o que os scripts pediram durante o quadro.
+#[allow(clippy::too_many_arguments)]
+fn despachar(
+    mut commands: Commands,
+    mut jogo: ResMut<Jogo>,
+    passo: Res<Passo>,
+    projeto: Res<Projeto>,
+    mut scripts: ResMut<Scripts>,
+    mut console: ResMut<Console>,
+    mut atores: Atores,
+    mut mundo: ResMut<Mundo>,
+    pais: Query<(Entity, &Pai)>,
+    tipos: Query<&Tipo>,
+) {
+    if passo.0.is_none() {
+        return;
+    }
+    let por_nome: HashMap<String, Entity> = atores.iter().map(|a| (a.2.to_string(), a.0)).collect();
+    let mut ocupados: BTreeSet<String> = por_nome.keys().cloned().collect();
+    let mut destruidos: Vec<Entity> = Vec::new();
+
+    for _ in 0..RODADAS_DE_EVENTOS {
+        // O que se marcou para destruir ainda avisa antes de sumir.
+        let marcados: Vec<String> = atores
+            .iter()
+            .filter(|a| mundo.estados.get(&a.0).is_some_and(|e| e.destruir))
+            .map(|a| a.2.to_string())
+            .collect();
+        for nome in marcados {
+            if let Some(estado) = por_nome.get(&nome).and_then(|e| mundo.estados.get_mut(e)) {
+                estado.destruir = false;
+            }
+            scripts.pedir(Pedido::Destruir(nome));
+        }
+        let pedidos = scripts.tirar_pedidos();
+        if pedidos.is_empty() {
+            break;
+        }
+        for pedido in pedidos {
+            // (alvo, função, extras)
+            let mut chamadas: Vec<(String, String, Vec<Dynamic>)> = Vec::new();
+            match pedido {
+                Pedido::Emitir {
+                    origem,
+                    evento,
+                    outro,
+                    args,
+                } => {
+                    for (de, ligacao) in &scripts.ligacoes {
+                        if *de != origem || ligacao.evento != evento {
+                            continue;
+                        }
+                        let alvo = if ligacao.alvo.is_empty() {
+                            &origem
+                        } else {
+                            &ligacao.alvo
+                        };
+                        let mut extras = vec![Dynamic::from(outro.clone())];
+                        extras.extend(ligacao.args.iter().map(para_dynamic));
+                        extras.extend(args.iter().cloned());
+                        chamadas.push((alvo.clone(), ligacao.funcao.clone(), extras));
+                    }
                 }
-                Err(erro) => {
-                    error!("{erro}");
-                    console.escrever(format!("Erro no script {erro}"));
+                Pedido::Avisar {
+                    grupo,
+                    funcao,
+                    origem,
+                } => {
+                    for alvo in scripts.do_grupo(&grupo) {
+                        let extras = vec![Dynamic::from(origem.clone())];
+                        chamadas.push((alvo, funcao.clone(), extras));
+                    }
+                }
+                Pedido::Ligar(de, ligacao) => scripts.ligacoes.push((de, ligacao)),
+                Pedido::Desligar(de, ligacao) => scripts.ligacoes.retain(|(d, l)| {
+                    *d != de
+                        || l.evento != ligacao.evento
+                        || l.alvo != ligacao.alvo
+                        || l.funcao != ligacao.funcao
+                }),
+                Pedido::Criar {
+                    arquivo,
+                    posicao,
+                    nome,
+                } => {
+                    ocupados.insert(nome.clone());
+                    let caminho = projeto.raiz.join(&arquivo);
+                    let primeiro = scripts.proximo_numero;
+                    match cena::instanciar(
+                        &mut commands,
+                        &caminho,
+                        &nome,
+                        posicao,
+                        primeiro,
+                        &mut ocupados,
+                    ) {
+                        Ok(total) => scripts.proximo_numero += total,
+                        Err(erro) => console.escrever(format!("Erro ao criar {arquivo}: {erro}")),
+                    }
+                }
+                Pedido::Destruir(nome) => {
+                    let Some(&entidade) = por_nome.get(&nome) else {
+                        continue;
+                    };
+                    // O objeto e o que está dentro dele.
+                    let mut ramo = vec![entidade];
+                    let mut i = 0;
+                    while i < ramo.len() {
+                        if let Ok(numero) = atores.get(ramo[i]).map(|a| a.1.0) {
+                            let dentro: Vec<Entity> = pais
+                                .iter()
+                                .filter(|(e, p)| p.numero == numero && !ramo.contains(e))
+                                .map(|(e, _)| e)
+                                .collect();
+                            ramo.extend(dentro);
+                        }
+                        i += 1;
+                    }
+                    for entidade in ramo {
+                        // A câmera não se destrói: a cena ficaria sem imagem.
+                        if tipos.get(entidade).is_ok_and(|t| *t == Tipo::Camera) {
+                            console.escrever("A câmera não pode ser destruída.");
+                            continue;
+                        }
+                        if destruidos.contains(&entidade) {
+                            continue;
+                        }
+                        let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
+                        else {
+                            continue;
+                        };
+                        destruidos.push(entidade);
+                        let estado = mundo.estados.entry(entidade).or_default();
+                        let dono = Dono {
+                            objeto: entidade,
+                            nome: nome.as_str(),
+                        };
+                        chamar_nos_scripts(
+                            &mut scripts,
+                            &projeto,
+                            &mut console,
+                            dono,
+                            usados,
+                            "ao_destruir",
+                            &[],
+                            &mut transform,
+                            estado,
+                        );
+                        estado.destruir = false;
+                        scripts.pedir(Pedido::Emitir {
+                            origem: nome.to_string(),
+                            evento: "ao_destruir".into(),
+                            outro: nome.to_string(),
+                            args: Vec::new(),
+                        });
+                    }
+                }
+            }
+            for (alvo, funcao, extras) in chamadas {
+                let Some(&entidade) = por_nome.get(&alvo) else {
+                    console.escrever(format!("Evento: não há objeto \"{alvo}\""));
+                    continue;
+                };
+                let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade) else {
+                    continue;
+                };
+                let estado = mundo.estados.entry(entidade).or_default();
+                let dono = Dono {
+                    objeto: entidade,
+                    nome: nome.as_str(),
+                };
+                let tinha = chamar_nos_scripts(
+                    &mut scripts,
+                    &projeto,
+                    &mut console,
+                    dono,
+                    usados,
+                    &funcao,
+                    &extras,
+                    &mut transform,
+                    estado,
+                );
+                if !tinha {
+                    console.escrever(format!(
+                        "Evento: \"{alvo}\" não tem a função {funcao} com {} argumento(s) depois do obj",
+                        extras.len()
+                    ));
                 }
             }
         }
     }
-    // Vale a partir da física deste quadro.
+
+    for entidade in destruidos {
+        if let Ok((_, _, nome, _, _, _)) = atores.get(entidade) {
+            // Um objeto novo com o mesmo nome não herda as ligações.
+            let nome = nome.to_string();
+            scripts.ligacoes.retain(|(de, _)| *de != nome);
+        }
+        scripts.esquecer(entidade);
+        mundo.estados.remove(&entidade);
+        commands.entity(entidade).despawn();
+    }
+    for mensagem in scripts.tirar_mensagens() {
+        console.escrever(mensagem);
+    }
+    if scripts.parou() && jogo.modo == Modo::Jogando {
+        jogo.modo = Modo::Pausado;
+    }
     if let Some(escala) = scripts.pedido_de_escala() {
         jogo.escala_do_tempo = escala;
     }

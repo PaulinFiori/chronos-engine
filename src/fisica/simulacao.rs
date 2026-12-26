@@ -9,16 +9,17 @@ use std::{
 
 use avian3d::{prelude::*, schedule::PhysicsSchedulePlugin};
 use bevy::{ecs::schedule::ScheduleLabel, ecs::system::SystemParam, prelude::*};
+use rhai::Dynamic;
 
 use super::{Colisor, Corpo, Fisica, Forma, Personagem, TipoDeCorpo, TipoDeJunta};
 use crate::{
     cena::{NaCena, Tipo, UsaScripts},
     config::ConfigDoProjeto,
     console::Console,
-    jogo::{Jogo, PassoDoJogo},
+    jogo::{FimDoPasso, Jogo, PassoDoJogo, chamar_nos_scripts},
     parentesco::seguir_pais,
     projeto::Projeto,
-    scripts::{Alvo, DoObjeto, Entrada, Scripts},
+    scripts::{Alvo, DoObjeto, Dono, Pedido, Scripts},
 };
 
 /// O Avian só avança quando a engine manda: assim pausa, "Quadro" e câmera lenta valem.
@@ -42,8 +43,9 @@ struct Ligacao {
 #[derive(Resource, Default)]
 pub struct Mundo {
     ligacoes: Vec<Ligacao>,
-    /// Âncoras e juntas, descartadas junto com os corpos.
-    extras: Vec<Entity>,
+    /// Âncoras e juntas, descartadas junto com os corpos. A junta guarda os
+    /// dois corpos que une.
+    extras: Vec<(Entity, Option<[Entity; 2]>)>,
     ativo: bool,
     pub estados: HashMap<Entity, DoObjeto>,
     /// Pares (objeto, outro, é gatilho) que se tocavam no quadro anterior.
@@ -64,7 +66,8 @@ impl Plugin for FisicaPlugin {
                     montar.before(PassoDoJogo),
                     (mover, avancar_fisica, devolver, avisar_toques, seguir_pais)
                         .chain()
-                        .after(PassoDoJogo),
+                        .after(PassoDoJogo)
+                        .before(FimDoPasso),
                 ),
             )
             .add_systems(Update, desmontar);
@@ -78,7 +81,7 @@ fn desmontar(mut commands: Commands, jogo: Res<Jogo>, mut mundo: ResMut<Mundo>) 
     for ligacao in &mundo.ligacoes {
         commands.entity(ligacao.corpo).despawn();
     }
-    for entidade in &mundo.extras {
+    for (entidade, _) in &mundo.extras {
         commands.entity(*entidade).despawn();
     }
     *mundo = Mundo::default();
@@ -151,17 +154,44 @@ fn montar(
     cena: ParaMontar,
     config: Option<Res<ConfigDoProjeto>>,
 ) {
-    if !jogo.rodando() || mundo.ativo {
+    if !jogo.rodando() {
         return;
     }
-    mundo.ativo = true;
-    if let Some(config) = config {
+    if !std::mem::replace(&mut mundo.ativo, true)
+        && let Some(config) = config
+    {
         commands.insert_resource(Gravity(Vec3::NEG_Y * config.gravidade));
+    }
+    // Scripts criam e destroem objetos no meio do Play: acompanha os dois.
+    let mut sumiram = HashSet::new();
+    mundo.ligacoes.retain(|l| {
+        let existe = cena.contains(l.objeto);
+        if !existe {
+            commands.entity(l.corpo).despawn();
+            sumiram.insert(l.corpo);
+        }
+        existe
+    });
+    if !sumiram.is_empty() {
+        mundo.extras.retain(|(entidade, corpos)| {
+            let solta = corpos.is_some_and(|c| c.iter().any(|c| sumiram.contains(c)));
+            if solta {
+                commands.entity(*entidade).despawn();
+            }
+            !solta
+        });
+    }
+    let montados: HashSet<Entity> = mundo.ligacoes.iter().map(|l| l.objeto).collect();
+    if cena.iter().all(|item| montados.contains(&item.0)) {
+        return;
     }
     let mut lista: Vec<_> = cena.iter().collect();
     lista.sort_by_key(|item| item.1.0);
+    let novos = |item: &&(Entity, &NaCena, &Name, &Transform, &Tipo, &Fisica, bool)| {
+        !montados.contains(&item.0)
+    };
 
-    for (objeto, _, nome, transform, tipo, fisica, tem_scripts) in &lista {
+    for (objeto, _, nome, transform, tipo, fisica, tem_scripts) in lista.iter().filter(novos) {
         let escala = transform.scale;
         let tipo_do_corpo = match (fisica.personagem, fisica.corpo) {
             (Some(_), _) => TipoDeCorpo::Cinematico,
@@ -252,16 +282,11 @@ fn montar(
             ultima: **transform,
         });
         let velocidade = fisica.corpo.filter(|_| dinamico);
-        mundo.estados.insert(
-            *objeto,
-            DoObjeto {
-                velocidade: velocidade.map_or(Vec3::ZERO, |c| c.velocidade_inicial.into()),
-                ..default()
-            },
-        );
+        mundo.estados.entry(*objeto).or_default().velocidade =
+            velocidade.map_or(Vec3::ZERO, |c| c.velocidade_inicial.into());
     }
 
-    for (objeto, _, _, transform, _, fisica, _) in &lista {
+    for (objeto, _, _, transform, _, fisica, _) in lista.iter().filter(novos) {
         for junta in &fisica.juntas {
             let Some(meu) = corpo_de(&mundo, *objeto) else {
                 continue;
@@ -291,7 +316,7 @@ fn montar(
                             Rotation::default(),
                         ))
                         .id();
-                    mundo.extras.push(fixo);
+                    mundo.extras.push((fixo, None));
                     (fixo, ancora)
                 }
             };
@@ -343,7 +368,7 @@ fn montar(
                 }
             }
             let id = nova.id();
-            mundo.extras.push(id);
+            mundo.extras.push((id, Some([outro, meu])));
         }
     }
 }
@@ -681,15 +706,14 @@ fn avisar_toques(
     passo: Res<crate::jogo::Passo>,
     mut mundo: ResMut<Mundo>,
     toques: Toques,
-    mut cena: Query<(&NaCena, &Name, &mut Transform, Option<&UsaScripts>)>,
-    teclado: Res<ButtonInput<KeyCode>>,
+    mut cena: Query<(&NaCena, &mut Transform, Option<&UsaScripts>)>,
     projeto: Res<Projeto>,
     mut scripts: ResMut<Scripts>,
     mut console: ResMut<Console>,
 ) {
-    let Some(dt_real) = passo.0 else {
+    if passo.0.is_none() {
         return;
-    };
+    }
     let mundo = &mut *mundo;
     let dono: HashMap<Entity, Entity> = mundo
         .ligacoes
@@ -771,56 +795,41 @@ fn avisar_toques(
         };
         avisos.push((a, b, funcao));
     }
-    if avisos.is_empty() {
-        return;
-    }
-
-    let dt = dt_real * jogo.escala_do_tempo;
-    let alvos: Vec<(String, Vec3)> = cena
-        .iter()
-        .map(|(_, nome, t, _)| (nome.to_string(), t.translation))
-        .collect();
-    let entrada = Entrada::nova(
-        dt_real,
-        jogo.escala_do_tempo,
-        jogo.teclado_livre.then_some(&*teclado),
-        &alvos,
-    );
     for (objeto, outro, funcao) in avisos {
-        let Some(nome_do_outro) = mundo
-            .ligacoes
-            .iter()
-            .find(|l| l.objeto == outro)
-            .map(|l| l.nome.clone())
-        else {
+        let nome_de = |e: Entity| {
+            mundo
+                .ligacoes
+                .iter()
+                .find(|l| l.objeto == e)
+                .map(|l| l.nome.clone())
+        };
+        let (Some(nome), Some(nome_do_outro)) = (nome_de(objeto), nome_de(outro)) else {
             continue;
         };
-        let Ok((_, _, mut transform, usados)) = cena.get_mut(objeto) else {
+        let Ok((_, mut transform, usados)) = cena.get_mut(objeto) else {
             continue;
         };
         let estado = mundo.estados.entry(objeto).or_default();
-        for arquivo in usados.iter().flat_map(|u| &u.0) {
-            let mut novo = *transform;
-            let resultado = scripts.avisar(
-                &projeto.raiz,
-                arquivo,
-                funcao,
-                &nome_do_outro,
-                &mut novo,
-                estado,
-                dt,
-                &entrada,
-            );
-            match resultado {
-                Ok(()) => {
-                    transform.set_if_neq(novo);
-                }
-                Err(erro) => {
-                    error!("{erro}");
-                    console.escrever(format!("Erro no script {erro}"));
-                }
-            }
-        }
+        chamar_nos_scripts(
+            &mut scripts,
+            &projeto,
+            &mut console,
+            Dono {
+                objeto,
+                nome: &nome,
+            },
+            usados,
+            funcao,
+            &[Dynamic::from(nome_do_outro.clone())],
+            &mut transform,
+            estado,
+        );
+        scripts.pedir(Pedido::Emitir {
+            origem: nome,
+            evento: funcao.into(),
+            outro: nome_do_outro,
+            args: Vec::new(),
+        });
     }
     if let Some(escala) = scripts.pedido_de_escala() {
         jogo.escala_do_tempo = escala;

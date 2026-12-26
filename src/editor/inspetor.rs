@@ -93,6 +93,7 @@ pub fn desenhar(
         _,
         audio,
         prefab,
+        logica,
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
@@ -165,6 +166,11 @@ pub fn desenhar(
                 editar_scripts(ui, commands, entidade, atuais, projeto);
             });
 
+            let atuais = usa_scripts.map_or_else(Vec::new, |s| s.0.clone());
+            super::inspetor_logica::desenhar(
+                ui, commands, entidade, logica, &atuais, projeto, &nomes,
+            );
+
             if let Some(audio) = audio {
                 let mut novo = audio.clone();
                 let mut remover = false;
@@ -220,7 +226,7 @@ fn editar_scripts(
             if ui.small_button("✖").on_hover_text("Remover").clicked() {
                 novos.remove(indice);
             }
-            ui.label(arquivo);
+            botao_do_script(ui, arquivo);
         });
     }
     let botao = egui::Button::new("+ Adicionar script")
@@ -250,6 +256,21 @@ fn editar_scripts(
             commands.entity(entidade).insert(UsaScripts(novos));
         }
     }
+}
+
+/// O nome do script, que abre o editor ao ser clicado.
+pub fn botao_do_script(ui: &mut egui::Ui, arquivo: &str) {
+    if ui.link(arquivo).on_hover_text("Editar").clicked() {
+        let id = egui::Id::new(PEDIDO_DE_SCRIPT);
+        ui.data_mut(|d| d.insert_temp(id, arquivo.to_string()));
+    }
+}
+
+const PEDIDO_DE_SCRIPT: &str = "editar_script";
+
+/// O script clicado neste quadro, se houve um.
+pub fn script_pedido(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::new(PEDIDO_DE_SCRIPT)))
 }
 
 /// Borda tracejada, para o que acrescenta um item à lista.

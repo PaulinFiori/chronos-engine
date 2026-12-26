@@ -175,11 +175,16 @@ const CENA_NOVA: &str = "(
 )
 ";
 
-const SCRIPT_NOVO: &str = "// Roda a cada quadro do Play (60 por segundo).
-// obj: x, y, z, rot_x, rot_y, rot_z (graus). Devolva o `obj` no final.
+const SCRIPT_NOVO: &str = "// Roda uma vez, quando o objeto começa.
+fn ao_iniciar(obj) {
+    obj
+}
+
+// Roda a cada quadro do Play (60 por segundo). Devolva o `obj` no final.
+// obj: x, y, z, rot_x, rot_y, rot_z (graus). O que se põe nele fica guardado.
 // dt: tempo do mundo (segue a câmera lenta). jogo.dt_real: tempo real.
-// jogo.tecla.w / a / s / d / espaco / shift / cima / baixo / esquerda / direita
-// jogo.objetos[\"Nome\"].x / y / z
+// jogo.acao.pular, jogo.tecla.w, jogo.objetos[\"Nome\"].x
+// Mais em Ajuda > API dos scripts.
 fn atualizar(obj, dt, jogo) {
     obj
 }

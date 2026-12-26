@@ -1,9 +1,12 @@
 # Novas features da Chronos Engine
 
-Planejamento. **Nada daqui está implementado.**
+Planejamento. **Os itens sem marca ainda não existem.**
 
 1. [Scripts em C#](#1-scripts-em-c)
 2. [Chronos Hub](#2-chronos-hub)
+3. [Eventos e scripts como no Godot](#3-eventos-e-scripts-como-no-godot)
+4. [MCP: acesso para IAs](#4-mcp-acesso-para-ias)
+5. [Tema claro e escuro](#5-tema-claro-e-escuro)
 
 ---
 
@@ -18,7 +21,7 @@ Rust; só os scripts mudam de linguagem.
 
 - Scripts Rhai em `assets/scripts/*.rhai`.
 - `atualizar(obj, dt, jogo)` roda 60 vezes por segundo no Play.
-- Abrem em um editor externo; no Inspetor há só a prévia.
+- São editados no painel Script da engine; o editor externo é opcional.
 
 ### Como deve ficar
 
@@ -39,10 +42,11 @@ public class Girar : Script
 - [ ] Carregar o .NET dentro da engine (`hostfxr`; avaliar o crate `netcorehost`).
 - [ ] Criar a biblioteca C# `Chronos` com a API dos scripts.
 - [ ] Criar o `.csproj` de cada projeto, para o editor externo autocompletar.
+- [ ] Cores, funções e erros de C# no painel Script.
 - [ ] Compilar os scripts ao salvar ou antes do Play.
 - [ ] Mostrar erros de compilação e exceções no Console, com arquivo e linha.
 - [ ] Recarregar os scripts compilados sem fechar o editor.
-- [ ] "Criar > Script" gera um `.cs`; prévia e editor externo valem para `.cs`.
+- [ ] "Criar > Script" gera um `.cs`; o painel Script e a prévia valem para `.cs`.
 - [ ] Levar o .NET junto no build do jogo.
 - [ ] Atualizar "Ajuda > API dos scripts" e o `AGENTS.md`.
 
@@ -141,14 +145,143 @@ encontrá-lo de novo na lista.
 
 ---
 
+## 3. Eventos e scripts como no Godot
+
+Levantado na documentação do Godot (versão estável, dezembro de 2026):
+[sinais](https://docs.godotengine.org/en/stable/getting_started/step_by_step/signals.html),
+[editor de scripts](https://docs.godotengine.org/en/stable/tutorials/editor/script_editor.html),
+[variáveis exportadas](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html).
+
+### Eventos (os "sinais" do Godot)
+
+No Godot, uma aba ao lado do Inspetor lista os eventos do objeto. Dois cliques
+em um deles abrem uma janela para escolher quem recebe, e o editor cria a função
+no script. Também dá para ligar por código e criar eventos próprios.
+
+Na Chronos isso está na aba **Eventos** e na API dos scripts (`AGENTS.md`).
+
+- [x] Aba **Eventos** ao lado do Inspetor, com os eventos do objeto.
+- [x] Ligar um evento a uma função de outro objeto; a ligação é salva na cena.
+- [x] Criar a função no script ao ligar, e abrir o painel Script nela.
+- [x] Argumentos extras na ligação.
+- [x] Marca na linha da função que recebe um evento.
+- [x] Eventos próprios: `emitir("morreu")` no script.
+- [x] Ligar e desligar por script.
+- [x] Eventos novos: início do objeto, destruição e ação apertada. Timers chamam
+      a função direto.
+- [ ] Evento de fim de um som.
+
+### O que os scripts podem fazer
+
+- [x] `ao_iniciar`, que roda uma vez.
+- [x] Variáveis que duram entre quadros e zeram a cada Play.
+- [x] Variáveis editáveis no Inspetor, por objeto (número com faixa, texto,
+      cor, lista de opções, arquivo, outro objeto).
+- [x] Criar e destruir objetos e instanciar prefabs.
+- [x] Timers.
+- [x] Grupos (etiquetas), com aviso a todos de um grupo.
+- [ ] Scripts globais.
+- [x] Mapa de entrada nas configurações do projeto, com mouse.
+- [ ] Trocar de cena.
+- [x] `print` indo para o Console.
+
+### Editor de scripts
+
+Já existe: cores, números de linha, erro de sintaxe na linha, lista de scripts e
+de funções, buscar, substituir, ir para a linha, comentar, indentar,
+autocompletar e pontos de parada.
+
+- [x] Autocompletar.
+- [x] Substituir no script aberto.
+- [ ] Buscar e substituir em todos os arquivos.
+- [ ] Ajuda da função sob o cursor (F1).
+- [ ] Mover, duplicar e apagar linhas.
+- [ ] Dobrar blocos.
+- [ ] Marcadores.
+- [ ] Vários cursores.
+- [ ] Abrir o script pelo ícone ao lado do objeto na Hierarquia.
+
+### Depuração
+
+- [x] Pontos de parada, passo a passo e valores das variáveis.
+- [ ] Ver e mudar os objetos durante o Play.
+- [ ] Mostrar colisores durante o Play.
+
+**Falta:** trocar de cena, scripts globais, o fim de som e os itens do editor
+acima.
+
+---
+
+## 4. MCP: acesso para IAs
+
+### Objetivo
+
+Um servidor MCP para uma IA (como o Claude Code) ver e editar o projeto pela
+própria engine, com o editor aberto.
+
+### O que a IA precisa poder fazer
+
+- [ ] Listar os objetos da cena e ler os componentes de cada um.
+- [ ] Criar, mudar e excluir objetos e componentes.
+- [ ] Ler, criar e alterar scripts, materiais, prefabs e cenas.
+- [ ] Dar Play, pausar, avançar um quadro e parar.
+- [ ] Ler o Console e os erros dos scripts.
+- [ ] Capturar a imagem da vista.
+- [ ] Ler a API dos scripts.
+
+### Pontos de atenção
+
+- O que a IA mudar deve entrar no desfazer do editor.
+- Só aceitar conexões deste computador, e ligar apenas quando o usuário quiser.
+- Excluir manda para a `.lixeira`, como no editor.
+- O servidor não vai no build do jogo.
+
+### Fases
+
+1. Só leitura: cena, arquivos, Console e captura.
+2. Edição de objetos e arquivos.
+3. Controle do Play.
+
+**Pronto quando:** uma IA monta um objeto com script, dá Play e confere o
+resultado sem o usuário copiar nada.
+
+---
+
+## 5. Tema claro e escuro
+
+### Objetivo
+
+Escolher o tema do editor: claro ou escuro. Hoje só há o escuro.
+
+### O que precisa ser feito
+
+- [ ] Opção **Tema** em Editar > Preferências, trocando na hora.
+- [ ] Guardar a escolha nas preferências do editor, continuando a ler as antigas
+      (que ficam no escuro).
+- [ ] Cores claras para painéis, cartões, botões e barra de cima (`tema.rs`) e
+      para as cores fixas espalhadas nos outros arquivos do editor.
+- [ ] Cores do código para fundo claro (`realce.rs` e o painel Script).
+- [ ] Conferir o contraste da grade, dos contornos e das alças na vista 3D.
+
+O jogo exportado não muda: o tema é só do editor.
+
+**Pronto quando:** dá para alternar entre os dois e tudo continua legível nos
+dois, sem fechar o editor.
+
+---
+
 ## Ordem sugerida
 
 1. **Hub, fases 1 e 2.** Separar projeto e engine define onde ficam os scripts.
 2. **C#, fases 1 a 3.**
 3. **Hub, fases 3 e 4.**
 
+A posição do MCP e do tema claro nesta ordem está a decidir.
+
 ## A decidir
 
+- Eventos e variáveis no Inspetor já existem no Rhai; a troca para C# precisa
+  refazê-los em parte.
 - O Rhai continua junto com o C# ou sai?
 - O Hub precisa rodar só no Linux ou também no Windows?
 - O `ChronosEdge` passa a ser o primeiro projeto criado pelo Hub?

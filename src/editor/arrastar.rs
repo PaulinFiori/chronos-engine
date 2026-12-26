@@ -75,7 +75,7 @@ pub fn etiqueta(ctx: &egui::Context, destino: Option<&str>) {
     };
     let nome = caminho.file_name().unwrap_or_default().to_string_lossy();
     let texto = match destino {
-        Some(destino) => format!("{nome} → {destino}"),
+        Some(destino) => format!("{nome} » {destino}"),
         None => nome.into_owned(),
     };
     egui::Area::new("arrastando".into())

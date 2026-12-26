@@ -4,18 +4,23 @@ mod alcas;
 mod arquivos;
 mod arrastar;
 mod barra;
+mod completar;
+mod eventos;
 mod externo;
 mod hierarquia;
 mod historico;
 mod icones;
 mod inspetor;
 mod inspetor_fisica;
+mod inspetor_logica;
 mod inspetor_varios;
 mod janelas;
 mod menu;
 mod orientacao;
 mod paineis;
 mod prefab;
+mod realce;
+mod script;
 mod selecao;
 mod tema;
 mod vista;
@@ -40,7 +45,8 @@ use crate::{
     console::Console,
     exportar,
     fisica::Fisica,
-    jogo::Jogo,
+    jogo::{Jogo, Modo},
+    logica::Logica,
     parentesco::Pai,
     projeto::{Item, Projeto},
     scripts::Scripts,
@@ -107,6 +113,7 @@ type Objetos<'w, 's> = Query<
         Option<&'static Pai>,
         Option<&'static Audio>,
         Option<&'static DoPrefab>,
+        Option<&'static Logica>,
     ),
     Without<CameraDoEditor>,
 >;
@@ -123,6 +130,8 @@ struct Estado<'w, 's> {
     jogo: ResMut<'w, Jogo>,
     angulos: Local<'s, inspetor::Angulos>,
     painel: Local<'s, arquivos::Painel>,
+    codigo: Local<'s, script::Editor>,
+    eventos: Local<'s, eventos::Painel>,
     projeto: Res<'w, Projeto>,
     console: ResMut<'w, Console>,
     versao: ResMut<'w, VersaoDosMateriais>,
@@ -214,6 +223,9 @@ fn desenhar_editor(
         }
         if let Ok(arquivo) = std::env::var("CHRONOS_ARQUIVO") {
             let caminho = estado.projeto.raiz.join(arquivo);
+            if Item::de(&caminho) == Some(Item::Script) {
+                abrir_script(&mut estado, &caminho);
+            }
             estado.painel.selecionar(caminho);
         }
         if let Ok(nome) = std::env::var("CHRONOS_FERRAMENTA") {
@@ -223,6 +235,19 @@ fn desenhar_editor(
                 "escalar" => Ferramenta::Escalar,
                 _ => Ferramenta::Tudo,
             };
+        }
+        // `CHRONOS_PAINEL=Eventos` traz um painel para a frente.
+        if let Ok(nome) = std::env::var("CHRONOS_PAINEL")
+            && let Some(painel) = Painel::FECHAVEIS.into_iter().find(|p| p.nome() == nome)
+        {
+            estado.layout.mostrar(painel);
+        }
+        // `CHRONOS_PONTO=7` marca um ponto de parada no script aberto.
+        if let Some(linha) = std::env::var("CHRONOS_PONTO")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            estado.codigo.marcar_ponto(linha);
         }
         if std::env::var_os("CHRONOS_JOGAR").is_some() {
             comando = Some(Comando::Jogar);
@@ -261,6 +286,7 @@ fn desenhar_editor(
         && !*estado.salvar_de_novo
         && std::mem::take(&mut *estado.sair_depois)
         && !alterada
+        && !estado.codigo.alterado()
     {
         sair.write(AppExit::Success);
     }
@@ -269,6 +295,15 @@ fn desenhar_editor(
         pedidos.write(PedidoDeCena::Salvar);
     }
     let mut abrir = None;
+    let mut editar = None;
+    let mut pedido_do_codigo = None;
+    let mut pedido_de_evento = None;
+    // O ponto de parada só vale durante o Play.
+    let parada = estado.scripts.parada().filter(|_| estado.jogo.rodando());
+    if estado.codigo.parar(parada, &estado.projeto) {
+        estado.layout.mostrar(Painel::Script);
+    }
+    let acoes: Vec<String> = estado.config.acoes.iter().map(|a| a.nome.clone()).collect();
     let mut solto = None;
     let mut virar_prefab = Vec::new();
     let ctrl = teclado.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -281,6 +316,10 @@ fn desenhar_editor(
     // Salvar vale mesmo com o cursor em um campo do inspetor.
     if editando && ctrl && apertou(KeyCode::KeyS) && estado.perguntas.is_empty() {
         comando = Some(Comando::Salvar);
+    }
+    // Os scripts salvam também durante o Play, e valem na hora.
+    if ctrl && apertou(KeyCode::KeyS) {
+        salvar_scripts(&mut estado);
     }
     let livre = !estado.janela.aberta() && estado.perguntas.is_empty();
     if editando && !digitando && livre {
@@ -463,7 +502,8 @@ fn desenhar_editor(
             match pedido {
                 Some(arquivos::Pedido::Selecionar) => estado.selecionado.limpar(),
                 Some(arquivos::Pedido::Abrir(caminho)) => abrir = Some(caminho),
-                Some(arquivos::Pedido::Editar(caminho)) => externo::abrir_e_avisar(
+                Some(arquivos::Pedido::Editar(caminho)) => editar = Some(caminho),
+                Some(arquivos::Pedido::Externo(caminho)) => externo::abrir_e_avisar(
                     &estado.preferencias.editor_externo,
                     &caminho,
                     &mut estado.console,
@@ -472,18 +512,42 @@ fn desenhar_editor(
             }
         }
         Painel::Console => arquivos::desenhar_console(ui, &mut estado.console),
+        Painel::Script => {
+            let contexto = script::Contexto {
+                acoes: &acoes,
+                ligadas: funcoes_ligadas(&cena.p1(), &estado.projeto),
+            };
+            pedido_do_codigo =
+                estado
+                    .codigo
+                    .desenhar(ui, &estado.projeto, &mut estado.console, &contexto);
+        }
+        Painel::Eventos => {
+            ui.add_enabled_ui(editando, |ui| {
+                pedido_de_evento = estado.eventos.desenhar(
+                    ui,
+                    &mut commands,
+                    &cena.p1(),
+                    estado.selecionado.todos(),
+                    &estado.projeto.raiz,
+                    &estado.config.acoes,
+                );
+            });
+        }
         Painel::Inspetor => {
             ui.add_enabled_ui(editando, |ui| {
                 // Sem objeto selecionado, o inspetor mostra o arquivo escolhido no Projeto.
                 if estado.selecionado.vazio() && estado.painel.selecionado().is_some() {
-                    arquivos::inspecionar(
+                    let pedido = arquivos::inspecionar(
                         ui,
                         &mut estado.painel,
                         &estado.projeto,
                         &mut estado.console,
                         &mut estado.versao,
-                        &estado.preferencias.editor_externo,
                     );
+                    if let Some(arquivos::Pedido::Editar(caminho)) = pedido {
+                        editar = Some(caminho);
+                    }
                 } else {
                     let area = ui.clip_rect();
                     let fonte = inspetor::desenhar(
@@ -595,6 +659,49 @@ fn desenhar_editor(
                 );
         });
     estado.layout.dock = dock;
+    match pedido_do_codigo {
+        Some(script::Pedido::Novo) => {
+            let estado = &mut estado;
+            estado.painel.criar(Item::Script, &estado.projeto);
+        }
+        Some(script::Pedido::Api) => *estado.janela = janelas::Janela::ApiDosScripts,
+        Some(script::Pedido::Externo(caminho)) => externo::abrir_e_avisar(
+            &estado.preferencias.editor_externo,
+            &caminho,
+            &mut estado.console,
+        ),
+        Some(script::Pedido::Salvo) => estado.scripts.limpar(),
+        Some(script::Pedido::Continuar) => {
+            estado.scripts.continuar();
+            if estado.jogo.modo == Modo::Pausado {
+                estado.jogo.alternar_pausa();
+                estado.layout.mostrar(Painel::Vista);
+            }
+        }
+        None => {}
+    }
+    if let Some(eventos::Pedido::Funcao {
+        alvo,
+        funcao,
+        parametros,
+    }) = pedido_de_evento
+    {
+        abrir_funcao(
+            &mut estado,
+            &mut commands,
+            &cena.p1(),
+            &alvo,
+            &funcao,
+            parametros.as_deref(),
+        );
+    }
+    // O nome de um script no Inspetor também abre o editor.
+    if let Some(arquivo) = inspetor::script_pedido(ctx) {
+        editar = Some(estado.projeto.raiz.join(arquivo));
+    }
+    if let Some(caminho) = editar {
+        abrir_script(&mut estado, &caminho);
+    }
     // Fora da vista (que já mostra o destino), só o nome do arquivo.
     let na_vista = estado.area.0.is_some_and(|a| {
         let zoom = ctx.zoom_factor();
@@ -650,7 +757,7 @@ fn desenhar_editor(
         }
     }
 
-    let erro_ao_criar = arquivos::janelas(
+    let (erro_ao_criar, criado) = arquivos::janelas(
         ctx,
         &mut estado.painel,
         &estado.projeto,
@@ -659,6 +766,10 @@ fn desenhar_editor(
         &mut estado.versao,
     );
 
+    // Um script recém-criado já abre para escrever.
+    if let Some(caminho) = criado.filter(|c| Item::de(c) == Some(Item::Script)) {
+        abrir_script(&mut estado, &caminho);
+    }
     if erro_ao_criar {
         estado.layout.mostrar(Painel::Console);
     }
@@ -674,7 +785,9 @@ fn desenhar_editor(
             Pedido::SalvarComo => {
                 *estado.janela = janelas::Janela::SalvarComo(String::new());
             }
-            Pedido::Sair if alterada => *estado.janela = janelas::Janela::ConfirmarSaida,
+            Pedido::Sair if alterada || estado.codigo.alterado() => {
+                *estado.janela = janelas::Janela::ConfirmarSaida
+            }
             Pedido::Sair => {
                 sair.write(AppExit::Success);
             }
@@ -833,6 +946,9 @@ fn desenhar_editor(
     if let Some(acao) = acao {
         hierarquia::executar(acao, &mut commands, &cena.p1(), &mut estado.selecionado);
     }
+    if matches!(comando, Some(Comando::Salvar)) {
+        salvar_scripts(&mut estado);
+    }
     match comando {
         Some(Comando::Salvar) if editando && estado.perguntas.is_empty() => {
             if arquivo.pode_salvar {
@@ -855,6 +971,8 @@ fn desenhar_editor(
         }
         Some(Comando::Jogar) => {
             if editando {
+                salvar_scripts(&mut estado);
+                estado.layout.mostrar(Painel::Vista);
                 estado.scripts.limpar();
                 estado.jogo.iniciar(retrato.clone());
                 *estado.aba = Aba::Jogo;
@@ -913,6 +1031,10 @@ fn desenhar_editor(
             }
         }
     }
+    let pontos = estado.codigo.pontos(&estado.projeto);
+    estado.scripts.definir_pontos(pontos);
+    // Clique fora da vista do jogo não chega aos scripts.
+    estado.jogo.mouse_livre = na_vista && *estado.aba == Aba::Jogo;
     // Grava só com o mouse solto, para não escrever durante um arrasto.
     if mouse_solto {
         if let Err(erro) = estado.layout.gravar_se_mudou() {
@@ -920,6 +1042,91 @@ fn desenhar_editor(
         }
     }
     Ok(())
+}
+
+/// (script, função) que recebem algum evento da cena.
+fn funcoes_ligadas(
+    objetos: &Objetos,
+    projeto: &Projeto,
+) -> std::collections::HashSet<(std::path::PathBuf, String)> {
+    let mut ligadas = std::collections::HashSet::new();
+    for origem in objetos.iter() {
+        for ligacao in origem.11.iter().flat_map(|l| &l.eventos) {
+            let alvo = if ligacao.alvo.is_empty() {
+                Some(origem)
+            } else {
+                objetos.iter().find(|o| o.2.as_str() == ligacao.alvo)
+            };
+            for script in alvo.iter().filter_map(|a| a.6).flat_map(|s| &s.0) {
+                ligadas.insert((projeto.raiz.join(script), ligacao.funcao.clone()));
+            }
+        }
+    }
+    ligadas
+}
+
+/// Abre a função no script do alvo. Ligando um evento, cria o que faltar:
+/// a função e, se o objeto não tem script, o arquivo.
+fn abrir_funcao(
+    estado: &mut Estado,
+    commands: &mut Commands,
+    objetos: &Objetos,
+    alvo: &str,
+    funcao: &str,
+    parametros: Option<&[String]>,
+) {
+    let Some(objeto) = objetos.iter().find(|o| o.2.as_str() == alvo) else {
+        estado.console.escrever(format!("Não há objeto \"{alvo}\""));
+        return;
+    };
+    let scripts = objeto.6.map_or_else(Vec::new, |s| s.0.clone());
+    let tem = |arquivo: &&String| {
+        std::fs::read_to_string(estado.projeto.raiz.join(arquivo))
+            .is_ok_and(|t| t.contains(&format!("fn {funcao}(")))
+    };
+    let arquivo = match scripts.iter().find(tem).or(scripts.first()) {
+        Some(arquivo) => arquivo.clone(),
+        None if parametros.is_none() => return,
+        None => {
+            let nome = format!(
+                "scripts/{}.rhai",
+                alvo.to_lowercase().replace(['/', '\\', ' '], "_")
+            );
+            let caminho = estado.projeto.raiz.join(&nome);
+            // Um arquivo que já existe é aproveitado, nunca apagado.
+            if !caminho.exists() {
+                let pasta = estado.projeto.raiz.join("scripts");
+                if let Err(erro) =
+                    std::fs::create_dir_all(pasta).and_then(|()| std::fs::write(&caminho, ""))
+                {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                    return;
+                }
+            }
+            commands
+                .entity(objeto.0)
+                .insert(UsaScripts(vec![nome.clone()]));
+            nome
+        }
+    };
+    let caminho = estado.projeto.raiz.join(arquivo);
+    match estado.codigo.ir_para_funcao(&caminho, funcao, parametros) {
+        Ok(()) => estado.layout.mostrar(Painel::Script),
+        Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
+    }
+}
+
+fn abrir_script(estado: &mut Estado, caminho: &std::path::Path) {
+    match estado.codigo.abrir(caminho) {
+        Ok(()) => estado.layout.mostrar(Painel::Script),
+        Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
+    }
+}
+
+fn salvar_scripts(estado: &mut Estado) {
+    if estado.codigo.salvar_tudo(&mut estado.console) {
+        estado.scripts.limpar();
+    }
 }
 
 /// Guarda as cópias de prefab que este salvamento alterou.

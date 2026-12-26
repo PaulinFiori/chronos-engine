@@ -16,6 +16,7 @@ use crate::{
     audio::Audio,
     cena::{self, Cena, DoPrefab, Instantaneo, Objeto, Tipo, posicionar, transform_de},
     fisica::Fisica,
+    logica::Logica,
     projeto::{Item, Projeto},
 };
 
@@ -88,6 +89,8 @@ pub struct Parte {
     /// Juntas com outra parte guardam `#` e o número dela no lugar do nome.
     fisica: Option<Fisica>,
     audio: Option<Audio>,
+    /// Como nas juntas, o alvo de um evento para outra parte vira `#` e o número.
+    logica: Option<Logica>,
 }
 
 /// As partes, pelo número. A raiz é a 0.
@@ -166,6 +169,12 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                     junta.com = Some(format!("#{p}"));
                 }
             }
+            let mut logica = objeto.logica.clone();
+            for ligacao in logica.iter_mut().flat_map(|l| &mut l.eventos) {
+                if let Some(&p) = parte_do_nome.get(ligacao.alvo.as_str()) {
+                    ligacao.alvo = format!("#{p}");
+                }
+            }
             let parte_do_pai = objeto
                 .pai
                 .filter(|_| numero != instancia.raiz())
@@ -179,6 +188,7 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                 scripts: objeto.scripts.clone(),
                 fisica,
                 audio: objeto.audio.clone(),
+                logica,
             };
             Some((parte, dados))
         })
@@ -219,6 +229,7 @@ pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
                     || x.scripts != y.scripts
                     || x.fisica != y.fisica
                     || x.audio != y.audio
+                    || x.logica != y.logica
             })
         })
 }
@@ -255,6 +266,7 @@ pub fn mesclar(antigo: &Modelo, novo: &Modelo, copia: &Modelo) -> Modelo {
             manter!(scripts, |a, b| a == b);
             manter!(fisica, |a, b| a == b);
             manter!(audio, |a, b| a == b);
+            manter!(logica, |a, b| a == b);
         }
         saida.insert(parte, junta);
     }
@@ -324,6 +336,7 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
             fisica: None,
             audio: None,
             prefab: None,
+            logica: None,
         };
         numero_de.insert(parte, proximo_numero);
         lista.push((proximo_numero, objeto));
@@ -372,6 +385,13 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
                 junta.com = Some(nome.clone());
             }
         }
+        objeto.logica = dados.logica.clone();
+        for ligacao in objeto.logica.iter_mut().flat_map(|l| &mut l.eventos) {
+            let parte = ligacao.alvo.strip_prefix('#');
+            if let Some(nome) = parte.and_then(|p| nomes.get(&p.parse().ok()?)) {
+                ligacao.alvo = nome.clone();
+            }
+        }
         objeto.prefab = conhecidas.contains_key(&parte).then(|| DoPrefab {
             arquivo: instancia.arquivo.clone(),
             parte,
@@ -399,6 +419,7 @@ pub fn gravar(
         tipo: Tipo::Vazio,
         fisica: None,
         audio: None,
+        logica: None,
         prefab: Some(DoPrefab {
             arquivo: arquivo.to_string(),
             parte: 0,
@@ -609,6 +630,7 @@ mod testes {
             fisica: None,
             audio: None,
             prefab: None,
+            logica: None,
         }
     }
 
