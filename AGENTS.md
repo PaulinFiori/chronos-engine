@@ -38,6 +38,7 @@ cargo fmt      # antes de terminar
 | `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
 | `src/console.rs` | Mensagens da aba Console |
 | `src/editor/mod.rs` | Layout, atalhos e comandos |
+| `src/editor/menu.rs` | Barra de menus (itens ainda sem ação) |
 | `src/editor/barra.rs` | Barra de cima, ícones e destaque do Play |
 | `src/editor/hierarquia.rs` | Lista de objetos; criar, duplicar, excluir |
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |

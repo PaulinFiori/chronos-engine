@@ -7,6 +7,7 @@ mod hierarquia;
 mod historico;
 mod inspetor;
 mod inspetor_fisica;
+mod menu;
 mod tema;
 mod vista;
 
@@ -249,6 +250,17 @@ fn desenhar_editor(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
         + if alterada { " *" } else { "" };
+
+    egui::Panel::top("menus")
+        .frame(menu::moldura())
+        .show_separator_line(false)
+        .show(&mut tela, |ui| {
+            if let Some(item) = menu::desenhar(ui) {
+                estado
+                    .console
+                    .escrever(format!("\"{item}\" ainda não foi implementado."));
+            }
+        });
 
     egui::Panel::top("barra")
         .frame(barra::moldura(modo))
