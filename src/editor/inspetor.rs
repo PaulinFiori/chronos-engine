@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, Color32};
 
 use super::{Objetos, hierarquia};
 use crate::{
-    cena::{Papel, Tipo, UsaMaterial, UsaScript},
+    cena::{Tipo, UsaMaterial, UsaScripts},
     projeto::{Item, Projeto},
 };
 
@@ -22,7 +22,7 @@ pub fn desenhar(
     angulos: &mut Angulos,
     projeto: &Projeto,
 ) {
-    let Some((entidade, _, mut nome, mut transform, mut tipo, papel, usa_material, usa_script)) =
+    let Some((entidade, _, mut nome, mut transform, mut tipo, usa_material, usa_scripts)) =
         selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
@@ -71,37 +71,53 @@ pub fn desenhar(
                     }
                 });
             }
-            let atual = usa_script.map(|s| s.0.clone());
-            secao(ui, "Script", |ui| {
-                let opcoes = projeto.todos(Item::Script);
-                if let Some(novo) = escolher(ui, "script", atual, opcoes) {
-                    match novo {
-                        Some(a) => commands.entity(entidade).insert(UsaScript(a)),
-                        None => commands.entity(entidade).remove::<UsaScript>(),
-                    };
-                }
+            let atuais = usa_scripts.map_or_else(Vec::new, |s| s.0.clone());
+            secao(ui, "Scripts", |ui| {
+                editar_scripts(ui, commands, entidade, atuais, projeto);
             });
-
-            if matches!(*tipo, Tipo::Capsula { .. } | Tipo::Caixa { .. }) {
-                if papel.is_some() {
-                    secao(ui, "Jogo", |ui| editar_papel(ui, commands, entidade, papel));
-                } else {
-                    ui.add_space(10.0);
-                    ui.vertical_centered(|ui| {
-                        ui.menu_button("Adicionar componente", |ui| {
-                            for (texto, novo) in
-                                [("Jogador", Papel::Jogador), ("Inimigo", Papel::Inimigo)]
-                            {
-                                if ui.button(texto).clicked() {
-                                    commands.entity(entidade).insert(novo);
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                }
-            }
         });
+}
+
+/// Um objeto pode ter vários scripts; eles rodam na ordem da lista.
+fn editar_scripts(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    entidade: Entity,
+    atuais: Vec<String>,
+    projeto: &Projeto,
+) {
+    let mut novos = atuais.clone();
+    for (indice, arquivo) in atuais.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if ui.small_button("✖").on_hover_text("Remover").clicked() {
+                novos.remove(indice);
+            }
+            ui.label(arquivo);
+        });
+    }
+    ui.menu_button("+ Adicionar script", |ui| {
+        let livres: Vec<_> = projeto
+            .todos(Item::Script)
+            .into_iter()
+            .filter(|s| !atuais.contains(s))
+            .collect();
+        if livres.is_empty() {
+            ui.weak("Crie um script no painel Projeto.");
+        }
+        for arquivo in livres {
+            if ui.button(&arquivo).clicked() {
+                novos.push(arquivo);
+                ui.close();
+            }
+        }
+    });
+    if novos != atuais {
+        if novos.is_empty() {
+            commands.entity(entidade).remove::<UsaScripts>();
+        } else {
+            commands.entity(entidade).insert(UsaScripts(novos));
+        }
+    }
 }
 
 /// Bloco de componente, com barra de título em toda a largura.
@@ -279,35 +295,4 @@ fn editar_cor(ui: &mut egui::Ui, cor: &mut (u8, u8, u8)) {
         }
         ui.weak(format!("#{:02X}{:02X}{:02X}", cor.0, cor.1, cor.2));
     });
-}
-
-fn editar_papel(
-    ui: &mut egui::Ui,
-    commands: &mut Commands,
-    entidade: Entity,
-    atual: Option<&Papel>,
-) {
-    let atual = atual.copied();
-    let mut novo = atual;
-    let texto = |papel: Option<Papel>| match papel {
-        None => "Nenhum",
-        Some(Papel::Jogador) => "Jogador",
-        Some(Papel::Inimigo) => "Inimigo",
-    };
-    ui.horizontal(|ui| {
-        ui.label("Papel");
-        egui::ComboBox::from_id_salt("papel")
-            .selected_text(texto(atual))
-            .show_ui(ui, |ui| {
-                for opcao in [None, Some(Papel::Jogador), Some(Papel::Inimigo)] {
-                    ui.selectable_value(&mut novo, opcao, texto(opcao));
-                }
-            });
-    });
-    if novo != atual {
-        match novo {
-            Some(papel) => commands.entity(entidade).insert(papel),
-            None => commands.entity(entidade).remove::<Papel>(),
-        };
-    }
 }

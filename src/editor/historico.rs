@@ -70,9 +70,10 @@ mod testes {
             0,
             Objeto {
                 nome: nome.into(),
-                papel: None,
                 material: None,
+                scripts: Vec::new(),
                 script: None,
+                papel: None,
                 posicao: (0.0, 0.0, 0.0),
                 rotacao: (0.0, 0.0, 0.0),
                 escala: (1.0, 1.0, 1.0),

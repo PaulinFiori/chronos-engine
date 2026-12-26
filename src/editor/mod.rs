@@ -20,7 +20,7 @@ use bevy_egui::{
 
 use crate::{
     cena::{
-        ArquivoDaCena, DadosDaCena, NaCena, Papel, PedidoDeCena, Tipo, UsaMaterial, UsaScript,
+        ArquivoDaCena, DadosDaCena, NaCena, PedidoDeCena, Tipo, UsaMaterial, UsaScripts,
         VersaoDosMateriais, capturar,
     },
     console::Console,
@@ -81,9 +81,8 @@ type Objetos<'w, 's> = Query<
         &'static mut Name,
         &'static mut Transform,
         &'static mut Tipo,
-        Option<&'static Papel>,
         Option<&'static UsaMaterial>,
-        Option<&'static UsaScript>,
+        Option<&'static UsaScripts>,
     ),
     Without<CameraDoEditor>,
 >;

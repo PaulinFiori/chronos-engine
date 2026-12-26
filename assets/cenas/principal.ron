@@ -12,7 +12,7 @@
         ),
         (
             nome: "Jogador",
-            papel: Some(Jogador),
+            scripts: ["scripts/jogador.rhai"],
             posicao: (-2.0, 0.9, 0.0),
             rotacao: (0.0, 0.0, 0.0),
             escala: (1.0, 1.0, 1.0),
@@ -24,7 +24,7 @@
         ),
         (
             nome: "Inimigo",
-            papel: Some(Inimigo),
+            scripts: ["scripts/inimigo.rhai"],
             posicao: (2.0, 0.9, 0.0),
             rotacao: (180.0, -25.6714, 180.0),
             escala: (1.0, 1.0, 1.0),

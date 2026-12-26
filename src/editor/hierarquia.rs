@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
 use super::{Objetos, Selecionado};
-use crate::cena::{NaCena, Tipo, UsaMaterial, UsaScript};
+use crate::cena::{NaCena, Tipo, UsaMaterial, UsaScripts};
 
 #[derive(Resource, Default)]
 pub struct Busca(String);
@@ -196,8 +196,7 @@ pub fn executar(
             selecionado.0 = Some(commands.spawn((ordem, Name::new(nome), posicao, tipo)).id());
         }
         Acao::Duplicar(alvo) => {
-            let Ok((_, _, nome, transform, tipo, papel, material, script)) = objetos.get(alvo)
-            else {
+            let Ok((_, _, nome, transform, tipo, material, scripts)) = objetos.get(alvo) else {
                 return;
             };
             // A cena só aceita uma câmera.
@@ -208,14 +207,11 @@ pub fn executar(
             transform.translation.x += 1.0;
             let nome = nome_livre(objetos, nome);
             let mut copia = commands.spawn((ordem, Name::new(nome), transform, tipo.clone()));
-            if let Some(papel) = papel {
-                copia.insert(*papel);
-            }
             if let Some(material) = material {
                 copia.insert(UsaMaterial(material.0.clone()));
             }
-            if let Some(script) = script {
-                copia.insert(UsaScript(script.0.clone()));
+            if let Some(scripts) = scripts {
+                copia.insert(UsaScripts(scripts.0.clone()));
             }
             selecionado.0 = Some(copia.id());
         }

@@ -1,17 +1,14 @@
-//! Modo Play: movimento e Chronos em passo fixo de 60 Hz.
+//! Modo Play: Chronos e scripts em passo fixo de 60 Hz. O comportamento dos
+//! objetos (movimento, perseguição) mora nos scripts de `assets/scripts/`.
 
 use bevy::prelude::*;
 
 use crate::{
-    cena::{Instantaneo, Papel, PedidoDeCena, UsaScript},
+    cena::{Instantaneo, NaCena, PedidoDeCena, UsaScripts},
     console::Console,
     projeto::Projeto,
-    scripts::Scripts,
+    scripts::{Entrada, Scripts},
 };
-
-const VELOCIDADE_JOGADOR: f32 = 5.0;
-const VELOCIDADE_INIMIGO: f32 = 2.5;
-const DISTANCIA_DO_INIMIGO: f32 = 1.4;
 
 /// Regras da seção 4.2 do GDD do Chronos Edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -119,7 +116,7 @@ impl Plugin for JogoPlugin {
             .init_resource::<Console>()
             .insert_resource(Time::<Fixed>::from_hz(60.0))
             .add_systems(Update, comandos_do_jogador)
-            .add_systems(FixedUpdate, (simular, rodar_scripts).chain());
+            .add_systems(FixedUpdate, simular);
     }
 }
 
@@ -140,76 +137,44 @@ fn simular(
     mut jogo: ResMut<Jogo>,
     tempo: Res<Time>,
     teclado: Res<ButtonInput<KeyCode>>,
-    mut atores: Query<(&Papel, &mut Transform)>,
-) {
-    if !jogo.deve_avancar() {
-        return;
-    }
-    let dt = tempo.delta_secs();
-
-    let mut direcao = Vec3::ZERO;
-    if jogo.teclado_livre {
-        for (tecla, passo) in [
-            (KeyCode::KeyW, Vec3::NEG_Z),
-            (KeyCode::KeyS, Vec3::Z),
-            (KeyCode::KeyA, Vec3::NEG_X),
-            (KeyCode::KeyD, Vec3::X),
-        ] {
-            if teclado.pressed(tecla) {
-                direcao += passo;
-            }
-        }
-    }
-    let mut jogador = None;
-    for (papel, mut transform) in &mut atores {
-        if *papel == Papel::Jogador {
-            transform.translation += direcao.normalize_or_zero() * VELOCIDADE_JOGADOR * dt;
-            jogador = Some(transform.translation);
-        }
-    }
-
-    let passo = VELOCIDADE_INIMIGO * jogo.chronos.escala_do_mundo() * dt;
-    if let Some(jogador) = jogador {
-        for (papel, mut transform) in &mut atores {
-            if *papel != Papel::Inimigo {
-                continue;
-            }
-            let mut ate = jogador - transform.translation;
-            ate.y = 0.0;
-            let falta = ate.length() - DISTANCIA_DO_INIMIGO;
-            if falta > 0.0 {
-                transform.translation += ate.normalize() * passo.min(falta);
-            }
-        }
-    }
-    jogo.chronos.avancar(dt);
-}
-
-/// Roda depois de `simular`. O Chronos também desacelera os scripts, menos o do jogador.
-fn rodar_scripts(
-    mut jogo: ResMut<Jogo>,
-    tempo: Res<Time>,
     projeto: Res<Projeto>,
     mut scripts: ResMut<Scripts>,
     mut console: ResMut<Console>,
-    mut atores: Query<(&UsaScript, Option<&Papel>, &mut Transform)>,
+    mut atores: Query<(&NaCena, &Name, &mut Transform, Option<&UsaScripts>)>,
 ) {
     if !jogo.deve_avancar() {
         return;
     }
     jogo.um_quadro = false;
-    for (script, papel, mut transform) in &mut atores {
-        let escala = if papel == Some(&Papel::Jogador) {
-            1.0
-        } else {
-            jogo.chronos.escala_do_mundo()
-        };
-        let dt = tempo.delta_secs() * escala;
-        if let Err(erro) = scripts.executar(&projeto.raiz, &script.0, &mut transform, dt) {
-            error!("{erro}");
-            console.escrever(format!("Erro no script {erro}"));
+    let dt_real = tempo.delta_secs();
+    let dt = dt_real * jogo.chronos.escala_do_mundo();
+
+    // As teclas não chegam aos scripts enquanto se digita no editor.
+    let teclado = jogo.teclado_livre.then_some(&*teclado);
+    // Foto das posições antes do quadro, para a ordem dos scripts não importar.
+    let posicoes: Vec<(String, Vec3)> = atores
+        .iter()
+        .map(|(_, nome, transform, _)| (nome.to_string(), transform.translation))
+        .collect();
+    let entrada = Entrada::nova(dt_real, teclado, &posicoes);
+
+    let mut ordem: Vec<_> = atores.iter_mut().collect();
+    ordem.sort_by_key(|ator| ator.0.0);
+    for (_, _, mut transform, usados) in ordem {
+        for arquivo in usados.iter().flat_map(|u| &u.0) {
+            let mut novo = *transform;
+            match scripts.executar(&projeto.raiz, arquivo, &mut novo, dt, &entrada) {
+                Ok(()) => {
+                    transform.set_if_neq(novo);
+                }
+                Err(erro) => {
+                    error!("{erro}");
+                    console.escrever(format!("Erro no script {erro}"));
+                }
+            }
         }
     }
+    jogo.chronos.avancar(dt_real);
 }
 
 #[cfg(test)]

@@ -17,14 +17,17 @@ pub struct Cena {
 #[serde(deny_unknown_fields)]
 pub struct Objeto {
     pub nome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub papel: Option<Papel>,
     /// Arquivo de material, relativo a `assets/`. Substitui a cor do `tipo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
-    /// Script Rhai que roda no Play, relativo a `assets/`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Scripts Rhai que rodam no Play, em ordem, relativos a `assets/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<String>,
+    /// Formato antigo: lido e convertido em `scripts`, nunca gravado.
+    #[serde(default, skip_serializing)]
     pub script: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub papel: Option<PapelAntigo>,
     #[serde(default)]
     pub posicao: (f32, f32, f32),
     /// Em graus, ordem XYZ.
@@ -35,10 +38,27 @@ pub struct Objeto {
     pub tipo: Tipo,
 }
 
-#[derive(Component, Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-pub enum Papel {
+/// O antigo campo `papel`, que virou um script.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum PapelAntigo {
     Jogador,
     Inimigo,
+}
+
+impl Objeto {
+    /// Converte os campos antigos, para cenas já salvas continuarem abrindo.
+    fn atualizar_formato(&mut self) {
+        self.scripts.extend(self.script.take());
+        if let Some(papel) = self.papel.take() {
+            let arquivo = match papel {
+                PapelAntigo::Jogador => "scripts/jogador.rhai",
+                PapelAntigo::Inimigo => "scripts/inimigo.rhai",
+            };
+            if !self.scripts.iter().any(|s| s == arquivo) {
+                self.scripts.push(arquivo.to_string());
+            }
+        }
+    }
 }
 
 /// O que o objeto é. Cores em RGB de 0 a 255.
@@ -71,7 +91,7 @@ fn escala_padrao() -> (f32, f32, f32) {
 pub struct UsaMaterial(pub String);
 
 #[derive(Component, Debug, Clone, PartialEq)]
-pub struct UsaScript(pub String);
+pub struct UsaScripts(pub Vec<String>);
 
 /// Muda quando um arquivo de material é editado, para os objetos se atualizarem.
 #[derive(Resource, Default)]
@@ -139,7 +159,8 @@ fn pedir_carregamento(mut pedidos: MessageWriter<PedidoDeCena>) {
 
 fn ler(caminho: &Path) -> Result<Cena, String> {
     let texto = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
-    let cena: Cena = ron::from_str(&texto).map_err(|e| e.to_string())?;
+    let mut cena: Cena = ron::from_str(&texto).map_err(|e| e.to_string())?;
+    cena.objetos.iter_mut().for_each(Objeto::atualizar_formato);
     let cameras = cena
         .objetos
         .iter()
@@ -169,9 +190,8 @@ pub type DadosDaCena<'w, 's> = Query<
         &'static Name,
         &'static Transform,
         &'static Tipo,
-        Option<&'static Papel>,
         Option<&'static UsaMaterial>,
-        Option<&'static UsaScript>,
+        Option<&'static UsaScripts>,
     ),
 >;
 
@@ -248,17 +268,13 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
         if objeto.tipo != *tipo {
             alvo.insert(objeto.tipo.clone());
         }
-        match objeto.papel {
-            Some(papel) => alvo.insert(papel),
-            None => alvo.remove::<Papel>(),
-        };
         match &objeto.material {
             Some(arquivo) => alvo.insert(UsaMaterial(arquivo.clone())),
             None => alvo.remove::<UsaMaterial>(),
         };
-        match &objeto.script {
-            Some(arquivo) => alvo.insert(UsaScript(arquivo.clone())),
-            None => alvo.remove::<UsaScript>(),
+        match objeto.scripts.is_empty() {
+            false => alvo.insert(UsaScripts(objeto.scripts.clone())),
+            true => alvo.remove::<UsaScripts>(),
         };
     }
     for (ordem, objeto) in faltando {
@@ -288,14 +304,11 @@ fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
         transform,
         objeto.tipo,
     ));
-    if let Some(papel) = objeto.papel {
-        entidade.insert(papel);
-    }
     if let Some(arquivo) = objeto.material {
         entidade.insert(UsaMaterial(arquivo));
     }
-    if let Some(arquivo) = objeto.script {
-        entidade.insert(UsaScript(arquivo));
+    if !objeto.scripts.is_empty() {
+        entidade.insert(UsaScripts(objeto.scripts));
     }
 }
 
@@ -383,24 +396,23 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
 
     let objetos = lista
         .into_iter()
-        .map(
-            |(_, ordem, nome, transform, tipo, papel, material, script)| {
-                let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
-                let objeto = Objeto {
-                    nome: nome.to_string(),
-                    papel: papel.copied(),
-                    material: material.map(|m| m.0.clone()),
-                    script: script.map(|s| s.0.clone()),
-                    posicao: arredondar(transform.translation),
-                    rotacao: sem_menos_180(arredondar(
-                        Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI,
-                    )),
-                    escala: arredondar(transform.scale),
-                    tipo: tipo.clone(),
-                };
-                (ordem.0, objeto)
-            },
-        )
+        .map(|(_, ordem, nome, transform, tipo, material, scripts)| {
+            let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
+            let objeto = Objeto {
+                nome: nome.to_string(),
+                papel: None,
+                material: material.map(|m| m.0.clone()),
+                scripts: scripts.map_or_else(Vec::new, |s| s.0.clone()),
+                script: None,
+                posicao: arredondar(transform.translation),
+                rotacao: sem_menos_180(arredondar(
+                    Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI,
+                )),
+                escala: arredondar(transform.scale),
+                tipo: tipo.clone(),
+            };
+            (ordem.0, objeto)
+        })
         .collect();
     Instantaneo(objetos)
 }
@@ -439,9 +451,9 @@ mod testes {
         pedir(&mut app, PedidoDeCena::Salvar);
         assert_eq!(ler(&caminho).unwrap(), ler(&original).unwrap());
 
-        let mut consulta = app.world_mut().query::<(&Papel, &mut Transform)>();
-        for (papel, mut transform) in consulta.iter_mut(app.world_mut()) {
-            if *papel == Papel::Jogador {
+        let mut consulta = app.world_mut().query::<(&Name, &mut Transform)>();
+        for (nome, mut transform) in consulta.iter_mut(app.world_mut()) {
+            if nome.as_str() == "Jogador" {
                 transform.translation.x = 3.5;
             }
         }
@@ -465,11 +477,11 @@ mod testes {
 
         let mut consulta = app
             .world_mut()
-            .query::<(Entity, &mut Tipo, &Mesh3d, &Papel)>();
+            .query::<(Entity, &mut Tipo, &Mesh3d, &Name)>();
         let (jogador, malha_antes) = {
             let (entidade, mut tipo, malha, _) = consulta
                 .iter_mut(app.world_mut())
-                .find(|item| *item.3 == Papel::Jogador)
+                .find(|item| item.3.as_str() == "Jogador")
                 .unwrap();
             *tipo = Tipo::Caixa {
                 tamanho: (1.0, 2.0, 3.0),
@@ -510,16 +522,31 @@ mod testes {
         };
         let antes = retrato(&mut app);
 
-        let mut consulta = app.world_mut().query::<(Entity, &Papel)>();
+        let mut consulta = app.world_mut().query::<(Entity, &Name)>();
         let (jogador, _) = consulta
             .iter(app.world())
-            .find(|(_, p)| **p == Papel::Jogador)
+            .find(|(_, n)| n.as_str() == "Jogador")
             .unwrap();
         app.world_mut().despawn(jogador);
         assert_eq!(retrato(&mut app).0.len(), antes.0.len() - 1);
 
         pedir(&mut app, PedidoDeCena::Restaurar(antes.clone()));
         assert_eq!(retrato(&mut app), antes);
+        std::fs::remove_file(caminho).unwrap();
+    }
+
+    #[test]
+    fn papel_antigo_vira_script_e_some_do_arquivo() {
+        let caminho = temporario("papel");
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("testes/cena.ron");
+        std::fs::copy(original, &caminho).unwrap();
+        let mut app = app_sem_janela(&caminho);
+
+        pedir(&mut app, PedidoDeCena::Salvar);
+        let salva = ler(&caminho).unwrap();
+        assert_eq!(salva.objetos[1].scripts, ["scripts/jogador.rhai"]);
+        assert_eq!(salva.objetos[2].scripts, ["scripts/inimigo.rhai"]);
+        assert!(!std::fs::read_to_string(&caminho).unwrap().contains("papel"));
         std::fs::remove_file(caminho).unwrap();
     }
 
