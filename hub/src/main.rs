@@ -1,5 +1,7 @@
 //! Chronos Hub: a lista de projetos e de editores. Abrir um projeto inicia o
 //! editor da versão dele, apontando para a pasta.
+// Sem uma janela de terminal junto, no Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod baixar;
 mod dados;

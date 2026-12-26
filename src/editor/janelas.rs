@@ -518,8 +518,8 @@ fn criar_cena(projeto: &Projeto, nome: &str) -> Result<PathBuf, String> {
 
 /// `~/` vale como a pasta do usuário.
 fn expandir(caminho: &str) -> PathBuf {
-    match (caminho.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(resto), Some(casa)) => PathBuf::from(casa).join(resto),
+    match (caminho.strip_prefix("~/"), crate::config::casa()) {
+        (Some(resto), Some(casa)) => casa.join(resto),
         _ => PathBuf::from(caminho),
     }
 }

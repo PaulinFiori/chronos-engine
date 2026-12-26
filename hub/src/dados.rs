@@ -13,6 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::tema::Tema;
 
+/// A pasta do usuário: `HOME`, ou `USERPROFILE` no Windows.
+pub fn casa() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 /// O mesmo nome que o editor usa ao se instalar.
 const ARQUIVO_DO_EDITOR: &str = "editor.ron";
 
@@ -87,8 +94,7 @@ impl Lista {
         if let Some(caminho) = std::env::var_os("CHRONOS_HUB") {
             return Some(caminho.into());
         }
-        let casa = PathBuf::from(std::env::var_os("HOME")?);
-        Some(casa.join(".config/chronos-engine/hub.ron"))
+        Some(casa()?.join(".config/chronos-engine/hub.ron"))
     }
 
     /// Um arquivo quebrado é guardado de lado, para não ser gravado por cima.
@@ -154,7 +160,7 @@ impl Lista {
     /// `assets/` de dentro.
     pub fn adicionar_projeto(&mut self, pasta: &Path) -> Result<PathBuf, String> {
         let nao_e = || format!("não há um projeto em {}", pasta.display());
-        let mut pasta = pasta.canonicalize().map_err(|_| nao_e())?;
+        let mut pasta = dunce::canonicalize(pasta).map_err(|_| nao_e())?;
         if !pasta.join("assets").is_dir() {
             let e_assets = pasta.file_name().is_some_and(|n| n == "assets");
             pasta = pasta
@@ -194,9 +200,8 @@ impl Lista {
 
 /// Uma pasta instalada (com `editor.ron`) ou um executável do editor.
 pub fn ler_editor(caminho: &Path) -> Result<Editor, String> {
-    let caminho = caminho
-        .canonicalize()
-        .map_err(|_| format!("não existe: {}", caminho.display()))?;
+    let caminho =
+        dunce::canonicalize(caminho).map_err(|_| format!("não existe: {}", caminho.display()))?;
     if caminho.is_dir() {
         let texto = fs::read_to_string(caminho.join(ARQUIVO_DO_EDITOR))
             .map_err(|_| format!("a pasta não tem um {ARQUIVO_DO_EDITOR}"))?;
@@ -301,8 +306,7 @@ pub fn ha_quanto_tempo(quando: u64, agora: u64) -> String {
 /// `~` vale como a pasta do usuário.
 pub fn expandir(caminho: &str) -> PathBuf {
     let caminho = caminho.trim();
-    let casa = std::env::var_os("HOME").map(PathBuf::from);
-    match (casa, caminho.strip_prefix("~/")) {
+    match (casa(), caminho.strip_prefix("~/")) {
         (Some(casa), Some(resto)) => casa.join(resto),
         (Some(casa), None) if caminho == "~" => casa,
         _ => PathBuf::from(caminho),
@@ -317,7 +321,7 @@ mod testes {
         let pasta = std::env::temp_dir().join(format!("chronos-hub-{nome}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&pasta);
         fs::create_dir_all(&pasta).unwrap();
-        pasta.canonicalize().unwrap()
+        dunce::canonicalize(pasta).unwrap()
     }
 
     fn editor(versao: &str) -> Editor {

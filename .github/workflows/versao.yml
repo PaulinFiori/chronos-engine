@@ -1,0 +1,84 @@
+# Testa e empacota o editor e o Hub para Linux e Windows. Uma etiqueta `vX.Y.Z`
+# publica os pacotes e o índice que o Hub lê.
+name: Versão
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["ci-versao"]
+  workflow_dispatch:
+
+jobs:
+  pacotes:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sistema: ubuntu-22.04
+            plataforma: linux-x86_64
+          - sistema: windows-latest
+            plataforma: windows-x86_64
+    runs-on: ${{ matrix.sistema }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bibliotecas do sistema
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Testes
+        run: cargo test --workspace --release --locked
+      - name: Compilar
+        run: cargo build --workspace --release --locked
+      - name: Empacotar
+        run: |
+          versao=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          mkdir -p saida hub-pacote
+          # O pacote do editor é o que o `--instalar` cria.
+          target/release/chronos_engine$exe --instalar editor-pacote
+          tar -czf "saida/chronos-editor-$versao-${{ matrix.plataforma }}.tar.gz" -C "editor-pacote/$versao" .
+          # O Hub vai com o editor ao lado, que ele encontra sozinho.
+          cp "target/release/chronos_hub$exe" "target/release/chronos_engine$exe" hub-pacote/
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "saida/chronos-hub-$versao-${{ matrix.plataforma }}.zip" ./hub-pacote/*
+          else
+            tar -czf "saida/chronos-hub-$versao-${{ matrix.plataforma }}.tar.gz" -C hub-pacote .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.plataforma }}
+          path: saida/*
+          if-no-files-found: error
+
+  publicar:
+    needs: pacotes
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: saida
+          merge-multiple: true
+      - name: Índice de versões
+        run: |
+          # As versões já publicadas continuam no índice.
+          gh release download --pattern versoes.ron --output anterior.ron || true
+          python3 ferramentas/indice.py saida "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" anterior.ron
+      - name: Publicar
+        run: |
+          gh release create "$GITHUB_REF_NAME" saida/* --verify-tag \
+            --title "Chronos ${GITHUB_REF_NAME#v}" \
+            --notes "Baixe o pacote **chronos-hub** do seu sistema, extraia e abra o \`chronos_hub\`. Os pacotes chronos-editor e o versoes.ron são os que o Hub baixa."

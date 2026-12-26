@@ -12,6 +12,18 @@ use crate::{
     tema,
 };
 
+/// As versões publicadas, se o `hub.ron` não diz outro índice.
+const INDICE_PADRAO: &str =
+    "https://github.com/PaulinFiori/chronos-engine/releases/latest/download/versoes.ron";
+
+fn endereco(indice: &str) -> &str {
+    if indice.trim().is_empty() {
+        INDICE_PADRAO
+    } else {
+        indice
+    }
+}
+
 /// Onde instalar, se o `hub.ron` não diz.
 const PASTA_PADRAO: &str = "~/Chronos";
 
@@ -39,7 +51,7 @@ impl Versoes {
     }
 
     fn procurar(&mut self, indice: &str) {
-        let indice = indice.to_string();
+        let indice = endereco(indice).to_string();
         self.erro.clear();
         self.oferecidas = None;
         self.procura = Some(std::thread::spawn(move || baixar::ler_indice(&indice)));
@@ -148,12 +160,12 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
                 let campo = ui.add_sized(
                     [largura, 26.0],
                     egui::TextEdit::singleline(&mut hub.lista.indice)
-                        .hint_text("https://exemplo.com/versoes.ron")
+                        .hint_text("Vazio: as versões publicadas no GitHub")
                         .margin(egui::Margin::symmetric(8, 4)),
                 );
                 gravar |= campo.lost_focus();
                 let enter = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let livre = hub.versoes.procura.is_none() && !hub.lista.indice.trim().is_empty();
+                let livre = hub.versoes.procura.is_none();
                 let botao = egui::Button::new("Procurar versões")
                     .min_size(vec2(0.0, 26.0))
                     .corner_radius(5);

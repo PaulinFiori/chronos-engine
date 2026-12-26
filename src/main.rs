@@ -1,4 +1,6 @@
 //! Chronos Engine: carrega a cena de um arquivo e abre o editor por cima.
+// Sem uma janela de terminal junto, no Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod audio;
 mod cena;

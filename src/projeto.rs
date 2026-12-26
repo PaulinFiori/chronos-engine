@@ -38,9 +38,8 @@ impl Default for Projeto {
 /// Abre a pasta de um projeto (a que tem `assets/`) no lugar da padrão.
 pub fn abrir_pasta(pasta: &Path) -> Result<(), String> {
     // Absoluto: o Bevy leria um caminho relativo a partir de outro lugar.
-    let assets = pasta
-        .join("assets")
-        .canonicalize()
+    // O `dunce` evita o `\\?\` do Windows, que não aceita `/` no caminho.
+    let assets = dunce::canonicalize(pasta.join("assets"))
         .map_err(|_| format!("não há um projeto em {}", pasta.display()))?;
     let _ = ABERTO.set(assets);
     Ok(())
@@ -267,11 +266,12 @@ impl Material {
 impl Projeto {
     /// Caminho relativo à raiz, como fica gravado na cena.
     pub fn relativo(&self, caminho: &Path) -> String {
-        caminho
+        let relativo = caminho
             .strip_prefix(&self.raiz)
             .unwrap_or(caminho)
-            .to_string_lossy()
-            .into_owned()
+            .to_string_lossy();
+        // As cenas guardam `/`, inclusive no Windows.
+        relativo.replace(std::path::MAIN_SEPARATOR, "/")
     }
 
     /// Pastas primeiro, depois arquivos, em ordem alfabética.

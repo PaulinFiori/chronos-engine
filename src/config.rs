@@ -120,14 +120,20 @@ impl Default for Preferencias {
     }
 }
 
+/// A pasta do usuário: `HOME`, ou `USERPROFILE` no Windows.
+pub fn casa() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 impl Preferencias {
     /// `CHRONOS_PREFERENCIAS` troca o arquivo, para testes e capturas.
     pub fn caminho() -> Option<PathBuf> {
         if let Some(caminho) = std::env::var_os("CHRONOS_PREFERENCIAS") {
             return Some(caminho.into());
         }
-        let casa = PathBuf::from(std::env::var_os("HOME")?);
-        Some(casa.join(".config/chronos-engine/preferencias.ron"))
+        Some(casa()?.join(".config/chronos-engine/preferencias.ron"))
     }
 
     pub fn carregar() -> Self {

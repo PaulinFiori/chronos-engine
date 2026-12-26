@@ -220,7 +220,7 @@ pub fn instalar(versao: &Versao, pasta: &Path, progresso: &Progresso) -> Result<
             editor.versao, versao.versao
         ));
     }
-    let raiz = raiz.canonicalize().map_err(erro)?;
+    let raiz = dunce::canonicalize(raiz).map_err(erro)?;
     if !editor.executavel.starts_with(&raiz) {
         return Err("o pacote não serve: o executável fica fora dele".into());
     }
@@ -250,7 +250,7 @@ mod testes {
             std::env::temp_dir().join(format!("chronos-baixar-{nome}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&pasta);
         fs::create_dir_all(&pasta).unwrap();
-        pasta.canonicalize().unwrap()
+        dunce::canonicalize(pasta).unwrap()
     }
 
     /// Um pacote como o que se publica, e a entrada dele no índice.
@@ -302,9 +302,10 @@ mod testes {
         let versoes = ler_indice(&endereco).unwrap();
         let nomes: Vec<&str> = versoes.iter().map(|v| v.versao.as_str()).collect();
         assert_eq!(nomes, ["0.10.0", "0.9.0"]);
+        let barra = std::path::MAIN_SEPARATOR;
         assert_eq!(
             versoes[0].url,
-            format!("file://{}/a.tar.gz", base.display())
+            format!("file://{}{barra}a.tar.gz", base.display())
         );
         assert!(ler_indice("").is_err());
         assert!(ler_indice("/nao/existe.ron").is_err());

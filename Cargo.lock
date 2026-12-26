@@ -2386,6 +2386,7 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_egui",
+ "dunce",
  "egui_dock",
  "rhai",
  "ron",
@@ -2399,6 +2400,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_egui",
+ "dunce",
  "flate2",
  "ron",
  "serde",

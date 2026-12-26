@@ -128,7 +128,23 @@ sha256sum chronos-0.1.0-linux-x86_64.tar.gz
 ```
 
 O download vai para `<pasta>/.baixando/`; a pasta `<versão>` só aparece depois de
-conferidos tamanho, SHA-256 e versão. Nada está publicado ainda.
+conferidos tamanho, SHA-256 e versão. Sem índice no `hub.ron`, vale o da última
+publicação no GitHub (`versoes::INDICE_PADRAO`; o repositório precisa ser
+público).
+
+### Publicar uma versão
+
+`.github/workflows/versao.yml` testa e empacota para Linux e Windows. Mude a
+`version` em `Cargo.toml` e `hub/Cargo.toml`, faça o commit e envie a etiqueta:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Saem os pacotes `chronos-hub-*` (Hub com o editor ao lado, para baixar à mão),
+`chronos-editor-*` e o `versoes.ron` (`ferramentas/indice.py`). Enviar o ramo
+`ci-versao` só testa e empacota, sem publicar.
 
 ## Regras da arquitetura
 
