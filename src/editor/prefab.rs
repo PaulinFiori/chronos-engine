@@ -1,0 +1,695 @@
+//! Prefabs: um objeto (com o que está dentro) guardado em arquivo, e as cópias
+//! ligadas a ele. O arquivo tem o formato da cena, sem câmera, com a raiz
+//! primeiro. Cada objeto leva a sua `parte`, que não muda entre as versões.
+//!
+//! A posição e o giro da raiz são de cada cópia. O resto, medido a partir da
+//! raiz, é do prefab: alterar numa cópia e salvar pergunta se as outras mudam.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+};
+
+use bevy::prelude::*;
+
+use crate::{
+    audio::Audio,
+    cena::{self, Cena, DoPrefab, Instantaneo, Objeto, Tipo, posicionar, transform_de},
+    fisica::Fisica,
+    projeto::{Item, Projeto},
+};
+
+/// Uma cena em memória: o número de cada objeto, e `pai` apontando para ele.
+pub type Lista = Vec<(u32, Objeto)>;
+
+pub fn lista_de(cena: &Cena) -> Lista {
+    (0..).zip(cena.objetos.iter().cloned()).collect()
+}
+
+/// A raiz de uma cópia e o que está dentro dela, o pai sempre antes do filho.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instancia {
+    pub arquivo: String,
+    pub numeros: Vec<u32>,
+}
+
+impl Instancia {
+    pub fn raiz(&self) -> u32 {
+        self.numeros[0]
+    }
+}
+
+fn e_raiz(objeto: &Objeto) -> bool {
+    objeto.prefab.as_ref().is_some_and(|p| p.parte == 0)
+}
+
+/// `raiz` e os descendentes. A câmera fica de fora; `parar` corta um ramo.
+fn ramo(lista: &Lista, raiz: u32, parar: impl Fn(&Objeto) -> bool) -> Vec<u32> {
+    let mut numeros = vec![raiz];
+    let mut i = 0;
+    while i < numeros.len() {
+        let pai = numeros[i];
+        for (numero, objeto) in lista {
+            if objeto.pai == Some(pai)
+                && objeto.tipo != Tipo::Camera
+                && !parar(objeto)
+                && !numeros.contains(numero)
+            {
+                numeros.push(*numero);
+            }
+        }
+        i += 1;
+    }
+    numeros
+}
+
+pub fn instancias(lista: &Lista) -> Vec<Instancia> {
+    lista
+        .iter()
+        .filter(|(_, o)| e_raiz(o))
+        .filter_map(|(numero, o)| {
+            Some(Instancia {
+                arquivo: o.prefab.as_ref()?.arquivo.clone(),
+                numeros: ramo(lista, *numero, e_raiz),
+            })
+        })
+        .collect()
+}
+
+/// Uma parte do prefab, com o `Transform` medido a partir da raiz.
+#[derive(Debug, Clone)]
+pub struct Parte {
+    pai: Option<u32>,
+    nome: String,
+    relativo: Transform,
+    tipo: Tipo,
+    material: Option<String>,
+    scripts: Vec<String>,
+    /// Juntas com outra parte guardam `#` e o número dela no lugar do nome.
+    fisica: Option<Fisica>,
+    audio: Option<Audio>,
+}
+
+/// As partes, pelo número. A raiz é a 0.
+pub type Modelo = BTreeMap<u32, Parte>;
+
+fn objeto_de(lista: &Lista, numero: u32) -> Option<&Objeto> {
+    lista
+        .iter()
+        .find(|item| item.0 == numero)
+        .map(|item| &item.1)
+}
+
+/// O número de parte de cada objeto da cópia. Quem ainda não tem (ou repete o
+/// de outro) recebe um a partir de `proximo`.
+fn partes(lista: &Lista, instancia: &Instancia, mut proximo: u32) -> Vec<(u32, u32)> {
+    let mut usadas = HashSet::new();
+    instancia
+        .numeros
+        .iter()
+        .filter_map(|&numero| {
+            let objeto = objeto_de(lista, numero)?;
+            let parte = objeto
+                .prefab
+                .as_ref()
+                .filter(|p| p.arquivo == instancia.arquivo)
+                .map(|p| p.parte)
+                .filter(|p| usadas.insert(*p))
+                .unwrap_or_else(|| {
+                    while !usadas.insert(proximo) {
+                        proximo += 1;
+                    }
+                    proximo
+                });
+            Some((numero, parte))
+        })
+        .collect()
+}
+
+/// Maior número de parte que aparece na cópia, mais um.
+fn depois_de(lista: &Lista, instancia: &Instancia) -> u32 {
+    instancia
+        .numeros
+        .iter()
+        .filter_map(|&n| objeto_de(lista, n)?.prefab.as_ref())
+        .map(|p| p.parte + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+/// A cópia como está na cena.
+pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
+    let proximo = proximo.max(depois_de(lista, instancia));
+    let partes = partes(lista, instancia, proximo);
+    let de_numero: HashMap<u32, u32> = partes.iter().copied().collect();
+    let parte_do_nome: HashMap<&str, u32> = partes
+        .iter()
+        .filter_map(|&(n, p)| Some((objeto_de(lista, n)?.nome.as_str(), p)))
+        .collect();
+    let Some(raiz) = objeto_de(lista, instancia.raiz()).map(transform_de) else {
+        return Modelo::new();
+    };
+    let inverso = raiz.rotation.inverse();
+    partes
+        .iter()
+        .filter_map(|&(numero, parte)| {
+            let objeto = objeto_de(lista, numero)?;
+            let atual = transform_de(objeto);
+            let relativo = Transform {
+                translation: inverso * (atual.translation - raiz.translation),
+                rotation: inverso * atual.rotation,
+                scale: atual.scale,
+            };
+            let mut fisica = objeto.fisica.clone();
+            for junta in fisica.iter_mut().flat_map(|f| &mut f.juntas) {
+                if let Some(&p) = junta.com.as_deref().and_then(|n| parte_do_nome.get(n)) {
+                    junta.com = Some(format!("#{p}"));
+                }
+            }
+            let parte_do_pai = objeto
+                .pai
+                .filter(|_| numero != instancia.raiz())
+                .and_then(|p| de_numero.get(&p).copied());
+            let dados = Parte {
+                pai: parte_do_pai,
+                nome: objeto.nome.clone(),
+                relativo,
+                tipo: objeto.tipo.clone(),
+                material: objeto.material.clone(),
+                scripts: objeto.scripts.clone(),
+                fisica,
+                audio: objeto.audio.clone(),
+            };
+            Some((parte, dados))
+        })
+        .collect()
+}
+
+/// O prefab lido do arquivo, e onde a raiz dele fica.
+pub fn ler(caminho: &Path) -> Result<(Modelo, Transform), String> {
+    let lista = lista_de(&cena::ler_objetos(caminho)?);
+    let instancia = instancias(&lista)
+        .into_iter()
+        .find(|i| i.raiz() == 0)
+        .ok_or("o arquivo não é um prefab")?;
+    let raiz = transform_de(&lista[0].1);
+    Ok((modelo(&lista, &instancia, 0), raiz))
+}
+
+// Sobra dos arredondamentos ao passar de graus para quaternion e voltar.
+fn mesma_posicao(a: Vec3, b: Vec3) -> bool {
+    a.abs_diff_eq(b, 2e-3)
+}
+
+fn mesmo_giro(a: Quat, b: Quat) -> bool {
+    a.dot(b).abs() > 1.0 - 1e-6
+}
+
+/// Se há o que propagar. Nomes não contam: as cópias ganham números.
+pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
+    a.len() != b.len()
+        || a.iter().any(|(parte, x)| {
+            b.get(parte).is_none_or(|y| {
+                x.pai != y.pai
+                    || !mesma_posicao(x.relativo.translation, y.relativo.translation)
+                    || !mesmo_giro(x.relativo.rotation, y.relativo.rotation)
+                    || !mesma_posicao(x.relativo.scale, y.relativo.scale)
+                    || x.tipo != y.tipo
+                    || x.material != y.material
+                    || x.scripts != y.scripts
+                    || x.fisica != y.fisica
+                    || x.audio != y.audio
+            })
+        })
+}
+
+/// Leva `novo` para uma cópia sem passar por cima do que ela personalizou: cada
+/// campo só muda se a cópia ainda o tinha como no prefab `antigo`.
+pub fn mesclar(antigo: &Modelo, novo: &Modelo, copia: &Modelo) -> Modelo {
+    let mut saida = Modelo::new();
+    for (&parte, novo) in novo {
+        let antes = antigo.get(&parte);
+        let Some(minha) = copia.get(&parte) else {
+            // Parte nova entra; a que a cópia tinha tirado continua de fora.
+            if antes.is_none() {
+                saida.insert(parte, novo.clone());
+            }
+            continue;
+        };
+        let mut junta = novo.clone();
+        junta.nome = minha.nome.clone();
+        if let Some(antes) = antes {
+            macro_rules! manter {
+                ($($campo:ident).+, $igual:expr) => {
+                    if !$igual(minha.$($campo).+.clone(), antes.$($campo).+.clone()) {
+                        junta.$($campo).+ = minha.$($campo).+.clone();
+                    }
+                };
+            }
+            manter!(pai, |a, b| a == b);
+            manter!(relativo.translation, mesma_posicao);
+            manter!(relativo.rotation, mesmo_giro);
+            manter!(relativo.scale, mesma_posicao);
+            manter!(tipo, |a, b| a == b);
+            manter!(material, |a, b| a == b);
+            manter!(scripts, |a, b| a == b);
+            manter!(fisica, |a, b| a == b);
+            manter!(audio, |a, b| a == b);
+        }
+        saida.insert(parte, junta);
+    }
+    // O que só a cópia tem fica; o que o prefab perdeu, sai.
+    for (&parte, minha) in copia {
+        if !novo.contains_key(&parte) && !antigo.contains_key(&parte) {
+            saida.insert(parte, minha.clone());
+        }
+    }
+    saida
+}
+
+/// "Caixa", "Caixa 2"... sem repetir nome na lista.
+fn nome_livre(lista: &Lista, base: &str) -> String {
+    let base = base
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end();
+    let existe = |nome: &str| lista.iter().any(|item| item.1.nome == nome);
+    if !existe(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|nome| !existe(nome))
+        .expect("sempre há um número livre")
+}
+
+/// Faz a cópia na lista ficar como `modelo`. `conhecidas` são as partes que o
+/// prefab tem: só elas levam a ligação.
+pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhecidas: &Modelo) {
+    let proximo = modelo.keys().last().map_or(0, |p| p + 1);
+    let proximo = proximo.max(depois_de(lista, instancia));
+    let atuais = partes(lista, instancia, proximo);
+    let Some(raiz) = objeto_de(lista, instancia.raiz()).map(transform_de) else {
+        return;
+    };
+    let mut numero_de: HashMap<u32, u32> = atuais.iter().map(|&(n, p)| (p, n)).collect();
+    // Os que saem levam consigo só o que é da cópia; o resto sobe para a raiz.
+    let saem: HashSet<u32> = atuais
+        .iter()
+        .filter(|(_, p)| !modelo.contains_key(p))
+        .map(|&(n, _)| n)
+        .collect();
+    lista.retain(|(n, _)| !saem.contains(n));
+    for (_, objeto) in lista.iter_mut() {
+        if objeto.pai.is_some_and(|p| saem.contains(&p)) {
+            objeto.pai = Some(instancia.raiz());
+        }
+    }
+    // Primeiro os objetos novos, para os pais e as juntas terem a quem apontar.
+    let mut proximo_numero = lista.iter().map(|i| i.0 + 1).max().unwrap_or(0);
+    for (&parte, dados) in modelo {
+        if atuais.iter().any(|a| a.1 == parte) {
+            continue;
+        }
+        let objeto = Objeto {
+            nome: nome_livre(lista, &dados.nome),
+            pai: None,
+            material: None,
+            scripts: Vec::new(),
+            script: None,
+            papel: None,
+            posicao: default(),
+            rotacao: default(),
+            escala: (1.0, 1.0, 1.0),
+            tipo: dados.tipo.clone(),
+            fisica: None,
+            audio: None,
+            prefab: None,
+        };
+        numero_de.insert(parte, proximo_numero);
+        lista.push((proximo_numero, objeto));
+        proximo_numero += 1;
+    }
+    let nomes: HashMap<u32, String> = modelo
+        .keys()
+        .filter_map(|p| Some((*p, objeto_de(lista, *numero_de.get(p)?)?.nome.clone())))
+        .collect();
+    for (numero, objeto) in lista.iter_mut() {
+        let Some((&parte, dados)) = modelo
+            .iter()
+            .find(|(p, _)| numero_de.get(p) == Some(numero))
+        else {
+            continue;
+        };
+        let e_a_raiz = *numero == instancia.raiz();
+        let atual = transform_de(objeto);
+        let mut novo = Transform {
+            translation: raiz.translation + raiz.rotation * dados.relativo.translation,
+            rotation: raiz.rotation * dados.relativo.rotation,
+            scale: dados.relativo.scale,
+        };
+        if e_a_raiz {
+            novo.translation = atual.translation;
+            novo.rotation = atual.rotation;
+        }
+        // Sem mudança de verdade, o arquivo fica como estava.
+        if !mesma_posicao(atual.translation, novo.translation)
+            || !mesmo_giro(atual.rotation, novo.rotation)
+            || !mesma_posicao(atual.scale, novo.scale)
+        {
+            posicionar(objeto, &novo);
+        }
+        if !e_a_raiz {
+            objeto.pai = dados.pai.and_then(|p| numero_de.get(&p).copied());
+        }
+        objeto.tipo = dados.tipo.clone();
+        objeto.material = dados.material.clone();
+        objeto.scripts = dados.scripts.clone();
+        objeto.audio = dados.audio.clone();
+        objeto.fisica = dados.fisica.clone();
+        for junta in objeto.fisica.iter_mut().flat_map(|f| &mut f.juntas) {
+            let parte = junta.com.as_deref().and_then(|c| c.strip_prefix('#'));
+            if let Some(nome) = parte.and_then(|p| nomes.get(&p.parse().ok()?)) {
+                junta.com = Some(nome.clone());
+            }
+        }
+        objeto.prefab = conhecidas.contains_key(&parte).then(|| DoPrefab {
+            arquivo: instancia.arquivo.clone(),
+            parte,
+        });
+    }
+}
+
+/// Grava o modelo como arquivo de prefab, com a raiz em `raiz`.
+pub fn gravar(
+    caminho: &Path,
+    arquivo: &str,
+    modelo: &Modelo,
+    raiz: &Transform,
+) -> Result<(), String> {
+    let base = Objeto {
+        nome: modelo.get(&0).ok_or("prefab sem raiz")?.nome.clone(),
+        pai: None,
+        material: None,
+        scripts: Vec::new(),
+        script: None,
+        papel: None,
+        posicao: default(),
+        rotacao: default(),
+        escala: (1.0, 1.0, 1.0),
+        tipo: Tipo::Vazio,
+        fisica: None,
+        audio: None,
+        prefab: Some(DoPrefab {
+            arquivo: arquivo.to_string(),
+            parte: 0,
+        }),
+    };
+    let mut raiz_na_lista = base;
+    posicionar(&mut raiz_na_lista, raiz);
+    let mut lista = vec![(0, raiz_na_lista)];
+    let instancia = Instancia {
+        arquivo: arquivo.to_string(),
+        numeros: vec![0],
+    };
+    aplicar(&mut lista, &instancia, modelo, modelo);
+    // A raiz primeiro e o pai antes do filho já valem pela ordem de criação.
+    cena::gravar(caminho, &Instantaneo(lista).cena())
+}
+
+/// Guarda o objeto `raiz` (com o que está dentro) num prefab novo em
+/// `assets/prefabs/`, e devolve o que cada objeto passa a ser.
+pub fn criar(
+    projeto: &Projeto,
+    lista: &Lista,
+    raiz: u32,
+) -> Result<(String, Vec<(u32, DoPrefab)>), String> {
+    let objeto = objeto_de(lista, raiz).ok_or("objeto não encontrado")?;
+    if objeto.tipo == Tipo::Camera {
+        return Err("a câmera não vira prefab".into());
+    }
+    let pasta = projeto.raiz.join("prefabs");
+    std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+    let nome = objeto.nome.replace(['/', '\\'], "-");
+    let nome = nome.trim_start_matches('.');
+    let caminho = (1..)
+        .map(|n| match n {
+            1 => pasta.join(format!("{nome}.ron")),
+            n => pasta.join(format!("{nome} {n}.ron")),
+        })
+        .find(|c| !c.exists())
+        .ok_or("sem nome livre")?;
+    let arquivo = projeto.relativo(&caminho);
+    // Cópias de outros prefabs que estejam dentro passam a ser partes deste.
+    let numeros = ramo(lista, raiz, |_| false);
+    let ligacoes: Vec<(u32, DoPrefab)> = numeros
+        .iter()
+        .zip(0..)
+        .map(|(&n, parte)| {
+            let arquivo = arquivo.clone();
+            (n, DoPrefab { arquivo, parte })
+        })
+        .collect();
+    let mut ligada = lista.clone();
+    for (numero, objeto) in &mut ligada {
+        if let Some((_, l)) = ligacoes.iter().find(|l| l.0 == *numero) {
+            objeto.prefab = Some(l.clone());
+        }
+    }
+    let instancia = Instancia {
+        arquivo: arquivo.clone(),
+        numeros,
+    };
+    let posicao = transform_de(objeto);
+    gravar(
+        &caminho,
+        &arquivo,
+        &modelo(&ligada, &instancia, 0),
+        &posicao,
+    )?;
+    Ok((arquivo, ligacoes))
+}
+
+/// As cópias que este salvamento alterou e que ficaram diferentes do prefab.
+/// `salvo` é a cena antes de salvar.
+pub fn alteradas(projeto: &Projeto, atual: &Lista, salvo: Option<&Cena>) -> Vec<(u32, String)> {
+    let salvo = salvo.map(lista_de).unwrap_or_default();
+    let anteriores = instancias(&salvo);
+    instancias(atual)
+        .into_iter()
+        .filter(|i| {
+            let Ok((prefab, _)) = ler(&projeto.raiz.join(&i.arquivo)) else {
+                return false;
+            };
+            let proximo = prefab.keys().last().map_or(0, |p| p + 1);
+            let agora = modelo(atual, i, proximo);
+            if !diferem(&agora, &prefab) {
+                return false;
+            }
+            // A mesma cópia no último salvamento é a que tem o mesmo nome.
+            let nome = objeto_de(atual, i.raiz()).map(|o| &o.nome);
+            anteriores
+                .iter()
+                .find(|a| {
+                    a.arquivo == i.arquivo && objeto_de(&salvo, a.raiz()).map(|o| &o.nome) == nome
+                })
+                .is_none_or(|a| diferem(&modelo(&salvo, a, proximo), &agora))
+        })
+        .map(|i| (i.raiz(), i.arquivo))
+        .collect()
+}
+
+/// Se a cópia `raiz` ainda difere do prefab (outra resposta pode ter igualado).
+pub fn difere(projeto: &Projeto, lista: &Lista, raiz: u32, arquivo: &str) -> bool {
+    let Ok((prefab, _)) = ler(&projeto.raiz.join(arquivo)) else {
+        return false;
+    };
+    let proximo = prefab.keys().last().map_or(0, |p| p + 1);
+    instancias(lista)
+        .iter()
+        .any(|i| i.raiz() == raiz && diferem(&modelo(lista, i, proximo), &prefab))
+}
+
+/// Quantas cópias do prefab a lista tem.
+pub fn contar(lista: &Lista, arquivo: &str) -> usize {
+    instancias(lista)
+        .iter()
+        .filter(|i| i.arquivo == arquivo)
+        .count()
+}
+
+/// As outras cenas do projeto, menos a aberta.
+pub fn outras_cenas(projeto: &Projeto, aberta: &Path) -> Vec<std::path::PathBuf> {
+    projeto
+        .todos(Item::Cena)
+        .into_iter()
+        .map(|c| projeto.raiz.join(c))
+        .filter(|c| c != aberta)
+        .collect()
+}
+
+/// Põe nas cópias de `lista` o que mudou de `antigo` para `novo`.
+fn atualizar(lista: &mut Lista, arquivo: &str, antigo: &Modelo, novo: &Modelo, menos: Option<u32>) {
+    let proximo = novo.keys().chain(antigo.keys()).max().map_or(0, |p| p + 1);
+    for instancia in instancias(lista) {
+        if instancia.arquivo != arquivo || Some(instancia.raiz()) == menos {
+            continue;
+        }
+        let copia = modelo(lista, &instancia, proximo);
+        let junta = mesclar(antigo, novo, &copia);
+        if diferem(&junta, &copia) {
+            aplicar(lista, &instancia, &junta, novo);
+        }
+    }
+}
+
+/// "Alterar todas": a cópia `raiz` vira o prefab, e as outras acompanham, nesta
+/// cena (devolvida em `lista`) e nas outras (regravadas em disco).
+pub fn propagar(
+    projeto: &Projeto,
+    aberta: &Path,
+    lista: &mut Lista,
+    raiz: u32,
+    arquivo: &str,
+) -> Result<(), String> {
+    let caminho = projeto.raiz.join(arquivo);
+    let (antigo, posicao) = ler(&caminho)?;
+    let origem = instancias(lista)
+        .into_iter()
+        .find(|i| i.raiz() == raiz && i.arquivo == arquivo)
+        .ok_or("a cópia não existe mais")?;
+    let proximo = antigo.keys().last().map_or(0, |p| p + 1);
+    let mut novo = modelo(lista, &origem, proximo);
+    // Os nomes do arquivo continuam: os da cópia têm números.
+    for (parte, dados) in &mut novo {
+        if let Some(antes) = antigo.get(parte) {
+            dados.nome = antes.nome.clone();
+        }
+    }
+    gravar(&caminho, arquivo, &novo, &posicao)?;
+    // Na origem, só as ligações: partes novas passam a ser do prefab.
+    for (numero, parte) in partes(lista, &origem, proximo) {
+        if let Some((_, objeto)) = lista.iter_mut().find(|i| i.0 == numero) {
+            objeto.prefab = Some(DoPrefab {
+                arquivo: arquivo.to_string(),
+                parte,
+            });
+        }
+    }
+    atualizar(lista, arquivo, &antigo, &novo, Some(raiz));
+    for outra in outras_cenas(projeto, aberta) {
+        let Ok(cena) = cena::ler(&outra) else {
+            continue;
+        };
+        let mut objetos = lista_de(&cena);
+        let antes = objetos.clone();
+        atualizar(&mut objetos, arquivo, &antigo, &novo, None);
+        if objetos != antes {
+            cena::gravar(&outra, &Instantaneo(objetos).cena())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn objeto(nome: &str, pai: Option<u32>, x: f32) -> Objeto {
+        Objeto {
+            nome: nome.into(),
+            pai,
+            material: None,
+            scripts: Vec::new(),
+            script: None,
+            papel: None,
+            posicao: (x, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Tipo::Vazio,
+            fisica: None,
+            audio: None,
+            prefab: None,
+        }
+    }
+
+    fn projeto(nome: &str) -> Projeto {
+        let raiz = std::env::temp_dir().join(format!("chronos-{}-{nome}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(&raiz).unwrap();
+        Projeto { raiz }
+    }
+
+    /// Uma torre com um topo, e uma segunda cópia dela em x = 10.
+    fn duas_torres(projeto: &Projeto) -> (Lista, String) {
+        let mut lista = vec![
+            (0, objeto("Torre", None, 0.0)),
+            (1, objeto("Topo", Some(0), 1.0)),
+        ];
+        let (arquivo, ligacoes) = criar(projeto, &lista, 0).unwrap();
+        for (numero, ligacao) in ligacoes {
+            lista[numero as usize].1.prefab = Some(ligacao);
+        }
+        let mut segunda = lista.clone();
+        for (numero, o) in &mut segunda {
+            *numero += 2;
+            o.pai = o.pai.map(|p| p + 2);
+            o.posicao.0 += 10.0;
+            o.nome += " 2";
+        }
+        lista.extend(segunda);
+        (lista, arquivo)
+    }
+
+    #[test]
+    fn mudar_o_lugar_da_copia_nao_pergunta_mas_mudar_o_resto_sim() {
+        let projeto = projeto("prefab-pergunta");
+        let (mut lista, arquivo) = duas_torres(&projeto);
+        assert_eq!(arquivo, "prefabs/Torre.ron");
+        assert_eq!(Item::de(&projeto.raiz.join(&arquivo)), Some(Item::Prefab));
+        let salvo = Instantaneo(lista.clone()).cena();
+        // A raiz e o filho andam juntos: continua igual ao prefab.
+        lista[2].1.posicao.0 += 5.0;
+        lista[3].1.posicao.0 += 5.0;
+        assert!(alteradas(&projeto, &lista, Some(&salvo)).is_empty());
+        lista[3].1.escala = (2.0, 2.0, 2.0);
+        assert_eq!(
+            alteradas(&projeto, &lista, Some(&salvo)),
+            [(2, arquivo.clone())]
+        );
+        // Depois de salvar sem propagar, não pergunta de novo.
+        let salvo = Instantaneo(lista.clone()).cena();
+        assert!(alteradas(&projeto, &lista, Some(&salvo)).is_empty());
+        std::fs::remove_dir_all(projeto.raiz).unwrap();
+    }
+
+    #[test]
+    fn alterar_todas_leva_a_mudanca_e_mantem_o_que_era_de_cada_uma() {
+        let projeto = projeto("prefab-todas");
+        let (mut lista, arquivo) = duas_torres(&projeto);
+        // A segunda tem um material só dela; a primeira cresce e ganha um filho.
+        lista[2].1.material = Some("materiais/a.ron".into());
+        lista[1].1.escala = (3.0, 3.0, 3.0);
+        lista.push((4, objeto("Luz", Some(0), 0.5)));
+        let aberta = projeto.raiz.join("cenas/aberta.ron");
+        propagar(&projeto, &aberta, &mut lista, 0, &arquivo).unwrap();
+
+        let achar = |nome: &str| lista.iter().find(|i| i.1.nome == nome).unwrap().1.clone();
+        assert_eq!(achar("Topo 2").escala, (3.0, 3.0, 3.0));
+        assert_eq!(
+            achar("Torre 2").material.as_deref(),
+            Some("materiais/a.ron")
+        );
+        let nova = achar("Luz 2");
+        assert_eq!(nova.posicao.0, 10.5);
+        assert_eq!(nova.pai, Some(2));
+        assert_eq!(nova.prefab.unwrap().parte, 2);
+        assert_eq!(achar("Luz").prefab.unwrap().parte, 2);
+        assert_eq!(ler(&projeto.raiz.join(&arquivo)).unwrap().0.len(), 3);
+
+        // Tirar a parte e propagar tira das outras também.
+        lista.retain(|i| i.1.nome != "Luz");
+        propagar(&projeto, &aberta, &mut lista, 0, &arquivo).unwrap();
+        assert!(!lista.iter().any(|i| i.1.nome == "Luz 2"));
+        std::fs::remove_dir_all(projeto.raiz).unwrap();
+    }
+}

@@ -1,14 +1,24 @@
-//! A vista da cena: câmera livre, grade, seleção por clique e setas para mover.
+//! A vista da cena: câmera livre, grade, contornos e seleção por clique.
+
+use std::f32::consts::FRAC_PI_2;
 
 use bevy::{camera::Viewport, prelude::*};
 use bevy_egui::egui;
 
-use super::{Objetos, Selecionado};
+use super::{
+    Objetos,
+    alcas::{self, Arrasto, Ferramenta, Frente},
+    arrastar::{self, Solto},
+    icones, orientacao,
+    selecao::{self, Selecionado},
+    tema,
+};
 use crate::{
-    cena::{NaCena, Tipo},
+    cena::{Limites, NaCena, Tipo},
     config::Preferencias,
     fisica::{Fisica, Forma},
     jogo::Jogo,
+    projeto::Item,
 };
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
@@ -39,54 +49,6 @@ impl CameraDoEditor {
             ..default()
         }
     }
-}
-
-/// Setas desenhadas por cima dos objetos.
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct Frente;
-
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Ferramenta {
-    /// Setas e anéis juntos.
-    #[default]
-    Tudo,
-    Mover,
-    Girar,
-}
-
-impl Ferramenta {
-    fn mostra_setas(self) -> bool {
-        self != Self::Girar
-    }
-
-    fn mostra_aneis(self) -> bool {
-        self != Self::Mover
-    }
-}
-
-/// Junto com as setas, os anéis ficam menores para as pontas sobrarem de fora.
-fn raio_do_anel(ferramenta: Ferramenta, tamanho: f32) -> f32 {
-    if ferramenta.mostra_setas() {
-        tamanho * 0.75
-    } else {
-        tamanho
-    }
-}
-
-#[derive(Resource, Default)]
-pub struct Arrasto(Option<Eixo>);
-
-struct Eixo {
-    entidade: Entity,
-    direcao: Vec3,
-    origem: Vec3,
-    pegada: Pegada,
-}
-
-/// Onde o arrasto começou.
-enum Pegada {
-    Mover { inicio: f32 },
-    Girar { angulo: f32, rotacao: Quat },
 }
 
 pub fn criar_camera(mut commands: Commands, mut gizmos: ResMut<GizmoConfigStore>) {
@@ -130,7 +92,8 @@ pub fn ajustar_cameras(
         })
     });
     for (mut camera, mut projecao, do_editor) in &mut cameras {
-        camera.is_active = do_editor == (*aba == Aba::Cena);
+        // Com o painel da vista escondido, nenhuma câmera desenha.
+        camera.is_active = area.0.is_some() && do_editor == (*aba == Aba::Cena);
         if let Some(viewport) = &viewport {
             camera.viewport = Some(viewport.clone());
             // Em área estreita, abre o ângulo vertical para não cortar os lados.
@@ -144,8 +107,10 @@ pub fn ajustar_cameras(
     }
 }
 
-fn meia_medida(tipo: &Tipo) -> Vec3 {
-    match *tipo {
+/// Centro e meia medida da caixa do objeto, nas medidas dele. `None` para o
+/// que só tem ícone.
+fn caixa(tipo: &Tipo, limites: Option<&Limites>) -> Option<(Vec3, Vec3)> {
+    let meia = match *tipo {
         Tipo::Plano { tamanho, .. } => Vec3::new(tamanho / 2.0, 0.01, tamanho / 2.0),
         Tipo::Capsula {
             raio, comprimento, ..
@@ -154,14 +119,16 @@ fn meia_medida(tipo: &Tipo) -> Vec3 {
             tamanho: (x, y, z), ..
         } => Vec3::new(x, y, z) / 2.0,
         Tipo::Esfera { raio, .. } => Vec3::splat(raio),
-        _ => Vec3::splat(0.3),
-    }
+        Tipo::Modelo { .. } => return limites.map(|l| (l.centro, l.meia)),
+        _ => return None,
+    };
+    Some((Vec3::ZERO, meia))
 }
 
 /// Distância até o raio entrar na caixa do objeto, se ele a atingir.
-fn atingir(raio: Ray3d, transform: &Transform, meia: Vec3) -> Option<f32> {
+fn atingir(raio: Ray3d, transform: &Transform, (centro, meia): (Vec3, Vec3)) -> Option<f32> {
     let local = transform.compute_affine().inverse();
-    let origem = local.transform_point3(raio.origin);
+    let origem = local.transform_point3(raio.origin) - centro;
     let direcao = local.transform_vector3(*raio.direction);
     let a = (-meia - origem) / direcao;
     let b = (meia - origem) / direcao;
@@ -170,56 +137,28 @@ fn atingir(raio: Ray3d, transform: &Transform, meia: Vec3) -> Option<f32> {
     (entra <= sai && sai >= 0.0).then_some(entra.max(0.0))
 }
 
-/// Ponto do eixo (distância desde `origem`) mais próximo do raio do mouse.
-fn no_eixo(raio: Ray3d, origem: Vec3, eixo: Vec3) -> Option<f32> {
-    let d = *raio.direction;
-    let w = origem - raio.origin;
-    let b = eixo.dot(d);
-    let divisor = 1.0 - b * b;
-    (divisor > 1e-3).then(|| (b * d.dot(w) - eixo.dot(w)) / divisor)
-}
-
-fn distancia_ao_segmento(p: Vec2, a: Vec2, b: Vec2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
-}
-
-fn tamanho_das_setas(camera: Vec3, alvo: Vec3) -> f32 {
-    camera.distance(alvo) * 0.13
-}
-
-/// Pontos do anel de giro em volta de um eixo.
-fn anel(origem: Vec3, eixo: Vec3, raio: f32) -> impl Iterator<Item = Vec3> {
-    let (a, b) = eixo.any_orthonormal_pair();
-    (0..=48).map(move |i| {
-        let (seno, cosseno) = (i as f32 / 48.0 * std::f32::consts::TAU).sin_cos();
-        origem + (a * cosseno + b * seno) * raio
+/// Os oito cantos da caixa do objeto, no mundo.
+fn cantos(transform: &Transform, (centro, meia): (Vec3, Vec3)) -> [Vec3; 8] {
+    let matriz = transform.compute_affine();
+    std::array::from_fn(|n| {
+        let sinal = |bit: usize| if n & bit == 0 { -1.0 } else { 1.0 };
+        matriz.transform_point3(centro + meia * Vec3::new(sinal(1), sinal(2), sinal(4)))
     })
 }
 
-/// Quanto girar quando o mouse dá a volta no centro do objeto, na tela.
-/// `de_frente` diz se o eixo aponta para o lado da câmera.
-fn angulo_do_giro(centro: Vec2, inicio: f32, mouse: Vec2, de_frente: bool) -> f32 {
-    let angulo = angulo_na_tela(centro, mouse) - inicio;
-    if de_frente { angulo } else { -angulo }
+/// As doze arestas, como pares de índices dos cantos.
+fn arestas() -> impl Iterator<Item = (usize, usize)> {
+    (0..8).flat_map(|n| {
+        [1, 2, 4]
+            .into_iter()
+            .filter(move |bit| n & bit == 0)
+            .map(move |bit| (n, n | bit))
+    })
 }
-
-/// Ângulo anti-horário visto na tela (o Y da janela cresce para baixo).
-fn angulo_na_tela(centro: Vec2, ponto: Vec2) -> f32 {
-    let d = ponto - centro;
-    (-d.y).atan2(d.x)
-}
-
-const EIXOS: [(Vec3, Color); 3] = [
-    (Vec3::X, Color::srgb(0.92, 0.35, 0.35)),
-    (Vec3::Y, Color::srgb(0.45, 0.8, 0.4)),
-    (Vec3::Z, Color::srgb(0.37, 0.59, 0.94)),
-];
 
 #[allow(clippy::too_many_arguments)]
 pub fn usar_mouse(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     resposta: &egui::Response,
     camera: (&Camera, &GlobalTransform),
     controle: &mut CameraDoEditor,
@@ -230,7 +169,8 @@ pub fn usar_mouse(
     editavel: bool,
     ferramenta: Ferramenta,
     preferencias: &Preferencias,
-) {
+    limites: &Query<&Limites>,
+) -> Option<Solto> {
     let (camera, global) = camera;
     // Com a interface ampliada, um ponto do egui vale mais que um da janela.
     let escala = ui.ctx().zoom_factor();
@@ -242,7 +182,7 @@ pub fn usar_mouse(
     if resposta.dragged_by(egui::PointerButton::Secondary) {
         let giro = 0.008 * preferencias.sensibilidade;
         controle.giro -= delta.x * giro;
-        controle.inclinacao = (controle.inclinacao - delta.y * giro).clamp(-1.5, 1.5);
+        controle.inclinacao = (controle.inclinacao - delta.y * giro).clamp(-FRAC_PI_2, FRAC_PI_2);
     }
     if resposta.dragged_by(egui::PointerButton::Middle) {
         let passo = controle.distancia * 0.0015;
@@ -257,90 +197,168 @@ pub fn usar_mouse(
     *transform_da_camera = controle.transform();
 
     if !editavel || !resposta.dragged_by(egui::PointerButton::Primary) {
-        arrasto.0 = None;
+        alcas::soltar(arrasto);
     }
     if editavel && resposta.drag_started_by(egui::PointerButton::Primary) {
         let inicio = ui.input(|i| i.pointer.press_origin());
-        arrasto.0 = inicio.and_then(|p| {
-            let entidade = selecionado.0?;
-            let item = objetos.get(entidade).ok()?;
-            let (origem, rotacao) = (item.3.translation, item.3.rotation);
-            let tamanho = tamanho_das_setas(global.translation(), origem);
-            let na_tela = |v: Vec3| camera.world_to_viewport(global, v).ok();
-            // Distância na tela entre o clique e uma linha desenhada.
-            let distancia = |pontos: Vec<Vec3>| {
-                let pontos: Vec<Vec2> = pontos.into_iter().filter_map(na_tela).collect();
-                pontos
-                    .windows(2)
-                    .map(|par| distancia_ao_segmento(ponto(p), par[0], par[1]))
-                    .min_by(f32::total_cmp)
-            };
-            let raio_anel = raio_do_anel(ferramenta, tamanho);
-            let mut alcas = Vec::new();
-            for (direcao, _) in EIXOS {
-                if ferramenta.mostra_setas() {
-                    let seta = vec![origem, origem + direcao * tamanho];
-                    alcas.extend(distancia(seta).map(|d| (d, direcao, false)));
-                }
-                if ferramenta.mostra_aneis() {
-                    let pontos = anel(origem, direcao, raio_anel).collect();
-                    alcas.extend(distancia(pontos).map(|d| (d, direcao, true)));
-                }
-            }
-            let (perto, direcao, girando) = alcas.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
-            (perto < 12.0).then_some(())?;
-            let pegada = if girando {
-                Pegada::Girar {
-                    angulo: angulo_na_tela(na_tela(origem)?, ponto(p)),
-                    rotacao,
-                }
-            } else {
-                Pegada::Mover {
-                    inicio: no_eixo(raio(p)?, origem, direcao)?,
-                }
-            };
-            Some(Eixo {
-                entidade,
-                direcao,
-                origem,
-                pegada,
-            })
-        });
+        if let (Some(p), Some(principal)) = (inicio, selecionado.principal()) {
+            let alvos = selecao::alvos(objetos, selecionado.todos());
+            alcas::pegar(
+                arrasto,
+                ferramenta,
+                (camera, global),
+                objetos,
+                principal,
+                &alvos,
+                ponto(p),
+            );
+        }
     }
-    if let (Some(eixo), Some(p)) = (&arrasto.0, resposta.interact_pointer_pos()) {
-        if let Ok(mut item) = objetos.get_mut(eixo.entidade) {
-            match eixo.pegada {
-                Pegada::Mover { inicio } => {
-                    let atual = raio(p).and_then(|r| no_eixo(r, eixo.origem, eixo.direcao));
-                    if let Some(t) = atual {
-                        item.3.translation = eixo.origem + eixo.direcao * (t - inicio);
-                    }
-                }
-                Pegada::Girar { angulo, rotacao } => {
-                    if let Ok(centro) = camera.world_to_viewport(global, eixo.origem) {
-                        let de_frente = eixo.direcao.dot(global.translation() - eixo.origem) >= 0.0;
-                        let mut giro = angulo_do_giro(centro, angulo, ponto(p), de_frente);
-                        // Com Ctrl, gira em passos.
-                        if ui.input(|i| i.modifiers.ctrl) {
-                            let passo = preferencias.passo_do_giro.max(1.0).to_radians();
-                            giro = (giro / passo).round() * passo;
-                        }
-                        item.3.rotation = Quat::from_axis_angle(eixo.direcao, giro) * rotacao;
-                    }
-                }
-            }
+    if let Some(p) = resposta.interact_pointer_pos() {
+        let encaixe = ui.input(|i| i.modifiers.ctrl);
+        alcas::arrastar(
+            arrasto,
+            (camera, global),
+            objetos,
+            ponto(p),
+            encaixe,
+            preferencias,
+        );
+    }
+    let na_cena = icones::achar((camera, global), objetos, limites, escala);
+    let pintor = ui.painter_at(resposta.rect);
+    icones::desenhar(&pintor, &na_cena, objetos, |e| selecionado.contem(e));
+
+    // O quadrado da escala é desenhado pelo egui, para ficar por cima de tudo.
+    if editavel && ferramenta == Ferramenta::Escalar {
+        let centro = selecionado
+            .principal()
+            .and_then(|e| objetos.get(e).ok())
+            .and_then(|item| camera.world_to_viewport(global, item.3.translation).ok());
+        if let Some(c) = centro {
+            alcas::desenhar_centro(&pintor, egui::pos2(c.x, c.y) / escala, escala);
         }
     }
 
-    if resposta.clicked() {
-        if let Some(raio) = resposta.interact_pointer_pos().and_then(raio) {
-            selecionado.0 = objetos
-                .iter()
-                .filter_map(|item| atingir(raio, item.3, meia_medida(item.4)).map(|d| (item.0, d)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(entidade, _)| entidade);
+    // Por cima da vista, então ganha o clique e o arrasto ali.
+    if let Some(lado) = orientacao::desenhar(ui, resposta.rect, controle.transform().rotation) {
+        (controle.giro, controle.inclinacao) = orientacao::angulos_da_vista(lado);
+        *transform_da_camera = controle.transform();
+    }
+
+    // Um arquivo vindo do Projeto cai no objeto debaixo do mouse.
+    let mut solto = None;
+    let arrastado = arrastar::arrastado(ui.ctx())
+        .filter(|(item, _)| *item != Item::Cena && !arrastar::cria_objeto(*item));
+    if let (true, Some((item, caminho))) = (editavel, arrastado) {
+        let sobre = ui.rect_contains_pointer(resposta.rect);
+        let alvo = ui
+            .ctx()
+            .pointer_latest_pos()
+            .filter(|_| sobre)
+            .and_then(|p| icones::em(&na_cena, p).or_else(|| no_raio(objetos, limites, raio(p)?)))
+            .filter(|&alvo| arrastar::aceita(item, objetos, alvo));
+        let mut destino = None;
+        if let Some(objeto) = alvo.and_then(|e| objetos.get(e).ok()) {
+            destino = Some(objeto.2.to_string());
+            if let Some(caixa) = caixa(objeto.4, limites.get(objeto.0).ok()) {
+                contornar(&pintor, (camera, global), &cantos(objeto.3, caixa), escala);
+            }
+        }
+        if sobre {
+            arrastar::etiqueta(ui.ctx(), destino.as_deref());
+        }
+        if arrastar::zona(ui, resposta.rect) {
+            solto = alvo.map(|alvo| Solto {
+                item,
+                caminho,
+                alvos: vec![alvo],
+                ponto: None,
+            });
         }
     }
+
+    // Prefab e modelo se soltam em qualquer lugar: num objeto ou no chão.
+    if editavel
+        && let Some((item, caminho)) = arrastar::arrastado(ui.ctx())
+        && arrastar::cria_objeto(item)
+    {
+        let mouse = ui.ctx().pointer_latest_pos();
+        if ui.rect_contains_pointer(resposta.rect) {
+            arrastar::etiqueta(ui.ctx(), None);
+        }
+        if arrastar::zona(ui, resposta.rect) {
+            let ponto = mouse
+                .and_then(raio)
+                .map(|r| onde_cai(objetos, limites, r, controle.alvo));
+            solto = Some(Solto {
+                item,
+                caminho,
+                alvos: Vec::new(),
+                ponto,
+            });
+        }
+    }
+
+    if resposta.clicked()
+        && let Some(p) = resposta.interact_pointer_pos()
+    {
+        let achado = icones::em(&na_cena, p).or_else(|| no_raio(objetos, limites, raio(p)?));
+        let teclas = ui.input(|i| i.modifiers);
+        match achado {
+            Some(e) if teclas.command => selecionado.alternar(e),
+            Some(e) if teclas.shift => selecionado.somar(e),
+            Some(e) => selecionado.so(e),
+            // Errar o alvo com Ctrl ou Shift não joga a seleção fora.
+            None if teclas.command || teclas.shift => {}
+            None => selecionado.limpar(),
+        }
+    }
+    solto
+}
+
+/// A caixa do objeto desenhada pelo egui, para mostrar onde vai soltar.
+fn contornar(
+    pintor: &egui::Painter,
+    camera: (&Camera, &GlobalTransform),
+    cantos: &[Vec3; 8],
+    zoom: f32,
+) {
+    let na_tela = |ponto| {
+        let p = camera.0.world_to_viewport(camera.1, ponto).ok()?;
+        Some(egui::pos2(p.x, p.y) / zoom)
+    };
+    let traco = egui::Stroke::new(2.0, tema::DESTAQUE);
+    for (a, b) in arestas() {
+        if let (Some(a), Some(b)) = (na_tela(cantos[a]), na_tela(cantos[b])) {
+            pintor.line_segment([a, b], traco);
+        }
+    }
+}
+
+/// Onde o raio bate: num objeto ou no chão. Olhando para o céu, na altura do
+/// ponto que a câmera mira.
+fn onde_cai(objetos: &Objetos, limites: &Query<&Limites>, raio: Ray3d, mira: Vec3) -> Vec3 {
+    let objeto = objetos
+        .iter()
+        .filter_map(|item| atingir(raio, item.3, caixa(item.4, limites.get(item.0).ok())?))
+        .min_by(f32::total_cmp);
+    let chao = raio.intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y));
+    let distancia = objeto.or(chao).filter(|d| *d < 200.0);
+    let distancia = distancia.unwrap_or_else(|| raio.origin.distance(mira));
+    raio.get_point(distancia)
+}
+
+/// O objeto mais perto que o raio atinge. Os sem caixa têm ícone.
+pub fn no_raio(objetos: &Objetos, limites: &Query<&Limites>, raio: Ray3d) -> Option<Entity> {
+    objetos
+        .iter()
+        .filter_map(|item| {
+            let caixa = caixa(item.4, limites.get(item.0).ok())?;
+            atingir(raio, item.3, caixa).map(|d| (item.0, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(entidade, _)| entidade)
 }
 
 /// Centraliza a câmera no objeto (tecla F).
@@ -359,6 +377,7 @@ pub fn desenhar_guias(
     objetos: Query<(Entity, &Transform, &Tipo), With<NaCena>>,
     preferencias: Res<Preferencias>,
     fisicas: Query<&Fisica>,
+    limites: Query<&Limites>,
 ) {
     if *aba != Aba::Cena {
         return;
@@ -370,44 +389,23 @@ pub fn desenhar_guias(
         grade.line(Vec3::new(-10.0, 0.01, i), Vec3::new(10.0, 0.01, i), cinza);
     }
     for (entidade, transform, tipo) in &objetos {
-        let marcado = selecionado.0 == Some(entidade);
+        let marcado = selecionado.contem(entidade);
         if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado) {
             desenhar_colisores(&mut frente, transform, fisica);
         }
-        // Sol e câmera não têm malha: sem contorno não dariam para clicar.
-        if !marcado && tipo.tem_malha() {
+        if !marcado {
             continue;
         }
-        let cor = if marcado {
-            Color::srgb(1.0, 0.6, 0.1)
-        } else {
-            Color::srgb(0.8, 0.8, 0.8)
-        };
-        let meia = meia_medida(tipo);
-        let matriz = transform.compute_affine();
-        let canto = |n: u32| {
-            let sinal = |bit: u32| if n & bit == 0 { -1.0 } else { 1.0 };
-            matriz.transform_point3(meia * Vec3::new(sinal(1), sinal(2), sinal(4)))
-        };
-        for n in 0..8 {
-            for bit in [1, 2, 4] {
-                if n & bit == 0 {
-                    frente.line(canto(n), canto(n | bit), cor);
-                }
+        let cor = Color::srgb(1.0, 0.6, 0.1);
+        // Sem caixa não há contorno: o ícone já mostra a seleção.
+        if let Some(caixa) = caixa(tipo, limites.get(entidade).ok()) {
+            let cantos = cantos(transform, caixa);
+            for (a, b) in arestas() {
+                frente.line(cantos[a], cantos[b], cor);
             }
         }
-        if marcado && !jogo.rodando() {
-            let origem = transform.translation;
-            let tamanho = tamanho_das_setas(camera.translation, origem);
-            for (direcao, cor) in EIXOS {
-                if ferramenta.mostra_setas() {
-                    frente.arrow(origem, origem + direcao * tamanho, cor);
-                }
-                if ferramenta.mostra_aneis() {
-                    let raio = raio_do_anel(*ferramenta, tamanho);
-                    frente.linestrip(anel(origem, direcao, raio), cor);
-                }
-            }
+        if selecionado.principal() == Some(entidade) && !jogo.rodando() {
+            alcas::desenhar(&mut frente, *ferramenta, camera.translation, transform);
         }
     }
 }
@@ -471,27 +469,8 @@ mod testes {
         let transform = Transform::from_xyz(2.0, 0.0, 0.0).with_scale(Vec3::splat(2.0));
         let meia = Vec3::splat(0.5);
         let de_frente = raio(Vec3::new(2.9, 0.0, 10.0), Vec3::NEG_Z);
-        assert!((atingir(de_frente, &transform, meia).unwrap() - 9.0).abs() < 1e-4);
+        assert!((atingir(de_frente, &transform, (Vec3::ZERO, meia)).unwrap() - 9.0).abs() < 1e-4);
         let ao_lado = raio(Vec3::new(3.1, 0.0, 10.0), Vec3::NEG_Z);
-        assert_eq!(atingir(ao_lado, &transform, meia), None);
-    }
-
-    #[test]
-    fn giro_segue_o_mouse_dos_dois_lados_do_eixo() {
-        let centro = Vec2::new(100.0, 100.0);
-        let inicio = angulo_na_tela(centro, Vec2::new(150.0, 100.0));
-        // Um quarto de volta: da direita para cima.
-        let acima = Vec2::new(100.0, 50.0);
-        let quarto = std::f32::consts::FRAC_PI_2;
-        assert!((angulo_do_giro(centro, inicio, acima, true) - quarto).abs() < 1e-5);
-        assert!((angulo_do_giro(centro, inicio, acima, false) + quarto).abs() < 1e-5);
-    }
-
-    #[test]
-    fn arrasto_segue_o_eixo() {
-        let olhando = raio(Vec3::new(3.0, 1.0, 10.0), Vec3::NEG_Z);
-        assert!((no_eixo(olhando, Vec3::ZERO, Vec3::X).unwrap() - 3.0).abs() < 1e-4);
-        // Eixo apontado para a câmera: não há como saber a distância.
-        assert_eq!(no_eixo(olhando, Vec3::ZERO, Vec3::Z), None);
+        assert_eq!(atingir(ao_lado, &transform, (Vec3::ZERO, meia)), None);
     }
 }

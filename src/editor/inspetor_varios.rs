@@ -1,0 +1,526 @@
+//! O Inspetor com vários objetos: mostra o que eles têm em comum, e o que se
+//! muda ali vale para todos.
+
+use std::mem::discriminant;
+
+use bevy::prelude::*;
+use bevy_egui::egui;
+
+use super::{
+    Objetos,
+    inspetor::{self, Angulos, secao},
+    inspetor_fisica, selecao, tema,
+};
+use crate::{
+    audio::Audio,
+    cena::{Tipo, UsaMaterial, UsaScripts},
+    fisica::Fisica,
+    parentesco::Pai,
+    projeto::{Item, Projeto},
+};
+
+struct Retrato {
+    entidade: Entity,
+    transform: Transform,
+    tipo: Tipo,
+    material: Option<String>,
+    scripts: Vec<String>,
+    fisica: Option<Fisica>,
+    pai: bool,
+    audio: Option<Audio>,
+}
+
+/// `selecionados` tem o principal por último.
+pub fn desenhar(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    objetos: &mut Objetos,
+    selecionados: &[Entity],
+    angulos: &mut Angulos,
+    projeto: &Projeto,
+) -> Option<egui::Rect> {
+    let retratos: Vec<Retrato> = selecionados
+        .iter()
+        .filter_map(|&e| objetos.get(e).ok())
+        .map(|o| Retrato {
+            entidade: o.0,
+            transform: *o.3,
+            tipo: o.4.clone(),
+            material: o.5.map(|m| m.0.clone()),
+            scripts: o.6.map_or_else(Vec::new, |s| s.0.clone()),
+            fisica: o.7.cloned(),
+            pai: o.8.is_some(),
+            audio: o.9.cloned(),
+        })
+        .collect();
+    let principal = retratos.last()?;
+    // Quem está dentro de outro selecionado não pode seguir o pai agora.
+    let dentro: Vec<(Entity, u32)> = selecao::alvos(objetos, selecionados)
+        .iter()
+        .filter(|a| !a.de_fora)
+        .filter_map(|a| retratos.iter().find(|r| r.entidade == a.entidade))
+        .filter(|r| r.pai)
+        .filter_map(|r| Some((r.entidade, objetos.get(r.entidade).ok()?.8?.numero)))
+        .collect();
+    let mut nomes: Vec<String> = objetos.iter().map(|o| o.2.to_string()).collect();
+    nomes.sort();
+
+    let mut fonte = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.label(tema::titulo(format!(
+                "{} objetos selecionados",
+                retratos.len()
+            )));
+            let mesmo_tipo = retratos
+                .iter()
+                .all(|r| discriminant(&r.tipo) == discriminant(&principal.tipo));
+            ui.weak(if mesmo_tipo {
+                inspetor::nome_do_tipo(&principal.tipo)
+            } else {
+                "Tipos diferentes"
+            });
+
+            let mut moveu = false;
+            secao(ui, "Transform", |ui| {
+                moveu = editar_transform(ui, objetos, &retratos, angulos);
+            });
+            if moveu {
+                for &(entidade, pai) in &dentro {
+                    commands.entity(entidade).insert(Pai::novo(pai));
+                }
+            }
+
+            if mesmo_tipo {
+                editar_tipo(ui, objetos, &retratos);
+            }
+            if retratos.iter().all(|r| r.tipo.tem_malha()) {
+                editar_materiais(ui, commands, objetos, &retratos, mesmo_tipo, projeto);
+            }
+            secao(ui, "Scripts", |ui| {
+                editar_scripts(ui, commands, &retratos, projeto);
+            });
+
+            if retratos.iter().all(|r| r.audio.is_some()) {
+                fonte = Some(secao(ui, "Fonte de áudio", |ui| {
+                    editar_audios(ui, commands, &retratos, projeto);
+                }));
+            }
+            editar_fisicas(ui, commands, &retratos, &nomes);
+        });
+    fonte
+}
+
+/// Devolve verdadeiro se a posição ou a rotação mudou.
+fn editar_transform(
+    ui: &mut egui::Ui,
+    objetos: &mut Objetos,
+    retratos: &[Retrato],
+    angulos: &mut Angulos,
+) -> bool {
+    let principal = &retratos[retratos.len() - 1];
+    let misto = |valores: &[Vec3]| {
+        let ultimo = valores[valores.len() - 1];
+        std::array::from_fn(|i| valores.iter().any(|v| (v[i] - ultimo[i]).abs() > 1e-3))
+    };
+
+    let posicoes: Vec<Vec3> = retratos.iter().map(|r| r.transform.translation).collect();
+    let mut posicao = principal.transform.translation;
+    let mudou_posicao = inspetor::linha_vetor(
+        ui,
+        "Posição",
+        &mut posicao,
+        0.05,
+        Vec3::ZERO,
+        misto(&posicoes),
+    );
+
+    let graus: Vec<Vec3> = retratos
+        .iter()
+        .map(|r| inspetor::em_graus(r.transform.rotation))
+        .collect();
+    let mut rotacao = angulos.de(principal.entidade, principal.transform.rotation);
+    let mudou_rotacao =
+        inspetor::linha_vetor(ui, "Rotação", &mut rotacao, 1.0, Vec3::ZERO, misto(&graus));
+
+    let escalas: Vec<Vec3> = retratos.iter().map(|r| r.transform.scale).collect();
+    let mut escala = principal.transform.scale;
+    let mudou_escala =
+        inspetor::linha_vetor(ui, "Escala", &mut escala, 0.05, Vec3::ONE, misto(&escalas));
+
+    let mudou = |eixos: [bool; 3]| eixos.contains(&true);
+    let com_os_eixos = |mut atual: Vec3, novo: Vec3, eixos: [bool; 3]| {
+        for i in 0..3 {
+            if eixos[i] {
+                atual[i] = novo[i];
+            }
+        }
+        atual
+    };
+    let mut girado = principal.transform.rotation;
+    for (retrato, graus) in retratos.iter().zip(graus) {
+        let Ok(mut item) = objetos.get_mut(retrato.entidade) else {
+            continue;
+        };
+        if mudou(mudou_posicao) {
+            item.3.translation = com_os_eixos(item.3.translation, posicao, mudou_posicao);
+        }
+        if mudou(mudou_rotacao) {
+            let e_o_principal = retrato.entidade == principal.entidade;
+            let base = if e_o_principal { rotacao } else { graus };
+            let novos = com_os_eixos(base, rotacao, mudou_rotacao);
+            item.3.rotation = inspetor::de_graus(novos);
+            if e_o_principal {
+                girado = item.3.rotation;
+            }
+        }
+        if mudou(mudou_escala) {
+            item.3.scale = com_os_eixos(item.3.scale, escala, mudou_escala);
+        }
+    }
+    angulos.guardar(principal.entidade, girado, rotacao);
+    mudou(mudou_posicao) || mudou(mudou_rotacao)
+}
+
+/// Só os campos que mudaram passam para o outro objeto.
+fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
+    use Tipo::*;
+    fn copiar<T: PartialEq + Copy>(antes: &T, depois: &T, alvo: &mut T) {
+        if antes != depois {
+            *alvo = *depois;
+        }
+    }
+    match (antes, depois, alvo) {
+        (Plano { tamanho: a, cor: b }, Plano { tamanho: c, cor: d }, Plano { tamanho, cor }) => {
+            copiar(a, c, tamanho);
+            copiar(b, d, cor);
+        }
+        (
+            Capsula {
+                raio: a,
+                comprimento: b,
+                cor: c,
+            },
+            Capsula {
+                raio: d,
+                comprimento: e,
+                cor: f,
+            },
+            Capsula {
+                raio,
+                comprimento,
+                cor,
+            },
+        ) => {
+            copiar(a, d, raio);
+            copiar(b, e, comprimento);
+            copiar(c, f, cor);
+        }
+        (Caixa { tamanho: a, cor: b }, Caixa { tamanho: c, cor: d }, Caixa { tamanho, cor }) => {
+            copiar(&a.0, &c.0, &mut tamanho.0);
+            copiar(&a.1, &c.1, &mut tamanho.1);
+            copiar(&a.2, &c.2, &mut tamanho.2);
+            copiar(b, d, cor);
+        }
+        (Esfera { raio: a, cor: b }, Esfera { raio: c, cor: d }, Esfera { raio, cor }) => {
+            copiar(a, c, raio);
+            copiar(b, d, cor);
+        }
+        (Sol { lux: a }, Sol { lux: b }, Sol { lux }) => copiar(a, b, lux),
+        (
+            LuzPontual {
+                lumens: a,
+                alcance: b,
+            },
+            LuzPontual {
+                lumens: c,
+                alcance: d,
+            },
+            LuzPontual { lumens, alcance },
+        ) => {
+            copiar(a, c, lumens);
+            copiar(b, d, alcance);
+        }
+        (
+            Holofote {
+                lumens: a,
+                alcance: b,
+                angulo: c,
+            },
+            Holofote {
+                lumens: d,
+                alcance: e,
+                angulo: f,
+            },
+            Holofote {
+                lumens,
+                alcance,
+                angulo,
+            },
+        ) => {
+            copiar(a, d, lumens);
+            copiar(b, e, alcance);
+            copiar(c, f, angulo);
+        }
+        _ => {}
+    }
+}
+
+fn cor_de(tipo: &mut Tipo) -> Option<&mut (u8, u8, u8)> {
+    match tipo {
+        Tipo::Plano { cor, .. }
+        | Tipo::Capsula { cor, .. }
+        | Tipo::Caixa { cor, .. }
+        | Tipo::Esfera { cor, .. } => Some(cor),
+        _ => None,
+    }
+}
+
+/// Mesma forma e medidas, sem olhar a cor.
+fn mesma_forma(a: &Tipo, b: &Tipo) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    for tipo in [&mut a, &mut b] {
+        if let Some(cor) = cor_de(tipo) {
+            *cor = (0, 0, 0);
+        }
+    }
+    a == b
+}
+
+fn editar_tipo(ui: &mut egui::Ui, objetos: &mut Objetos, retratos: &[Retrato]) {
+    let principal = &retratos[retratos.len() - 1];
+    let sem_arquivo = retratos.iter().all(|r| r.material.is_none());
+    if retratos.iter().any(|r| r.tipo != principal.tipo) {
+        ui.weak("Há valores diferentes: aparecem os do último clicado.");
+    }
+    let mut novo = principal.tipo.clone();
+    inspetor::editar_tipo(ui, &mut novo, sem_arquivo);
+    if novo == principal.tipo {
+        return;
+    }
+    for retrato in retratos {
+        let mut tipo = retrato.tipo.clone();
+        mesclar(&principal.tipo, &novo, &mut tipo);
+        if tipo != retrato.tipo
+            && let Ok(mut item) = objetos.get_mut(retrato.entidade)
+        {
+            *item.4 = tipo;
+        }
+    }
+}
+
+fn editar_materiais(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    objetos: &mut Objetos,
+    retratos: &[Retrato],
+    mesmo_tipo: bool,
+    projeto: &Projeto,
+) {
+    let principal = &retratos[retratos.len() - 1];
+    // Formas diferentes ainda têm a cor em comum.
+    if !mesmo_tipo && retratos.iter().all(|r| r.material.is_none()) {
+        let mut tipo = principal.tipo.clone();
+        let Some(&mut antes) = cor_de(&mut tipo) else {
+            return;
+        };
+        let mut cor = antes;
+        secao(ui, "Material", |ui| inspetor::editar_cor(ui, &mut cor));
+        if cor != antes {
+            for retrato in retratos {
+                if let Ok(mut item) = objetos.get_mut(retrato.entidade)
+                    && let Some(alvo) = cor_de(&mut item.4)
+                {
+                    *alvo = cor;
+                }
+            }
+        }
+    }
+    let misto = retratos.iter().any(|r| r.material != principal.material);
+    secao(ui, "Material em arquivo", |ui| {
+        let opcoes = projeto.todos(Item::Material);
+        let atual = principal.material.clone();
+        if let Some(novo) = inspetor::escolher(ui, "material", atual, opcoes, misto) {
+            for retrato in retratos {
+                let mut entidade = commands.entity(retrato.entidade);
+                match &novo {
+                    Some(a) => entidade.insert(UsaMaterial(a.clone())),
+                    None => entidade.remove::<UsaMaterial>(),
+                };
+            }
+        }
+    });
+}
+
+/// Lista os scripts que todos têm; adicionar e remover valem para todos.
+fn editar_scripts(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    retratos: &[Retrato],
+    projeto: &Projeto,
+) {
+    let comuns: Vec<String> = retratos[retratos.len() - 1]
+        .scripts
+        .iter()
+        .filter(|s| retratos.iter().all(|r| r.scripts.contains(s)))
+        .cloned()
+        .collect();
+    if retratos.iter().any(|r| r.scripts.len() > comuns.len()) {
+        ui.weak("Só aparecem os scripts que todos têm.");
+    }
+    let mut remover = None;
+    for arquivo in &comuns {
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("✖")
+                .on_hover_text("Remover de todos")
+                .clicked()
+            {
+                remover = Some(arquivo.clone());
+            }
+            ui.label(arquivo);
+        });
+    }
+    let mut novo = None;
+    ui.menu_button("+ Adicionar script", |ui| {
+        let livres: Vec<_> = projeto
+            .todos(Item::Script)
+            .into_iter()
+            .filter(|s| !comuns.contains(s))
+            .collect();
+        if livres.is_empty() {
+            ui.weak("Crie um script no painel Projeto.");
+        }
+        for arquivo in livres {
+            if ui.button(&arquivo).clicked() {
+                novo = Some(arquivo);
+                ui.close();
+            }
+        }
+    });
+    if remover.is_none() && novo.is_none() {
+        return;
+    }
+    for retrato in retratos {
+        let mut scripts = retrato.scripts.clone();
+        scripts.retain(|s| Some(s) != remover.as_ref());
+        if let Some(novo) = &novo
+            && !scripts.contains(novo)
+        {
+            scripts.push(novo.clone());
+        }
+        let mut entidade = commands.entity(retrato.entidade);
+        if scripts.is_empty() {
+            entidade.remove::<UsaScripts>();
+        } else {
+            entidade.insert(UsaScripts(scripts));
+        }
+    }
+}
+
+fn editar_audios(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    retratos: &[Retrato],
+    projeto: &Projeto,
+) {
+    let Some(antes) = retratos.last().and_then(|r| r.audio.clone()) else {
+        return;
+    };
+    if retratos.iter().any(|r| r.audio.as_ref() != Some(&antes)) {
+        ui.weak("Há valores diferentes: aparecem os do último clicado.");
+    }
+    let mut novo = antes.clone();
+    let remover = inspetor::editar_audio(ui, &mut novo, projeto);
+    if !remover && novo == antes {
+        return;
+    }
+    for retrato in retratos {
+        let mut entidade = commands.entity(retrato.entidade);
+        if remover {
+            entidade.remove::<Audio>();
+            continue;
+        }
+        let Some(mut audio) = retrato.audio.clone() else {
+            continue;
+        };
+        if novo.arquivo != antes.arquivo {
+            audio.arquivo = novo.arquivo.clone();
+        }
+        if novo.volume != antes.volume {
+            audio.volume = novo.volume;
+        }
+        if novo.ao_iniciar != antes.ao_iniciar {
+            audio.ao_iniciar = novo.ao_iniciar;
+        }
+        if novo.repetir != antes.repetir {
+            audio.repetir = novo.repetir;
+        }
+        entidade.insert(audio);
+    }
+}
+
+/// Os componentes de física só se editam juntos quando são iguais.
+fn editar_fisicas(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    retratos: &[Retrato],
+    nomes: &[String],
+) {
+    let principal = &retratos[retratos.len() - 1];
+    let iguais = retratos
+        .iter()
+        .all(|r| r.fisica == principal.fisica && mesma_forma(&r.tipo, &principal.tipo));
+    if !iguais {
+        ui.separator();
+        ui.weak("Física: as formas ou os componentes são diferentes. Selecione um por vez.");
+        return;
+    }
+    let tem_audio = retratos.iter().all(|r| r.audio.is_some());
+    let mudanca = inspetor_fisica::desenhar(
+        ui,
+        &principal.tipo,
+        principal.fisica.as_ref(),
+        nomes,
+        tem_audio,
+    );
+    for retrato in retratos {
+        let mut entidade = commands.entity(retrato.entidade);
+        match &mudanca.fisica {
+            Some(f) if f.vazia() => {
+                entidade.remove::<Fisica>();
+            }
+            Some(f) => {
+                entidade.insert(f.clone());
+            }
+            None => {}
+        }
+        if mudanca.audio && retrato.audio.is_none() {
+            entidade.insert(Audio::default());
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn so_o_campo_mudado_passa_para_os_outros() {
+        let caixa = |x, y, cor| Tipo::Caixa {
+            tamanho: (x, y, 1.0),
+            cor,
+        };
+        let antes = caixa(1.0, 1.0, (1, 1, 1));
+        let depois = caixa(3.0, 1.0, (1, 1, 1));
+        let mut outro = caixa(2.0, 5.0, (9, 9, 9));
+        mesclar(&antes, &depois, &mut outro);
+        assert_eq!(outro, caixa(3.0, 5.0, (9, 9, 9)));
+        assert!(mesma_forma(
+            &caixa(1.0, 1.0, (1, 1, 1)),
+            &caixa(1.0, 1.0, (2, 2, 2))
+        ));
+        assert!(!mesma_forma(&antes, &depois));
+    }
+}

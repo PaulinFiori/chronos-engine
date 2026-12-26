@@ -2,13 +2,13 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::config::ARQUIVO_DO_PROJETO;
+use crate::{cena::Tipo, config::ARQUIVO_DO_PROJETO};
 
 #[derive(Resource, Clone)]
 pub struct Projeto {
@@ -33,6 +33,8 @@ pub enum Item {
     Material,
     Script,
     Audio,
+    Prefab,
+    Modelo,
 }
 
 impl Item {
@@ -43,21 +45,24 @@ impl Item {
             Self::Material => "Material",
             Self::Script => "Script",
             Self::Audio => "Áudio",
+            Self::Prefab => "Prefab",
+            Self::Modelo => "Modelo",
         }
     }
 
     fn extensao(self) -> Option<&'static str> {
         match self {
             Self::Pasta => None,
-            Self::Cena | Self::Material => Some("ron"),
+            Self::Cena | Self::Material | Self::Prefab => Some("ron"),
             Self::Script => Some("rhai"),
             Self::Audio => Some("ogg"),
+            Self::Modelo => Some("glb"),
         }
     }
 
     fn conteudo(self) -> &'static str {
         match self {
-            Self::Pasta | Self::Audio => "",
+            Self::Pasta | Self::Audio | Self::Prefab | Self::Modelo => "",
             Self::Cena => CENA_NOVA,
             Self::Material => {
                 "(\n    cor: (200, 200, 200),\n    metalico: 0.0,\n    rugosidade: 0.5,\n)\n"
@@ -66,7 +71,8 @@ impl Item {
         }
     }
 
-    /// Descobre o que é um arquivo. Cenas e materiais são `.ron`; o conteúdo decide.
+    /// Descobre o que é um arquivo. Cenas, materiais e prefabs são `.ron`; o
+    /// conteúdo decide: uma lista de objetos sem câmera é um prefab.
     pub fn de(caminho: &Path) -> Option<Self> {
         if caminho.is_dir() {
             return Some(Self::Pasta);
@@ -74,11 +80,77 @@ impl Item {
         match caminho.extension()?.to_str()? {
             "rhai" => Some(Self::Script),
             "ogg" | "oga" => Some(Self::Audio),
+            "glb" | "gltf" => Some(Self::Modelo),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
+            "ron" if e_prefab(caminho) => Some(Self::Prefab),
             "ron" => Some(Self::Cena),
             _ => None,
         }
     }
+}
+
+/// Os arquivos de fora (texturas, buffers) que o `.glb` ou `.gltf` aponta.
+fn arquivos_do_modelo(caminho: &Path) -> Result<Vec<PathBuf>, String> {
+    let invalido = || "o modelo não é um glTF válido".to_string();
+    let bytes = fs::read(caminho).map_err(|e| e.to_string())?;
+    // No .glb, o JSON é o primeiro bloco, depois de um cabeçalho de 20 bytes.
+    let json = if bytes.starts_with(b"glTF") {
+        let tamanho = bytes.get(12..16).ok_or_else(invalido)?;
+        let tamanho = u32::from_le_bytes(tamanho.try_into().map_err(|_| invalido())?);
+        bytes.get(20..20 + tamanho as usize).ok_or_else(invalido)?
+    } else {
+        &bytes
+    };
+    let json: serde_json::Value = serde_json::from_slice(json).map_err(|_| invalido())?;
+    let mut usados = Vec::new();
+    for lista in ["buffers", "images"] {
+        for item in json[lista].as_array().into_iter().flatten() {
+            let Some(uri) = item["uri"].as_str().filter(|u| !u.starts_with("data:")) else {
+                continue;
+            };
+            let relativo = PathBuf::from(sem_porcento(uri));
+            // Só o que está junto do modelo: nada de sair da pasta.
+            let dentro = relativo
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+            if !dentro || uri.contains("://") {
+                return Err(format!("o modelo aponta para fora da pasta dele: {uri}"));
+            }
+            if !usados.contains(&relativo) {
+                usados.push(relativo);
+            }
+        }
+    }
+    Ok(usados)
+}
+
+/// `meu%20arquivo.png` vira `meu arquivo.png`.
+fn sem_porcento(uri: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut resto = uri.as_bytes();
+    while let [primeiro, depois @ ..] = resto {
+        let codigo = (*primeiro == b'%')
+            .then(|| depois.get(..2))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match codigo {
+            Some(byte) => {
+                bytes.push(byte);
+                resto = &depois[2..];
+            }
+            None => {
+                bytes.push(*primeiro);
+                resto = depois;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn e_prefab(caminho: &Path) -> bool {
+    crate::cena::ler_objetos(caminho).is_ok_and(|cena| {
+        !cena.objetos.is_empty() && cena.objetos.iter().all(|o| o.tipo != Tipo::Camera)
+    })
 }
 
 const CENA_NOVA: &str = "(
@@ -225,7 +297,9 @@ impl Projeto {
             Some(Item::Material) => "materiais",
             Some(Item::Script) => "scripts",
             Some(Item::Audio) => "audios",
-            _ => return Err("a engine só usa arquivos .ron, .rhai e .ogg".into()),
+            Some(Item::Prefab) => "prefabs",
+            Some(Item::Modelo) => return self.importar_modelo(origem),
+            _ => return Err("a engine só usa arquivos .ron, .rhai, .ogg, .glb e .gltf".into()),
         };
         let pasta = self.raiz.join(pasta);
         fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
@@ -234,6 +308,43 @@ impl Projeto {
             return Err(format!("já existe: {}", self.relativo(&destino)));
         }
         fs::copy(origem, &destino).map_err(|e| e.to_string())?;
+        Ok(destino)
+    }
+
+    /// O modelo e os arquivos que ele usa, em `modelos/`. Um sozinho fica
+    /// solto; com dependências, ganha uma pasta com o nome dele.
+    fn importar_modelo(&self, origem: &Path) -> Result<PathBuf, String> {
+        let usados = arquivos_do_modelo(origem)?;
+        let nome = origem.file_name().ok_or("sem nome")?;
+        let mut pasta = self.raiz.join("modelos");
+        if !usados.is_empty() {
+            pasta.push(origem.file_stem().ok_or("sem nome")?);
+            if pasta.exists() {
+                return Err(format!("já existe: {}", self.relativo(&pasta)));
+            }
+        }
+        let destino = pasta.join(nome);
+        if destino.exists() {
+            return Err(format!("já existe: {}", self.relativo(&destino)));
+        }
+        let de = origem.parent().unwrap_or(Path::new("."));
+        // Confere tudo antes de copiar, para não deixar o modelo pela metade.
+        if let Some(falta) = usados.iter().find(|u| !de.join(u).is_file()) {
+            return Err(format!(
+                "o modelo usa um arquivo que não existe: {}",
+                falta.display()
+            ));
+        }
+        let copiar = |de: &Path, para: &Path| {
+            if let Some(acima) = para.parent() {
+                fs::create_dir_all(acima)?;
+            }
+            fs::copy(de, para)
+        };
+        for usado in &usados {
+            copiar(&de.join(usado), &pasta.join(usado)).map_err(|e| e.to_string())?;
+        }
+        copiar(origem, &destino).map_err(|e| e.to_string())?;
         Ok(destino)
     }
 
@@ -292,6 +403,18 @@ mod testes {
         let importado = projeto.importar(&fora).unwrap();
         assert_eq!(projeto.relativo(&importado), "scripts/pular.rhai");
         assert!(projeto.importar(&fora).is_err());
+
+        // Um .gltf leva junto o que ele usa; apontar para fora é recusado.
+        let gltf = base.join("casa.gltf");
+        fs::create_dir_all(base.join("tex")).unwrap();
+        fs::write(base.join("tex/a b.png"), "png").unwrap();
+        let texto = r#"{"images":[{"uri":"tex/a%20b.png"}],"buffers":[{"uri":"data:x"}]}"#;
+        fs::write(&gltf, texto).unwrap();
+        let importado = projeto.importar(&gltf).unwrap();
+        assert_eq!(projeto.relativo(&importado), "modelos/casa/casa.gltf");
+        assert!(projeto.raiz.join("modelos/casa/tex/a b.png").is_file());
+        fs::write(&gltf, r#"{"buffers":[{"uri":"../segredo"}]}"#).unwrap();
+        assert!(projeto.importar(&gltf).is_err());
 
         assert!(projeto.excluir(&projeto.raiz).is_err());
         assert!(projeto.excluir(&base).is_err());

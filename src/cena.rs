@@ -2,7 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use bevy::prelude::*;
+use bevy::{
+    camera::primitives::Aabb,
+    gltf::{GltfAssetLabel, GltfLoaderSettings},
+    math::Affine3A,
+    prelude::*,
+    world_serialization::WorldAssetRoot,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -50,6 +56,18 @@ pub struct Objeto {
     pub fisica: Option<Fisica>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<Audio>,
+    /// Faz parte de uma cópia de prefab (ou do próprio arquivo de prefab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<DoPrefab>,
+}
+
+/// De que prefab o objeto veio. A raiz de uma cópia é a `parte` 0; os de
+/// dentro pertencem à raiz mais próxima acima deles.
+#[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DoPrefab {
+    /// Relativo a `assets/`.
+    pub arquivo: String,
+    pub parte: u32,
 }
 
 /// O antigo campo `papel`, que virou um script.
@@ -112,6 +130,10 @@ pub enum Tipo {
         /// Abertura do cone, em graus, do centro até a borda.
         angulo: f32,
     },
+    /// Um modelo 3D importado (`.glb` ou `.gltf`), relativo a `assets/`.
+    Modelo {
+        arquivo: String,
+    },
 }
 
 impl Tipo {
@@ -120,6 +142,61 @@ impl Tipo {
             self,
             Self::Plano { .. } | Self::Capsula { .. } | Self::Caixa { .. } | Self::Esfera { .. }
         )
+    }
+}
+
+/// A caixa que envolve um modelo, nas medidas dele. Só existe depois que o
+/// arquivo carrega.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct Limites {
+    pub centro: Vec3,
+    pub meia: Vec3,
+}
+
+/// Junta as caixas das malhas que o modelo criou dentro do objeto.
+fn medir_modelos(
+    mut commands: Commands,
+    objetos: Query<(Entity, &Tipo, Option<&Limites>), With<NaCena>>,
+    filhos: Query<&Children>,
+    partes: Query<(&Transform, Option<&Aabb>), Without<NaCena>>,
+) {
+    for (entidade, tipo, atual) in &objetos {
+        if !matches!(tipo, Tipo::Modelo { .. }) {
+            continue;
+        }
+        let mut minimo = Vec3::MAX;
+        let mut maximo = Vec3::MIN;
+        let mut fila = vec![(entidade, Affine3A::IDENTITY)];
+        while let Some((pai, acima)) = fila.pop() {
+            for &filho in filhos.get(pai).into_iter().flatten() {
+                let Ok((transform, aabb)) = partes.get(filho) else {
+                    continue;
+                };
+                let aqui = acima * transform.compute_affine();
+                if let Some(aabb) = aabb {
+                    for n in 0..8u32 {
+                        let sinal = |bit: u32| if n & bit == 0 { -1.0 } else { 1.0 };
+                        let meia = Vec3::from(aabb.half_extents);
+                        let canto = Vec3::from(aabb.center)
+                            + meia * Vec3::new(sinal(1), sinal(2), sinal(4));
+                        let canto = aqui.transform_point3(canto);
+                        minimo = minimo.min(canto);
+                        maximo = maximo.max(canto);
+                    }
+                }
+                fila.push((filho, aqui));
+            }
+        }
+        if minimo.x > maximo.x {
+            continue;
+        }
+        let novo = Limites {
+            centro: (minimo + maximo) / 2.0,
+            meia: (maximo - minimo) / 2.0,
+        };
+        if atual != Some(&novo) {
+            commands.entity(entidade).insert(novo);
+        }
     }
 }
 
@@ -201,6 +278,7 @@ impl Plugin for CenaPlugin {
         .add_message::<PedidoDeCena>()
         .add_systems(Startup, pedir_carregamento)
         .add_systems(PreUpdate, aplicar_tipo)
+        .add_systems(Update, medir_modelos)
         .add_systems(Last, (parentesco::seguir_pais, atender_pedidos).chain());
     }
 }
@@ -209,10 +287,8 @@ fn pedir_carregamento(mut pedidos: MessageWriter<PedidoDeCena>) {
     pedidos.write(PedidoDeCena::Carregar);
 }
 
-fn ler(caminho: &Path) -> Result<Cena, String> {
-    let texto = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
-    let mut cena: Cena = ron::from_str(&texto).map_err(|e| e.to_string())?;
-    cena.objetos.iter_mut().for_each(Objeto::atualizar_formato);
+pub fn ler(caminho: &Path) -> Result<Cena, String> {
+    let cena = ler_objetos(caminho)?;
     let cameras = cena
         .objetos
         .iter()
@@ -221,6 +297,14 @@ fn ler(caminho: &Path) -> Result<Cena, String> {
     if cameras != 1 {
         return Err(format!("a cena precisa de 1 câmera, mas tem {cameras}"));
     }
+    Ok(cena)
+}
+
+/// Lê a lista de objetos sem exigir câmera, para os prefabs.
+pub fn ler_objetos(caminho: &Path) -> Result<Cena, String> {
+    let texto = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
+    let mut cena: Cena = ron::from_str(&texto).map_err(|e| e.to_string())?;
+    cena.objetos.iter_mut().for_each(Objeto::atualizar_formato);
     // Um pai que não existe, ou um ciclo, deixaria objetos fora da hierarquia.
     let pai_de = (0..)
         .zip(&cena.objetos)
@@ -237,7 +321,7 @@ fn ler(caminho: &Path) -> Result<Cena, String> {
 }
 
 /// Grava em um arquivo temporário e renomeia, para nunca deixar a cena pela metade.
-fn gravar(caminho: &Path, cena: &Cena) -> Result<(), String> {
+pub fn gravar(caminho: &Path, cena: &Cena) -> Result<(), String> {
     let formato = ron::ser::PrettyConfig::default().struct_names(false);
     let texto = ron::ser::to_string_pretty(cena, formato).map_err(|e| e.to_string())?;
     let temporario = caminho.with_extension("ron.tmp");
@@ -259,6 +343,7 @@ pub type DadosDaCena<'w, 's> = Query<
         Option<&'static Fisica>,
         Option<&'static Pai>,
         Option<&'static Audio>,
+        Option<&'static DoPrefab>,
     ),
 >;
 
@@ -349,6 +434,10 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
             Some(pai) => alvo.insert(Pai::novo(pai)),
             None => alvo.remove::<Pai>(),
         };
+        match &objeto.prefab {
+            Some(prefab) => alvo.insert(prefab.clone()),
+            None => alvo.remove::<DoPrefab>(),
+        };
         match &objeto.audio {
             Some(audio) => alvo.insert(audio.clone()),
             None => alvo.remove::<Audio>(),
@@ -371,7 +460,7 @@ fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Instantan
     }
 }
 
-fn transform_de(objeto: &Objeto) -> Transform {
+pub fn transform_de(objeto: &Objeto) -> Transform {
     let (x, y, z) = objeto.rotacao;
     Transform {
         translation: objeto.posicao.into(),
@@ -396,6 +485,9 @@ fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) {
     if let Some(pai) = objeto.pai {
         entidade.insert(Pai::novo(pai));
     }
+    if let Some(prefab) = objeto.prefab {
+        entidade.insert(prefab);
+    }
     if let Some(audio) = objeto.audio {
         entidade.insert(audio);
     }
@@ -418,6 +510,8 @@ fn aplicar_tipo(
     mut removidos: RemovedComponents<UsaMaterial>,
     versao: Res<VersaoDosMateriais>,
     projeto: Res<Projeto>,
+    // Sem ele (nos testes), os modelos não carregam.
+    servidor: Option<Res<AssetServer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materiais: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -449,6 +543,22 @@ fn aplicar_tipo(
         };
         let mut entidade = commands.entity(entidade);
         match *tipo {
+            Tipo::Modelo { ref arquivo } => {
+                if tipo.is_changed()
+                    && let Some(servidor) = &servidor
+                {
+                    // Câmeras e luzes do arquivo ficam de fora: a cena manda nisso.
+                    let cena = servidor
+                        .load_builder()
+                        .with_settings(|s: &mut GltfLoaderSettings| {
+                            s.load_cameras = false;
+                            s.load_lights = false;
+                        })
+                        .load(GltfAssetLabel::Scene(0).from_asset(PathBuf::from(arquivo)));
+                    entidade.insert((WorldAssetRoot(cena), Visibility::default()));
+                }
+                &mut entidade
+            }
             Tipo::Plano { tamanho, cor } => entidade.insert((
                 Mesh3d(meshes.add(Plane3d::default().mesh().size(tamanho, tamanho))),
                 material(cor),
@@ -509,6 +619,16 @@ fn sem_menos_180((x, y, z): (f32, f32, f32)) -> (f32, f32, f32) {
     (f(x), f(y), f(z))
 }
 
+/// Grava o `Transform` no formato do arquivo.
+pub fn posicionar(objeto: &mut Objeto, transform: &Transform) {
+    let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
+    objeto.posicao = arredondar(transform.translation);
+    objeto.rotacao = sem_menos_180(arredondar(
+        Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI,
+    ));
+    objeto.escala = arredondar(transform.scale);
+}
+
 /// Monta a descrição da cena a partir do que está na tela.
 pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
     let mut lista: Vec<_> = objetos.iter().collect();
@@ -517,24 +637,23 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
     let objetos = lista
         .into_iter()
         .map(
-            |(_, ordem, nome, transform, tipo, material, scripts, fisica, pai, audio)| {
-                let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
-                let objeto = Objeto {
+            |(_, ordem, nome, transform, tipo, material, scripts, fisica, pai, audio, prefab)| {
+                let mut objeto = Objeto {
                     nome: nome.to_string(),
                     pai: pai.map(|p| p.numero),
                     papel: None,
                     material: material.map(|m| m.0.clone()),
                     scripts: scripts.map_or_else(Vec::new, |s| s.0.clone()),
                     script: None,
-                    posicao: arredondar(transform.translation),
-                    rotacao: sem_menos_180(arredondar(
-                        Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI,
-                    )),
-                    escala: arredondar(transform.scale),
+                    posicao: default(),
+                    rotacao: default(),
+                    escala: escala_padrao(),
                     tipo: tipo.clone(),
                     fisica: fisica.filter(|f| !f.vazia()).cloned(),
                     audio: audio.cloned(),
+                    prefab: prefab.cloned(),
                 };
+                posicionar(&mut objeto, transform);
                 (ordem.0, objeto)
             },
         )
@@ -762,6 +881,10 @@ mod testes {
                 alcance: 5.0,
                 angulo: 30.0,
             },
+            DoPrefab {
+                arquivo: "prefabs/foco.ron".into(),
+                parte: 0,
+            },
         ));
 
         pedir(&mut app, PedidoDeCena::SalvarComo(outro.clone()));
@@ -771,6 +894,10 @@ mod testes {
         assert_eq!(
             salva.objetos[5].audio.as_ref().unwrap().arquivo,
             "audios/passo.ogg"
+        );
+        assert_eq!(
+            salva.objetos[5].prefab.as_ref().unwrap().arquivo,
+            "prefabs/foco.ron"
         );
         assert_eq!(ler(&caminho).unwrap().objetos.len(), 5);
         std::fs::remove_file(caminho).unwrap();

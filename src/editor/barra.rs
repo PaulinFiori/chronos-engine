@@ -2,7 +2,7 @@
 
 use bevy_egui::egui::{self, Color32, Pos2, Rect, Stroke, pos2, vec2};
 
-use super::{Comando, tema};
+use super::{Comando, alcas::Ferramenta, tema};
 use crate::jogo::Modo;
 
 const VERDE: Color32 = Color32::from_rgb(52, 168, 83);
@@ -19,6 +19,10 @@ enum Icone {
     Parar,
     Pausa,
     Quadro,
+    Tudo,
+    Mover,
+    Girar,
+    Escalar,
 }
 
 /// Cor do modo atual; `None` enquanto se edita.
@@ -195,6 +199,35 @@ pub fn contornar(pintor: &egui::Painter, area: Rect, modo: Modo) {
     }
 }
 
+/// O seletor de ferramentas da vista, só com os ícones.
+pub fn ferramentas(ui: &mut egui::Ui, atual: &mut Ferramenta) {
+    let opcoes = [
+        (Ferramenta::Tudo, Icone::Tudo, "Tudo: mover e girar (T)"),
+        (Ferramenta::Mover, Icone::Mover, "Mover (W)"),
+        (Ferramenta::Girar, Icone::Girar, "Girar (E)"),
+        (Ferramenta::Escalar, Icone::Escalar, "Escalar (R)"),
+    ];
+    grupo(ui, |ui| {
+        for (valor, icone, nome) in opcoes {
+            let (area, resposta) = ui.allocate_exact_size(vec2(30.0, 24.0), egui::Sense::click());
+            resposta.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), nome)
+            });
+            if resposta.clicked() {
+                *atual = valor;
+            }
+            let marcado = *atual == valor;
+            if marcado || resposta.hovered() || resposta.has_focus() {
+                let fundo = if marcado { tema::SELECAO } else { tema::BORDA };
+                ui.painter().rect_filled(area, 5.0, fundo);
+            }
+            let cor = if marcado { tema::DESTAQUE } else { tema::TEXTO };
+            desenhar_icone(ui.painter(), area.center(), icone, cor);
+            resposta.on_hover_text(nome);
+        }
+    });
+}
+
 fn botao_com_icone(
     ui: &mut egui::Ui,
     icone: Icone,
@@ -286,6 +319,31 @@ fn desenhar_icone(pintor: &egui::Painter, c: Pos2, icone: Icone, cor: Color32) {
         Icone::Quadro => {
             cheio(vec![p(-5.0, -5.5), p(3.0, 0.0), p(-5.0, 5.5)]);
             bloco(3.5, -5.5, 2.5, 11.0);
+        }
+        Icone::Tudo => {
+            linha(arco(-60.0, 240.0));
+            linha(vec![p(-3.0, 0.0), p(3.0, 0.0)]);
+            linha(vec![p(0.0, -3.0), p(0.0, 3.0)]);
+            cheio(vec![p(0.0, -8.0), p(3.0, -4.5), p(-3.0, -4.5)]);
+        }
+        Icone::Mover => {
+            linha(vec![p(-5.0, 0.0), p(5.0, 0.0)]);
+            linha(vec![p(0.0, -5.0), p(0.0, 5.0)]);
+            cheio(vec![p(0.0, -8.0), p(3.0, -4.5), p(-3.0, -4.5)]);
+            cheio(vec![p(8.0, 0.0), p(4.5, 3.0), p(4.5, -3.0)]);
+            cheio(vec![p(0.0, 8.0), p(-3.0, 4.5), p(3.0, 4.5)]);
+            cheio(vec![p(-8.0, 0.0), p(-4.5, -3.0), p(-4.5, 3.0)]);
+        }
+        Icone::Girar => {
+            linha(arco(-20.0, 140.0));
+            linha(arco(160.0, 320.0));
+            cheio(vec![p(7.5, -2.0), p(2.0, -2.5), p(5.5, 2.0)]);
+            cheio(vec![p(-7.5, 2.0), p(-2.0, 2.5), p(-5.5, -2.0)]);
+        }
+        Icone::Escalar => {
+            bloco(-7.0, 1.0, 6.0, 6.0);
+            linha(vec![p(-2.0, 2.0), p(5.0, -5.0)]);
+            cheio(vec![p(7.0, -7.0), p(6.0, -1.5), p(1.5, -6.0)]);
         }
     }
 }

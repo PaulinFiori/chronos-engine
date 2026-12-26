@@ -3,7 +3,11 @@
 
 use bevy_egui::egui;
 
-use super::{hierarquia, inspetor_fisica, tema};
+use super::{
+    hierarquia, inspetor_fisica,
+    paineis::{Layout, Painel},
+    tema,
+};
 use crate::{
     cena::Tipo,
     fisica::Fisica,
@@ -42,26 +46,6 @@ pub enum Pedido {
     FonteDeAudio,
 }
 
-/// Quais painéis aparecem.
-pub struct Layout {
-    pub hierarquia: bool,
-    pub inspetor: bool,
-    pub projeto: bool,
-    /// Muda ao restaurar, para os painéis voltarem ao tamanho inicial.
-    pub versao: u32,
-}
-
-impl Default for Layout {
-    fn default() -> Self {
-        Self {
-            hierarquia: true,
-            inspetor: true,
-            projeto: true,
-            versao: 0,
-        }
-    }
-}
-
 /// O que decide quais itens estão ligados.
 pub struct Contexto<'a> {
     pub editando: bool,
@@ -71,9 +55,14 @@ pub struct Contexto<'a> {
     pub colar: bool,
     /// Há um build compilando.
     pub construindo: bool,
+    /// Há objetos selecionados.
+    pub selecionado: bool,
+    /// Há algum que se copia e exclui (a câmera não).
+    pub objeto: bool,
+    /// Todos já têm Fonte de áudio.
     pub tem_audio: bool,
-    /// Tipo e física do objeto selecionado.
-    pub selecionado: Option<(Tipo, Fisica)>,
+    /// Tipo e física, quando a seleção inteira tem os mesmos.
+    pub fisica: Option<(Tipo, Fisica)>,
     pub projeto: &'a Projeto,
 }
 
@@ -107,11 +96,7 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
     let mut saida = None;
     let s = &mut saida;
     let editando = c.editando;
-    // Objeto selecionado que dá para copiar ou excluir (a câmera não).
-    let objeto = editando
-        && c.selecionado
-            .as_ref()
-            .is_some_and(|(tipo, _)| *tipo != Tipo::Camera);
+    let objeto = editando && c.objeto;
     let menu = |ui: &mut egui::Ui, nome: &str, conteudo: &mut dyn FnMut(&mut egui::Ui)| {
         ui.menu_button(nome, |ui| {
             ui.set_min_width(210.0);
@@ -184,17 +169,22 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             });
         });
         menu(ui, "Componente", &mut |ui| {
-            let Some((tipo, fisica)) = c.selecionado.as_ref().filter(|_| editando) else {
+            if !editando || !c.selecionado {
                 ui.weak("Selecione um objeto.");
                 return;
-            };
-            ui.menu_button("Física", |ui| {
-                let mut nova = fisica.clone();
-                inspetor_fisica::menu(ui, &mut nova, tipo);
-                if nova != *fisica {
-                    *s = Some(Pedido::Fisica(nova));
+            }
+            match &c.fisica {
+                Some((tipo, fisica)) => {
+                    ui.menu_button("Física", |ui| {
+                        let mut nova = fisica.clone();
+                        inspetor_fisica::menu(ui, &mut nova, tipo);
+                        if nova != *fisica {
+                            *s = Some(Pedido::Fisica(nova));
+                        }
+                    });
                 }
-            });
+                None => indisponivel(ui, "Física", "Os selecionados têm físicas diferentes"),
+            }
             ui.menu_button("Script", |ui| {
                 let scripts = c.projeto.todos(Item::Script);
                 if scripts.is_empty() {
@@ -211,9 +201,16 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             });
         });
         menu(ui, "Janela", &mut |ui| {
-            ui.checkbox(&mut layout.hierarquia, "Hierarquia");
-            ui.checkbox(&mut layout.inspetor, "Inspetor");
-            ui.checkbox(&mut layout.projeto, "Projeto e Console");
+            for painel in Painel::FECHAVEIS {
+                let mut aberto = layout.aberto(painel);
+                if ui.checkbox(&mut aberto, painel.nome()).changed() {
+                    if aberto {
+                        layout.mostrar(painel);
+                    } else {
+                        layout.fechar(painel);
+                    }
+                }
+            }
             ui.separator();
             item(ui, true, "Ir para Projeto", "", Pedido::MostrarProjeto, s);
             item(ui, true, "Ir para Console", "", Pedido::MostrarConsole, s);

@@ -58,6 +58,12 @@ pub struct Preferencias {
     pub zoom: f32,
     /// Graus por passo ao girar um objeto segurando Ctrl.
     pub passo_do_giro: f32,
+    /// Unidades por passo ao mover um objeto segurando Ctrl.
+    pub passo_do_movimento: f32,
+    /// Quanto a escala muda por passo (0.25 é um quarto) segurando Ctrl.
+    pub passo_da_escala: f32,
+    /// O painel Projeto em grade, em vez de lista.
+    pub projeto_em_grade: bool,
 }
 
 impl Default for Preferencias {
@@ -68,13 +74,16 @@ impl Default for Preferencias {
             sensibilidade: 1.0,
             zoom: 1.0,
             passo_do_giro: 15.0,
+            passo_do_movimento: 0.5,
+            passo_da_escala: 0.25,
+            projeto_em_grade: false,
         }
     }
 }
 
 impl Preferencias {
     /// `CHRONOS_PREFERENCIAS` troca o arquivo, para testes e capturas.
-    fn caminho() -> Option<PathBuf> {
+    pub fn caminho() -> Option<PathBuf> {
         if let Some(caminho) = std::env::var_os("CHRONOS_PREFERENCIAS") {
             return Some(caminho.into());
         }

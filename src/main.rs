@@ -51,10 +51,18 @@ fn main() {
 
     let mut app = App::new();
     app.insert_resource(config)
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(janela),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(janela),
+                    ..default()
+                })
+                // Os modelos são lidos da pasta do projeto, como o resto.
+                .set(AssetPlugin {
+                    file_path: Projeto::default().raiz.to_string_lossy().into_owned(),
+                    ..default()
+                }),
+        )
         .add_plugins((CenaPlugin, JogoPlugin, FisicaPlugin, SomPlugin));
     if e_jogo {
         app.add_systems(Update, comecar_o_jogo);

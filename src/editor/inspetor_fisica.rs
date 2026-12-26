@@ -11,15 +11,20 @@ use crate::{
     },
 };
 
+/// O que se pediu para mudar; quem aplica é quem chamou.
+pub struct Mudanca {
+    /// A física nova, se mudou (vazia é para remover).
+    pub fisica: Option<Fisica>,
+    pub audio: bool,
+}
+
 pub fn desenhar(
     ui: &mut egui::Ui,
-    commands: &mut Commands,
-    entidade: Entity,
     tipo: &Tipo,
     atual: Option<&Fisica>,
     nomes: &[String],
     tem_audio: bool,
-) -> bool {
+) -> Mudanca {
     let mut adicionar_audio = false;
     let atual = atual.cloned().unwrap_or_default();
     let mut f = atual.clone();
@@ -111,14 +116,10 @@ pub fn desenhar(
         });
     });
 
-    if f != atual {
-        if f.vazia() {
-            commands.entity(entidade).remove::<Fisica>();
-        } else {
-            commands.entity(entidade).insert(f);
-        }
+    Mudanca {
+        fisica: (f != atual).then_some(f),
+        audio: adicionar_audio,
     }
-    adicionar_audio
 }
 
 /// Os componentes que dá para adicionar; também usado no menu Componente.

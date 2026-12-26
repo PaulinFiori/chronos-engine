@@ -7,7 +7,7 @@ formato de arquivo ou a API dos scripts.**
 ## O projeto
 
 Engine própria em Rust sobre o Bevy 0.20, física com avian3d 0.8 e editor no estilo da Unity
-(bevy_egui 0.43). Primeiro serve ao jogo Chronos Edge, depois a outros.
+(bevy_egui 0.43, painéis com egui_dock 0.21). Primeiro serve ao jogo Chronos Edge, depois a outros.
 O usuário fala português: código, comentários, interface e respostas em português.
 
 O GDD do jogo fica fora deste repositório, no projeto Unreal:
@@ -28,7 +28,7 @@ cargo fmt      # antes de terminar
 | Arquivo | Responsabilidade |
 |---|---|
 | `src/main.rs` | Monta o app e a captura de tela automática |
-| `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha e material a partir dos componentes |
+| `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
 | `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
 | `src/config.rs` | Configurações do projeto e preferências do editor |
@@ -40,17 +40,25 @@ cargo fmt      # antes de terminar
 | `src/fisica/testes.rs` | Simulação sem janela |
 | `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
 | `src/console.rs` | Mensagens da aba Console |
-| `src/editor/mod.rs` | Layout, atalhos e comandos |
+| `src/editor/mod.rs` | Conteúdo dos painéis, atalhos e comandos |
+| `src/editor/paineis.rs` | Painéis encaixáveis: arranjo inicial, abrir, fechar e gravar |
 | `src/editor/menu.rs` | Barra de menus: desenha e devolve um `Pedido` |
 | `src/editor/janelas.rs` | Janelas dos menus (abrir, salvar como, importar, ajuda) |
 | `src/editor/barra.rs` | Barra de cima, ícones e destaque do Play |
 | `src/editor/hierarquia.rs` | Lista de objetos; criar, duplicar, excluir |
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
+| `src/editor/inspetor_varios.rs` | O mesmo para vários objetos: o que têm em comum |
 | `src/editor/inspetor_fisica.rs` | Componentes de física e "Adicionar componente" |
 | `src/editor/arquivos.rs` | Painel Projeto, janelas de criar/excluir, inspetor de arquivos |
-| `src/editor/vista.rs` | Câmera do editor, grade, clique, setas e anéis |
+| `src/editor/vista.rs` | Câmera do editor, grade, contornos e clique na vista |
+| `src/editor/alcas.rs` | Ferramentas: desenho e arrasto das alças (mover, girar, escalar) |
+| `src/editor/orientacao.rs` | Gizmo de eixos no canto da vista |
+| `src/editor/icones.rs` | Ícones clicáveis de câmera, luzes e objeto vazio |
+| `src/editor/selecao.rs` | `Selecionado` (vários; o último é o principal) |
+| `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
+| `src/editor/prefab.rs` | Prefabs: criar, comparar cópias e propagar mudanças |
 | `src/editor/historico.rs` | Desfazer e refazer |
-| `src/editor/tema.rs` | Cores, fontes, cartões, abas e botões segmentados |
+| `src/editor/tema.rs` | Cores, fontes, cartões e botões segmentados |
 | `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas no editor |
 
 ## Dados
@@ -60,6 +68,8 @@ assets/cenas/*.ron        cenas (a inicial é principal.ron)
 assets/materiais/*.ron    cor, metalico, rugosidade
 assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
+assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
+assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
 assets/projeto.ron        nome, cena inicial, gravidade e janela do jogo
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
@@ -80,6 +90,12 @@ necessidade, e não use esses arquivos como base de testes.
 - `NaCena(n)` marca o que pertence à cena e guarda a ordem.
 - Arquivos `.ron` são alterados por pedidos (`PedidoDeCena`), atendidos em `Last`.
 - Uma cena tem exatamente uma câmera.
+- O que age sobre a seleção vale para todos. Pai e filho selecionados juntos:
+  mover, girar, copiar e excluir usam só os de fora (`selecao::raizes` e
+  `Alvo::de_fora`), porque o filho segue o pai. A escala vale para todos.
+- Painel novo: acrescente em `paineis::Painel` e desenhe no `match` de
+  `editor/mod.rs`. A vista 3D é transparente e não pode virar janela solta.
+  O arranjo fica em `layout.ron`, na pasta das preferências.
 - Item de menu novo: desenhe em `menu.rs` e atenda o `Pedido` em `editor/mod.rs`.
 - Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem
   o editor, lê os `assets/` vizinhos e dá Play. Nada do jogo pode depender do
@@ -89,9 +105,28 @@ necessidade, e não use esses arquivos como base de testes.
   objetos da cena. O filho recebe o movimento e o giro do pai (não a escala),
   depois da física e em `Last`. No arquivo, `pai` é a posição dele na lista.
 - Campo novo em `Objeto` precisa entrar em: ler, `criar`, `restaurar`,
-  `capturar`, copiar e colar (hierarquia) e no teste do histórico.
+  `capturar`, copiar e colar (hierarquia), `inspetor_varios`, prefabs (`Parte`,
+  `diferem`, `mesclar`, `aplicar`) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
+
+## Prefabs
+
+- Cada objeto de uma cópia tem `prefab: Some((arquivo, parte))`. A raiz é a
+  parte 0; os de dentro pertencem à raiz mais próxima acima. Não há prefab dentro
+  de prefab: ao criar, as ligações de dentro são trocadas.
+- Posição e giro da raiz são de cada cópia; nomes não contam como alteração.
+- Ao salvar, se uma cópia mudou desde o último salvamento e difere do arquivo, o
+  editor pergunta se as outras mudam. "Alterar todas" grava o prefab, mescla
+  campo a campo nas outras (o personalizado fica) e regrava as outras cenas.
+
+## Modelos 3D
+
+- `Tipo::Modelo` carrega a cena 0 do arquivo, sem as câmeras e luzes dele, como
+  filhos (`ChildOf`) do objeto. Esses filhos não têm `NaCena`.
+- O `AssetPlugin` aponta para a pasta do projeto.
+- `Limites` é a caixa medida das malhas; clique e contorno usam ela.
+- Ainda sem animação e sem colisor pela malha.
 
 ## Física
 
@@ -156,8 +191,10 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 ```
 
 Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
-`CHRONOS_ARQUIVO=materiais/metal.ron`. Para não tocar nos arquivos do usuário,
-aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`.
+`CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_FERRAMENTA=escalar` (ou
+`mover`, `girar`). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
+aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
+arquivo.
 
 ## Git
 

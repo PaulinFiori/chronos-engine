@@ -81,6 +81,7 @@ mod testes {
                 tipo: Tipo::Camera,
                 fisica: None,
                 audio: None,
+                prefab: None,
             },
         )])
     }

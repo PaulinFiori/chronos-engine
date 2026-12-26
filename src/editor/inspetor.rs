@@ -3,10 +3,12 @@
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
-use super::{Objetos, hierarquia, inspetor_fisica, tema};
+use super::{Objetos, hierarquia, inspetor_fisica, inspetor_varios, tema};
 use crate::{
     audio::Audio,
-    cena::{Tipo, UsaMaterial, UsaScripts},
+    cena::{DoPrefab, Tipo, UsaMaterial, UsaScripts},
+    fisica::Fisica,
+    parentesco::descende,
     projeto::{Item, Projeto},
 };
 
@@ -15,14 +17,50 @@ use crate::{
 #[derive(Default)]
 pub struct Angulos(Option<(Entity, Quat, Vec3)>);
 
+impl Angulos {
+    /// Os graus digitados, ou os da rotação se ela mudou por fora.
+    pub fn de(&self, entidade: Entity, atual: Quat) -> Vec3 {
+        match self.0 {
+            Some((e, rotacao, graus)) if e == entidade && rotacao == atual => graus,
+            _ => em_graus(atual),
+        }
+    }
+
+    pub fn guardar(&mut self, entidade: Entity, rotacao: Quat, graus: Vec3) {
+        self.0 = Some((entidade, rotacao, graus));
+    }
+}
+
+/// Ordem YXZ, como nos scripts.
+pub fn em_graus(rotacao: Quat) -> Vec3 {
+    let (y, x, z) = rotacao.to_euler(EulerRot::YXZ);
+    // Somar zero troca `-0` por `0`.
+    Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees()) + Vec3::ZERO
+}
+
+pub fn de_graus(graus: Vec3) -> Quat {
+    Quat::from_euler(
+        EulerRot::YXZ,
+        graus.y.to_radians(),
+        graus.x.to_radians(),
+        graus.z.to_radians(),
+    )
+}
+
 pub fn desenhar(
     ui: &mut egui::Ui,
     commands: &mut Commands,
     objetos: &mut Objetos,
-    selecionado: Option<Entity>,
+    selecionados: &[Entity],
     angulos: &mut Angulos,
     projeto: &Projeto,
-) {
+) -> Option<egui::Rect> {
+    if selecionados.len() > 1 {
+        return inspetor_varios::desenhar(ui, commands, objetos, selecionados, angulos, projeto);
+    }
+    let selecionado = selecionados.first().copied();
+    // Onde dá para soltar um áudio.
+    let mut fonte = None;
     let mut nomes: Vec<String> = objetos.iter().map(|o| o.2.to_string()).collect();
     nomes.sort();
     let pai = selecionado
@@ -30,6 +68,19 @@ pub fn desenhar(
         .and_then(|o| o.8)
         .and_then(|pai| objetos.iter().find(|o| o.1.0 == pai.numero))
         .map(|o| o.2.to_string());
+    // O que está dentro do selecionado, para desligar a cópia inteira.
+    let dentro: Vec<Entity> = selecionado.map_or_else(Vec::new, |e| {
+        let pai_de = objetos
+            .iter()
+            .filter_map(|o| Some((o.1.0, o.8?.numero)))
+            .collect();
+        let numero = objetos.get(e).map(|o| o.1.0);
+        objetos
+            .iter()
+            .filter(|o| numero.is_ok_and(|n| descende(&pai_de, o.1.0, n)))
+            .map(|o| o.0)
+            .collect()
+    });
     let Some((
         entidade,
         _,
@@ -41,13 +92,15 @@ pub fn desenhar(
         fisica,
         _,
         audio,
+        prefab,
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
         ui.allocate_space(ui.available_size());
-        return;
+        return None;
     };
 
+    let mut desligar = false;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -64,6 +117,18 @@ pub fn desenhar(
             ui.weak(nome_do_tipo(&tipo));
             if let Some(pai) = &pai {
                 ui.weak(format!("Dentro de {pai}"));
+            }
+            if let Some(prefab) = prefab {
+                ui.horizontal(|ui| {
+                    ui.colored_label(tema::PREFAB, format!("Prefab: {}", prefab.arquivo));
+                    if ui
+                        .small_button("Desligar")
+                        .on_hover_text("Este objeto deixa de acompanhar o prefab")
+                        .clicked()
+                    {
+                        desligar = true;
+                    }
+                });
             }
 
             secao(ui, "Transform", |ui| {
@@ -87,7 +152,7 @@ pub fn desenhar(
                 let atual = usa_material.map(|m| m.0.clone());
                 secao(ui, "Material em arquivo", |ui| {
                     let opcoes = projeto.todos(Item::Material);
-                    if let Some(novo) = escolher(ui, "material", atual, opcoes) {
+                    if let Some(novo) = escolher(ui, "material", atual, opcoes, false) {
                         match novo {
                             Some(a) => commands.entity(entidade).insert(UsaMaterial(a)),
                             None => commands.entity(entidade).remove::<UsaMaterial>(),
@@ -103,9 +168,9 @@ pub fn desenhar(
             if let Some(audio) = audio {
                 let mut novo = audio.clone();
                 let mut remover = false;
-                secao(ui, "Fonte de áudio", |ui| {
+                fonte = Some(secao(ui, "Fonte de áudio", |ui| {
                     remover = editar_audio(ui, &mut novo, projeto);
-                });
+                }));
                 if remover {
                     commands.entity(entidade).remove::<Audio>();
                 } else if novo != *audio {
@@ -114,10 +179,31 @@ pub fn desenhar(
             }
 
             let tem_audio = audio.is_some();
-            if inspetor_fisica::desenhar(ui, commands, entidade, &tipo, fisica, &nomes, tem_audio) {
+            let mudanca = inspetor_fisica::desenhar(ui, &tipo, fisica, &nomes, tem_audio);
+            match mudanca.fisica {
+                Some(f) if f.vazia() => {
+                    commands.entity(entidade).remove::<Fisica>();
+                }
+                Some(f) => {
+                    commands.entity(entidade).insert(f);
+                }
+                None => {}
+            }
+            if mudanca.audio {
                 commands.entity(entidade).insert(Audio::default());
             }
         });
+    if desligar {
+        // Desligar a raiz solta a cópia toda.
+        let raiz = prefab.is_some_and(|p| p.parte == 0);
+        commands.entity(entidade).remove::<DoPrefab>();
+        if raiz {
+            for item in objetos.iter_many(dentro).flatten() {
+                commands.entity(item.0).remove::<DoPrefab>();
+            }
+        }
+    }
+    fonte
 }
 
 /// Um objeto pode ter vários scripts; eles rodam na ordem da lista.
@@ -186,17 +272,20 @@ fn tracejado(pintor: &egui::Painter, resposta: &egui::Response) {
 }
 
 /// Bloco de componente, num cartão que ocupa toda a largura.
-pub fn secao(ui: &mut egui::Ui, titulo: &str, conteudo: impl FnOnce(&mut egui::Ui)) {
+pub fn secao(ui: &mut egui::Ui, titulo: &str, conteudo: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
     ui.add_space(4.0);
-    tema::cartao().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        egui::CollapsingHeader::new(tema::titulo(titulo))
-            .default_open(true)
-            .show(ui, conteudo);
-    });
+    tema::cartao()
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(tema::titulo(titulo))
+                .default_open(true)
+                .show(ui, conteudo);
+        })
+        .response
+        .rect
 }
 
-fn nome_do_tipo(tipo: &Tipo) -> &'static str {
+pub fn nome_do_tipo(tipo: &Tipo) -> &'static str {
     match tipo {
         Tipo::Plano { .. } => "Plano",
         Tipo::Capsula { .. } => "Capsula",
@@ -207,6 +296,7 @@ fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::Vazio => "Objeto vazio",
         Tipo::LuzPontual { .. } => "Luz pontual",
         Tipo::Holofote { .. } => "Holofote",
+        Tipo::Modelo { .. } => "Modelo 3D",
     }
 }
 
@@ -216,44 +306,36 @@ fn editar_transform(
     transform: &mut Mut<Transform>,
     angulos: &mut Angulos,
 ) {
+    let igual = [false; 3];
     let mut posicao = transform.translation;
-    if linha_vetor(ui, "Posição", &mut posicao, 0.05, Vec3::ZERO) {
+    if linha_vetor(ui, "Posição", &mut posicao, 0.05, Vec3::ZERO, igual).contains(&true) {
         transform.translation = posicao;
     }
 
-    let mut graus = match angulos.0 {
-        Some((e, rotacao, graus)) if e == entidade && rotacao == transform.rotation => graus,
-        _ => {
-            let (y, x, z) = transform.rotation.to_euler(EulerRot::YXZ);
-            // Somar zero troca `-0` por `0`.
-            Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees()) + Vec3::ZERO
-        }
-    };
-    if linha_vetor(ui, "Rotação", &mut graus, 1.0, Vec3::ZERO) {
-        transform.rotation = Quat::from_euler(
-            EulerRot::YXZ,
-            graus.y.to_radians(),
-            graus.x.to_radians(),
-            graus.z.to_radians(),
-        );
+    let mut graus = angulos.de(entidade, transform.rotation);
+    if linha_vetor(ui, "Rotação", &mut graus, 1.0, Vec3::ZERO, igual).contains(&true) {
+        transform.rotation = de_graus(graus);
     }
-    angulos.0 = Some((entidade, transform.rotation, graus));
+    angulos.guardar(entidade, transform.rotation, graus);
 
     let mut escala = transform.scale;
-    if linha_vetor(ui, "Escala", &mut escala, 0.05, Vec3::ONE) {
+    if linha_vetor(ui, "Escala", &mut escala, 0.05, Vec3::ONE, igual).contains(&true) {
         transform.scale = escala;
     }
 }
 
-/// Uma linha por vetor: rótulo, X, Y e Z. Botão direito no rótulo volta ao padrão.
-fn linha_vetor(
+/// Uma linha por vetor: rótulo, X, Y e Z. Botão direito no rótulo volta ao
+/// padrão. `misto` mostra "—" no eixo em que os objetos diferem. Devolve os
+/// eixos que mudaram.
+pub fn linha_vetor(
     ui: &mut egui::Ui,
     rotulo: &str,
     vetor: &mut Vec3,
     passo: f64,
     padrao: Vec3,
-) -> bool {
-    let mut mudou = false;
+    misto: [bool; 3],
+) -> [bool; 3] {
+    let mut mudou = [false; 3];
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let texto = egui::Label::new(rotulo).sense(egui::Sense::click());
@@ -262,7 +344,7 @@ fn linha_vetor(
             .context_menu(|ui| {
                 if ui.button("Resetar").clicked() {
                     *vetor = padrao;
-                    mudou = true;
+                    mudou = [true; 3];
                     ui.close();
                 }
             });
@@ -272,11 +354,14 @@ fn linha_vetor(
             ("Y", &mut vetor.y, Color32::from_rgb(110, 200, 100)),
             ("Z", &mut vetor.z, Color32::from_rgb(95, 150, 240)),
         ];
-        for (eixo, valor, cor) in eixos {
+        for (i, (eixo, valor, cor)) in eixos.into_iter().enumerate() {
             ui.colored_label(cor, eixo);
-            let campo = egui::DragValue::new(valor).speed(passo).max_decimals(2);
+            let mut campo = egui::DragValue::new(valor).speed(passo).max_decimals(2);
+            if misto[i] {
+                campo = campo.custom_formatter(|_, _| "—".to_string());
+            }
             let resposta = ui.add_sized([largura, 22.0], campo);
-            mudou |= resposta.changed();
+            mudou[i] |= resposta.changed();
             let faixa = egui::Rect::from_min_size(
                 resposta.rect.min,
                 egui::vec2(2.5, resposta.rect.height()),
@@ -287,7 +372,7 @@ fn linha_vetor(
     mudou
 }
 
-fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
+pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
     match tipo {
         Tipo::Plano { tamanho, cor } => {
             secao(ui, "Forma", |ui| medida(ui, "Tamanho", tamanho));
@@ -324,16 +409,18 @@ fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
                 secao(ui, "Material", |ui| editar_cor(ui, cor));
             }
         }
-        Tipo::Sol { lux } => secao(ui, "Luz", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Intensidade (lux)");
-                ui.add(
-                    egui::DragValue::new(lux)
-                        .speed(100.0)
-                        .range(0.0..=150_000.0),
-                );
+        Tipo::Sol { lux } => {
+            secao(ui, "Luz", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Intensidade (lux)");
+                    ui.add(
+                        egui::DragValue::new(lux)
+                            .speed(100.0)
+                            .range(0.0..=150_000.0),
+                    );
+                });
             });
-        }),
+        }
         Tipo::LuzPontual { lumens, alcance } => {
             secao(ui, "Luz", |ui| editar_luz(ui, lumens, alcance));
         }
@@ -341,21 +428,28 @@ fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
             lumens,
             alcance,
             angulo,
-        } => secao(ui, "Luz", |ui| {
-            editar_luz(ui, lumens, alcance);
-            ui.horizontal(|ui| {
-                ui.label("Ângulo (graus)");
-                ui.add(egui::DragValue::new(angulo).range(1.0..=89.0));
+        } => {
+            secao(ui, "Luz", |ui| {
+                editar_luz(ui, lumens, alcance);
+                ui.horizontal(|ui| {
+                    ui.label("Ângulo (graus)");
+                    ui.add(egui::DragValue::new(angulo).range(1.0..=89.0));
+                });
             });
-        }),
+        }
+        Tipo::Modelo { arquivo } => {
+            secao(ui, "Modelo", |ui| {
+                ui.label(arquivo.as_str());
+            });
+        }
         Tipo::Camera | Tipo::Vazio => {}
     }
 }
 
 /// Devolve verdadeiro quando pedem para remover o componente.
-fn editar_audio(ui: &mut egui::Ui, audio: &mut Audio, projeto: &Projeto) -> bool {
+pub fn editar_audio(ui: &mut egui::Ui, audio: &mut Audio, projeto: &Projeto) -> bool {
     let atual = (!audio.arquivo.is_empty()).then(|| audio.arquivo.clone());
-    if let Some(novo) = escolher(ui, "audio", atual, projeto.todos(Item::Audio)) {
+    if let Some(novo) = escolher(ui, "audio", atual, projeto.todos(Item::Audio), false) {
         audio.arquivo = novo.unwrap_or_default();
     }
     ui.add(egui::Slider::new(&mut audio.volume, 0.0..=2.0).text("Volume"));
@@ -377,23 +471,36 @@ fn editar_luz(ui: &mut egui::Ui, lumens: &mut f32, alcance: &mut f32) {
 }
 
 /// Lista de arquivos com a opção "Nenhum". Devolve a escolha quando ela muda.
-fn escolher(
+/// `misto` é quando vários objetos usam arquivos diferentes.
+pub fn escolher(
     ui: &mut egui::Ui,
     id: &str,
     atual: Option<String>,
     opcoes: Vec<String>,
+    misto: bool,
 ) -> Option<Option<String>> {
-    let mut novo = atual.clone();
+    let mut escolha = None;
+    let texto = match &atual {
+        _ if misto => "— (vários)",
+        Some(arquivo) => arquivo,
+        None => "Nenhum",
+    };
     egui::ComboBox::from_id_salt(id)
         .width(ui.available_width() - 8.0)
-        .selected_text(atual.as_deref().unwrap_or("Nenhum"))
+        .selected_text(texto)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut novo, None, "Nenhum");
-            for opcao in opcoes {
-                ui.selectable_value(&mut novo, Some(opcao.clone()), opcao);
+            let opcoes = opcoes.into_iter().map(Some);
+            for opcao in std::iter::once(None).chain(opcoes) {
+                let nome = opcao.as_deref().unwrap_or("Nenhum");
+                if ui
+                    .selectable_label(!misto && atual == opcao, nome)
+                    .clicked()
+                {
+                    escolha = Some(opcao);
+                }
             }
         });
-    (novo != atual).then_some(novo)
+    escolha.filter(|novo| misto || *novo != atual)
 }
 
 fn medida(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) {
@@ -408,7 +515,7 @@ fn medida(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) {
     });
 }
 
-fn editar_cor(ui: &mut egui::Ui, cor: &mut (u8, u8, u8)) {
+pub fn editar_cor(ui: &mut egui::Ui, cor: &mut (u8, u8, u8)) {
     ui.horizontal(|ui| {
         ui.label("Cor");
         let mut rgb = [cor.0, cor.1, cor.2];

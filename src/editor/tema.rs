@@ -1,8 +1,8 @@
 //! Cores, fontes e peças visuais do editor: escuro, painéis em cartões e destaque laranja.
 
 use bevy_egui::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, StrokeKind,
-    TextStyle, vec2,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
+    vec2,
 };
 
 /// O que aparece entre um painel e outro.
@@ -17,6 +17,7 @@ pub const BORDA: Color32 = Color32::from_rgb(52, 56, 66);
 pub const TEXTO: Color32 = Color32::from_rgb(208, 212, 220);
 pub const FRACO: Color32 = Color32::from_rgb(138, 144, 156);
 pub const DESTAQUE: Color32 = Color32::from_rgb(235, 163, 60);
+pub const PREFAB: Color32 = Color32::from_rgb(122, 176, 245);
 pub const SELECAO: Color32 = Color32::from_rgb(62, 49, 33);
 
 /// Família da fonte dos títulos. Só existe a partir do quadro seguinte a `aplicar`.
@@ -110,10 +111,6 @@ pub fn titulo(texto: impl Into<String>) -> egui::RichText {
         .color(Color32::from_rgb(232, 234, 240))
 }
 
-pub fn painel() -> egui::Frame {
-    egui::Frame::new().inner_margin(8)
-}
-
 pub fn barra() -> egui::Frame {
     egui::Frame::new().fill(BARRA).inner_margin(8)
 }
@@ -125,23 +122,6 @@ pub fn cartao() -> egui::Frame {
         .stroke(Stroke::new(1.0, BORDA))
         .corner_radius(6)
         .inner_margin(8)
-}
-
-/// Fundo arredondado de um painel lateral.
-pub fn caixa(pintor: &egui::Painter, area: egui::Rect) {
-    let borda = Stroke::new(1.0, BORDA);
-    pintor.rect(area, 6.0, FUNDO, borda, StrokeKind::Inside);
-}
-
-/// Título de um painel, com uma linha embaixo.
-pub fn aba(ui: &mut egui::Ui, texto: &str) {
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(titulo(texto));
-        });
-    linha(ui);
 }
 
 /// Divisória horizontal, sem o espaço do `separator`.
@@ -177,23 +157,6 @@ pub fn segmentos<T: PartialEq + Copy>(
                 escrever(ui, area, texto, if marcado { acesa } else { FRACO });
             }
         });
-}
-
-/// Abas com um traço embaixo da escolhida.
-pub fn sublinhadas<T: PartialEq + Copy>(ui: &mut egui::Ui, atual: &mut T, opcoes: &[(T, &str)]) {
-    for &(valor, texto) in opcoes {
-        let (area, resposta) = opcao(ui, texto, 26.0);
-        if resposta.clicked() {
-            *atual = valor;
-        }
-        let marcado = *atual == valor;
-        let aceso = marcado || resposta.hovered() || resposta.has_focus();
-        escrever(ui, area, texto, if aceso { Color32::WHITE } else { FRACO });
-        if marcado {
-            let traco = egui::Rect::from_min_max(area.left_bottom() - vec2(0.0, 2.0), area.max);
-            ui.painter().rect_filled(traco, 1.0, DESTAQUE);
-        }
-    }
 }
 
 fn opcao(ui: &mut egui::Ui, texto: &str, altura: f32) -> (egui::Rect, egui::Response) {

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use bevy_egui::egui::{self, Color32};
 
-use super::tema;
+use super::{arrastar, tema};
 use crate::{
     cena::{ArquivoDaCena, VersaoDosMateriais},
     console::Console,
@@ -13,8 +13,9 @@ use crate::{
 
 #[derive(Default)]
 pub struct Painel {
-    console: bool,
     selecionado: Option<PathBuf>,
+    /// Na grade, a pasta que está aberta; na lista fica vazio.
+    pasta_aberta: Option<PathBuf>,
     /// Janela de nome aberta: onde criar, o quê, e o texto digitado.
     criando: Option<(PathBuf, Item, String)>,
     excluindo: Option<PathBuf>,
@@ -29,14 +30,6 @@ impl Painel {
 
     pub fn selecionar(&mut self, caminho: PathBuf) {
         self.selecionado = Some(caminho);
-    }
-
-    pub fn mostrar_console(&mut self) {
-        self.console = true;
-    }
-
-    pub fn mostrar_projeto(&mut self) {
-        self.console = false;
     }
 
     /// Abre a janela de nome para um item novo na pasta selecionada.
@@ -57,64 +50,82 @@ pub fn desenhar(
     painel: &mut Painel,
     projeto: &Projeto,
     arquivo: &ArquivoDaCena,
-    console: &mut Console,
     editavel: bool,
+    grade: &mut bool,
 ) -> Option<Pedido> {
+    // A pasta aberta pode ter sido excluída.
+    painel.pasta_aberta = grade.then(|| {
+        let aberta = painel.pasta_aberta.take().filter(|p| p.is_dir());
+        aberta.unwrap_or_else(|| projeto.raiz.clone())
+    });
     ui.horizontal(|ui| {
-        let abas = [(false, "Projeto"), (true, "Console")];
-        tema::sublinhadas(ui, &mut painel.console, &abas);
+        ui.add_enabled_ui(editavel, |ui| {
+            ui.menu_button("+ Criar", |ui| {
+                let pasta = pasta_de_destino(painel, projeto);
+                menu_criar(ui, painel, &pasta);
+            });
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if painel.console {
-                if ui.button("Limpar").clicked() {
-                    console.0.clear();
-                }
-            } else {
-                ui.add_enabled_ui(editavel, |ui| {
-                    ui.menu_button("+ Criar", |ui| {
-                        let pasta = pasta_de_destino(painel, projeto);
-                        menu_criar(ui, painel, &pasta);
-                    });
-                });
-            }
+            // Da direita para a esquerda: "Lista" aparece primeiro.
+            let modos = [(true, "Grade"), (false, "Lista")];
+            tema::segmentos(ui, grade, &modos, tema::DESTAQUE);
         });
     });
+    if let Some(aberta) = painel.pasta_aberta.clone() {
+        caminho_da_pasta(ui, painel, projeto, &aberta);
+    }
     tema::linha(ui);
 
     let mut pedido = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
-        .stick_to_bottom(painel.console)
         .show(ui, |ui| {
-            if painel.console {
-                for mensagem in &console.0 {
-                    ui.label(mensagem);
-                }
-            } else {
-                let raiz = egui::CollapsingHeader::new("assets")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        arvore(
-                            ui,
-                            painel,
-                            projeto,
-                            arquivo,
-                            &projeto.raiz,
-                            editavel,
-                            &mut pedido,
-                        );
-                    });
-                if editavel {
-                    raiz.header_response.context_menu(|ui| {
-                        menu_criar(ui, painel, &projeto.raiz);
-                    });
-                }
+            if let Some(aberta) = painel.pasta_aberta.clone() {
+                em_grade(ui, painel, projeto, arquivo, &aberta, editavel, &mut pedido);
+                return;
+            }
+            let raiz = egui::CollapsingHeader::new("assets")
+                .default_open(true)
+                .show(ui, |ui| {
+                    arvore(
+                        ui,
+                        painel,
+                        projeto,
+                        arquivo,
+                        &projeto.raiz,
+                        editavel,
+                        &mut pedido,
+                    );
+                });
+            if editavel {
+                raiz.header_response.context_menu(|ui| {
+                    menu_criar(ui, painel, &projeto.raiz);
+                });
             }
         });
     pedido
 }
 
+pub fn desenhar_console(ui: &mut egui::Ui, console: &mut Console) {
+    if ui.button("Limpar").clicked() {
+        console.0.clear();
+    }
+    tema::linha(ui);
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for mensagem in &console.0 {
+                ui.label(mensagem);
+            }
+        });
+}
+
 /// Cria dentro da pasta selecionada, ou na pasta do arquivo selecionado.
 fn pasta_de_destino(painel: &Painel, projeto: &Projeto) -> PathBuf {
+    if let Some(aberta) = &painel.pasta_aberta {
+        return aberta.clone();
+    }
     match &painel.selecionado {
         Some(p) if p.is_dir() => p.clone(),
         Some(p) => p.parent().unwrap_or(&projeto.raiz).to_path_buf(),
@@ -164,7 +175,8 @@ fn arvore(
             let atual = caminho == arquivo.caminho;
             ui.horizontal(|ui| {
                 icone(ui, item);
-                let resposta = ui.selectable_label(marcado, nome);
+                let botao = egui::Button::selectable(marcado, nome);
+                let resposta = ui.add(botao.sense(egui::Sense::click_and_drag()));
                 if !atual {
                     return resposta;
                 }
@@ -176,48 +188,155 @@ fn arvore(
             })
             .inner
         };
-        if resposta.clicked() || resposta.secondary_clicked() {
-            painel.selecionado = Some(caminho.clone());
-            *pedido = Some(Pedido::Selecionar);
+        interagir(&resposta, &caminho, painel, arquivo, editavel, pedido);
+    }
+}
+
+/// Clique, duplo clique e menu de um item, na lista ou na grade.
+fn interagir(
+    resposta: &egui::Response,
+    caminho: &Path,
+    painel: &mut Painel,
+    arquivo: &ArquivoDaCena,
+    editavel: bool,
+    pedido: &mut Option<Pedido>,
+) {
+    let item = Item::de(caminho);
+    if resposta.clicked() || resposta.secondary_clicked() {
+        painel.selecionado = Some(caminho.to_path_buf());
+        *pedido = Some(Pedido::Selecionar);
+    }
+    if resposta.double_clicked() {
+        if item == Some(Item::Cena) && caminho != arquivo.caminho {
+            *pedido = Some(Pedido::Abrir(caminho.to_path_buf()));
         }
-        if item == Some(Item::Cena) && resposta.double_clicked() && caminho != arquivo.caminho {
-            *pedido = Some(Pedido::Abrir(caminho.clone()));
+        if item == Some(Item::Pasta) && painel.pasta_aberta.is_some() {
+            painel.pasta_aberta = Some(caminho.to_path_buf());
         }
-        if !editavel {
-            continue;
+    }
+    if !editavel {
+        return;
+    }
+    arrastar::iniciar(resposta, caminho);
+    resposta.context_menu(|ui| {
+        if item == Some(Item::Pasta) {
+            ui.menu_button("Criar", |ui| menu_criar(ui, painel, caminho));
         }
-        resposta.context_menu(|ui| {
-            if item == Some(Item::Pasta) {
-                ui.menu_button("Criar", |ui| menu_criar(ui, painel, &caminho));
+        if item == Some(Item::Cena) && ui.button("Abrir").clicked() {
+            *pedido = Some(Pedido::Abrir(caminho.to_path_buf()));
+            ui.close();
+        }
+        if ui.button("Excluir").clicked() {
+            painel.excluindo = Some(caminho.to_path_buf());
+            ui.close();
+        }
+    });
+}
+
+/// `assets › cenas`, para voltar a qualquer pasta acima.
+fn caminho_da_pasta(ui: &mut egui::Ui, painel: &mut Painel, projeto: &Projeto, aberta: &Path) {
+    let mut pastas: Vec<&Path> = aberta
+        .ancestors()
+        .take_while(|p| p.starts_with(&projeto.raiz))
+        .collect();
+    pastas.reverse();
+    ui.horizontal(|ui| {
+        for (i, pasta) in pastas.into_iter().enumerate() {
+            if i > 0 {
+                ui.weak("›");
             }
-            if item == Some(Item::Cena) && ui.button("Abrir").clicked() {
-                *pedido = Some(Pedido::Abrir(caminho.clone()));
-                ui.close();
+            let nome = pasta.file_name().unwrap_or_default().to_string_lossy();
+            if ui.selectable_label(pasta == aberta, nome).clicked() {
+                painel.pasta_aberta = Some(pasta.to_path_buf());
             }
-            if ui.button("Excluir").clicked() {
-                painel.excluindo = Some(caminho.clone());
-                ui.close();
+        }
+    });
+}
+
+/// O conteúdo de uma pasta em ícones grandes.
+fn em_grade(
+    ui: &mut egui::Ui,
+    painel: &mut Painel,
+    projeto: &Projeto,
+    arquivo: &ArquivoDaCena,
+    pasta: &Path,
+    editavel: bool,
+    pedido: &mut Option<Pedido>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for caminho in projeto.listar(pasta) {
+            let nome = caminho
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let (area, _) = ui.allocate_exact_size(egui::vec2(88.0, 82.0), egui::Sense::hover());
+            let id = ui.id().with(&caminho);
+            let resposta = ui
+                .interact(area, id, egui::Sense::click_and_drag())
+                .on_hover_text(&nome);
+            resposta.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &nome)
+            });
+            let marcado = painel.selecionado.as_ref() == Some(&caminho);
+            if marcado || resposta.hovered() || resposta.has_focus() {
+                let fundo = if marcado { tema::SELECAO } else { tema::BOTAO };
+                ui.painter().rect_filled(area, 6.0, fundo);
             }
-        });
+            let centro = area.center_top() + egui::vec2(0.0, 30.0);
+            pintar_icone(ui.painter(), centro, Item::de(&caminho), 3.0);
+            // A cena aberta fica com o nome na cor de destaque.
+            let cor = if caminho == arquivo.caminho {
+                tema::DESTAQUE
+            } else {
+                tema::TEXTO
+            };
+            let mut texto = egui::text::LayoutJob::simple_singleline(
+                nome.clone(),
+                egui::FontId::proportional(12.0),
+                cor,
+            );
+            texto.wrap = egui::text::TextWrapping::truncate_at_width(area.width() - 8.0);
+            let letras = ui.painter().layout_job(texto);
+            let onde = egui::pos2(area.center().x - letras.size().x / 2.0, area.max.y - 22.0);
+            ui.painter().galley(onde, letras, cor);
+            interagir(&resposta, &caminho, painel, arquivo, editavel, pedido);
+        }
+    });
+    let sobra = ui.allocate_response(ui.available_size(), egui::Sense::click());
+    if editavel {
+        sobra.context_menu(|ui| menu_criar(ui, painel, pasta));
     }
 }
 
 fn icone(ui: &mut egui::Ui, item: Option<Item>) {
     let (area, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
-    let pintor = ui.painter();
+    pintar_icone(ui.painter(), area.center(), item, 1.0);
+}
+
+/// `escala` 1 é o tamanho da lista.
+fn pintar_icone(pintor: &egui::Painter, c: egui::Pos2, item: Option<Item>, escala: f32) {
+    let p = |x: f32, y: f32| c + egui::vec2(x, y) * escala;
     if item == Some(Item::Material) {
-        pintor.circle_filled(area.center(), 5.5, Color32::from_rgb(178, 108, 214));
+        pintor.circle_filled(c, 5.5 * escala, Color32::from_rgb(178, 108, 214));
+        return;
+    }
+    if item == Some(Item::Pasta) {
+        let aba = egui::Rect::from_min_max(p(-6.0, -5.0), p(-1.0, -2.0));
+        let corpo = egui::Rect::from_min_max(p(-6.0, -3.5), p(6.0, 5.0));
+        pintor.rect_filled(aba, escala, tema::FRACO);
+        pintor.rect_filled(corpo, escala, tema::FRACO);
         return;
     }
     // Uma folha com o canto dobrado; a cor diz se é cena ou script.
     let cor = match item {
         Some(Item::Cena) => tema::DESTAQUE,
         Some(Item::Script) => Color32::from_rgb(120, 196, 110),
+        Some(Item::Prefab) => tema::PREFAB,
+        Some(Item::Modelo) => Color32::from_rgb(90, 200, 200),
         _ => tema::FRACO,
     };
-    let c = area.center();
-    let p = |x: f32, y: f32| c + egui::vec2(x, y);
-    let traco = egui::Stroke::new(1.2, cor);
+    let traco = egui::Stroke::new(1.2 * escala.sqrt(), cor);
     let folha = vec![
         p(-4.5, -6.0),
         p(1.5, -6.0),
@@ -238,7 +357,8 @@ pub fn janelas(
     arquivo: &ArquivoDaCena,
     console: &mut Console,
     versao: &mut VersaoDosMateriais,
-) {
+) -> bool {
+    let mut mostrar_console = false;
     if let Some((pasta, item, mut nome)) = painel.criando.take() {
         let mut criar = false;
         let mut fechar = false;
@@ -275,7 +395,7 @@ pub fn janelas(
                 }
                 Err(erro) => {
                     console.escrever(format!("Erro: {erro}"));
-                    painel.console = true;
+                    mostrar_console = true;
                 }
             }
         } else if !fechar {
@@ -319,6 +439,7 @@ pub fn janelas(
             painel.excluindo = Some(caminho);
         }
     }
+    mostrar_console
 }
 
 /// Mostra e edita o arquivo selecionado no Projeto.
@@ -389,7 +510,13 @@ pub fn inspecionar(
             ui.weak("Pasta");
         }
         Some(Item::Audio) => {
-            ui.weak("Áudio. Escolha em uma Fonte de áudio de um objeto.");
+            ui.weak("Áudio. Arraste até uma Fonte de áudio, ou escolha nela.");
+        }
+        Some(Item::Modelo) => {
+            ui.weak("Modelo 3D. Arraste para a vista ou para a Hierarquia.");
+        }
+        Some(Item::Prefab) => {
+            ui.weak("Prefab. Arraste para a vista ou para a Hierarquia para criar uma cópia.");
         }
         None => {
             ui.weak("Este arquivo não é usado pela engine.");

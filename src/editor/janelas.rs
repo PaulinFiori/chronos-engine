@@ -51,7 +51,25 @@ pub enum Resposta {
 
 const DOCUMENTACAO: &str = "Vista da cena
   Botão direito: girar · Meio: deslizar · Rolagem: aproximar · F: focar
-  T: setas e anéis · W: mover · E: girar (com Ctrl, de 15 em 15 graus)
+  T: setas e anéis · W: mover · E: girar · R: escalar
+  Com Ctrl, o arrasto anda em passos (ajuste em Editar > Preferências).
+  No canto de cima, à direita, clique num eixo para olhar daquele lado.
+
+Seleção
+  Ctrl+clique põe ou tira um objeto; Shift+clique acrescenta (na Hierarquia,
+  pega o trecho). Mover, girar, escalar, copiar e excluir valem para todos.
+
+Modelos 3D
+  Assets > Importar aceita .glb e .gltf; arraste o modelo para a vista.
+
+Prefabs
+  Arraste um objeto da Hierarquia para o Projeto para criar o prefab, e o
+  prefab para a vista ou a Hierarquia para criar cópias (nome em azul). Ao
+  salvar uma cópia alterada, o editor pergunta se as outras mudam também.
+
+Projeto
+  Arraste material ou script para um objeto ou para o Inspetor, áudio para a
+  Fonte de áudio e uma cena para a vista, que a abre.
 
 Hierarquia
   Arraste um objeto sobre outro para pôr um dentro do outro.
@@ -161,7 +179,8 @@ pub fn desenhar(
                 }
                 Janela::Importar(caminho) => {
                     ui.label(tema::titulo("Importar arquivo"));
-                    ui.weak("Cena ou material (.ron) ou script (.rhai).");
+                    ui.weak("Cena, material ou prefab (.ron), script (.rhai),");
+                    ui.weak("áudio (.ogg) ou modelo (.glb, .gltf).");
                     let (importar, cancelar) =
                         pedir_texto(ui, caminho, "/caminho/do/arquivo", "Importar");
                     fechar = cancelar;
@@ -204,6 +223,14 @@ pub fn desenhar(
                         egui::Slider::new(&mut p.passo_do_giro, 1.0..=90.0)
                             .integer()
                             .text("Passo do giro com Ctrl"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut p.passo_do_movimento, 0.05..=5.0)
+                            .text("Passo do movimento com Ctrl"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut p.passo_da_escala, 0.05..=1.0)
+                            .text("Passo da escala com Ctrl"),
                     );
                     ui.horizontal(|ui| {
                         if ui.button("Salvar").clicked() {
@@ -302,6 +329,37 @@ pub fn desenhar(
         *janela = Janela::Nenhuma;
     }
     resposta
+}
+
+/// Depois de salvar uma cópia alterada. `Some(true)` é alterar as outras.
+pub fn alterar_as_outras(
+    ctx: &egui::Context,
+    nome: &str,
+    arquivo: &str,
+    outras_nesta_cena: usize,
+) -> Option<bool> {
+    let mut resposta = None;
+    let modal = egui::Modal::new("prefab".into())
+        .frame(tema::cartao().inner_margin(12))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(tema::titulo("Alterar as outras cópias?"));
+            ui.label(format!("\"{nome}\" ficou diferente do prefab {arquivo}."));
+            ui.label(format!(
+                "Há {outras_nesta_cena} outra(s) cópia(s) nesta cena. As de outras cenas \
+                 também mudam. O que cada uma personalizou é mantido."
+            ));
+            ui.weak("Ctrl+Z desfaz a cena, mas não o arquivo do prefab.");
+            ui.horizontal(|ui| {
+                if ui.button("Alterar todas").clicked() {
+                    resposta = Some(true);
+                }
+                if ui.button("Só esta").clicked() {
+                    resposta = Some(false);
+                }
+            });
+        });
+    resposta.or(modal.should_close().then_some(false))
 }
 
 fn criar_cena(projeto: &Projeto, nome: &str) -> Result<PathBuf, String> {

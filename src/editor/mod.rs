@@ -1,14 +1,21 @@
-//! Editor: barra no topo, hierarquia e projeto à esquerda, inspetor à direita
-//! e a vista da cena ou do jogo no meio.
+//! Editor: menus e barra no topo; o resto são painéis encaixáveis (`paineis.rs`).
 
+mod alcas;
 mod arquivos;
+mod arrastar;
 mod barra;
 mod hierarquia;
 mod historico;
+mod icones;
 mod inspetor;
 mod inspetor_fisica;
+mod inspetor_varios;
 mod janelas;
 mod menu;
+mod orientacao;
+mod paineis;
+mod prefab;
+mod selecao;
 mod tema;
 mod vista;
 
@@ -25,8 +32,8 @@ use bevy_egui::{
 use crate::{
     audio::Audio,
     cena::{
-        ArquivoDaCena, DadosDaCena, NaCena, PedidoDeCena, Tipo, UsaMaterial, UsaScripts,
-        VersaoDosMateriais, capturar,
+        ArquivoDaCena, Cena, DadosDaCena, DoPrefab, Instantaneo, Limites, NaCena, PedidoDeCena,
+        Tipo, UsaMaterial, UsaScripts, VersaoDosMateriais, capturar,
     },
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
@@ -34,11 +41,15 @@ use crate::{
     fisica::Fisica,
     jogo::Jogo,
     parentesco::Pai,
-    projeto::Projeto,
+    projeto::{Item, Projeto},
     scripts::Scripts,
 };
+use alcas::{Arrasto, Ferramenta, Frente};
+use egui_dock::DockArea;
 use historico::Historico;
-use vista::{Aba, AreaDaVista, Arrasto, CameraDoEditor, Ferramenta, Frente};
+use paineis::Painel;
+use selecao::Selecionado;
+use vista::{Aba, AreaDaVista, CameraDoEditor};
 
 pub struct EditorPlugin;
 
@@ -54,14 +65,12 @@ impl Plugin for EditorPlugin {
             .init_resource::<Arrasto>()
             .init_resource::<Ferramenta>()
             .insert_resource(Preferencias::carregar())
+            .insert_resource(paineis::Layout::carregar())
             .add_systems(Startup, (criar_camera_da_interface, vista::criar_camera))
             .add_systems(Update, (vista::ajustar_cameras, vista::desenhar_guias))
             .add_systems(EguiPrimaryContextPass, desenhar_editor);
     }
 }
-
-#[derive(Resource, Default)]
-pub struct Selecionado(pub Option<Entity>);
 
 /// A interface usa uma câmera própria, para as câmeras 3D ocuparem só o meio da janela.
 fn criar_camera_da_interface(mut commands: Commands, mut config: ResMut<EguiGlobalSettings>) {
@@ -96,6 +105,7 @@ type Objetos<'w, 's> = Query<
         Option<&'static Fisica>,
         Option<&'static Pai>,
         Option<&'static Audio>,
+        Option<&'static DoPrefab>,
     ),
     Without<CameraDoEditor>,
 >;
@@ -118,10 +128,14 @@ struct Estado<'w, 's> {
     scripts: ResMut<'w, Scripts>,
     preparado: Local<'s, bool>,
     inicio: Local<'s, bool>,
-    layout: Local<'s, menu::Layout>,
+    layout: ResMut<'w, paineis::Layout>,
     janela: Local<'s, janelas::Janela>,
     copiados: Local<'s, Vec<hierarquia::Copiado>>,
     sair_depois: Local<'s, bool>,
+    /// Cópias de prefab alteradas no último salvamento, à espera de resposta.
+    perguntas: Local<'s, Vec<(u32, String)>>,
+    limites: Query<'w, 's, &'static Limites>,
+    salvar_de_novo: Local<'s, bool>,
     preferencias: ResMut<'w, Preferencias>,
     config: ResMut<'w, ConfigDoProjeto>,
     escala: Local<'s, f32>,
@@ -180,20 +194,34 @@ fn desenhar_editor(
             _ => "Erro no build: a tarefa parou".to_string(),
         };
         estado.console.escrever(mensagem);
-        estado.painel.mostrar_console();
+        estado.layout.mostrar(Painel::Console);
     }
 
     let retrato = capturar(&cena.p0());
+    // `CHRONOS_FERRAMENTA=escalar` (ou tudo, mover, girar) também.
     // `CHRONOS_SELECIONAR=Jogador`, `CHRONOS_ARQUIVO=materiais/metal.ron` e `CHRONOS_JOGAR=1` ajudam nas capturas automáticas.
     let mut comando = None;
     if !*estado.inicio && !retrato.0.is_empty() {
         *estado.inicio = true;
         if let Ok(alvo) = std::env::var("CHRONOS_SELECIONAR") {
-            estado.selecionado.0 = cena.p1().iter().find(|o| o.2.as_str() == alvo).map(|o| o.0);
+            // Vários nomes, separados por vírgula; o último é o principal.
+            for nome in alvo.split(',') {
+                if let Some(item) = cena.p1().iter().find(|o| o.2.as_str() == nome) {
+                    estado.selecionado.somar(item.0);
+                }
+            }
         }
         if let Ok(arquivo) = std::env::var("CHRONOS_ARQUIVO") {
             let caminho = estado.projeto.raiz.join(arquivo);
             estado.painel.selecionar(caminho);
+        }
+        if let Ok(nome) = std::env::var("CHRONOS_FERRAMENTA") {
+            *estado.ferramenta = match nome.as_str() {
+                "mover" => Ferramenta::Mover,
+                "girar" => Ferramenta::Girar,
+                "escalar" => Ferramenta::Escalar,
+                _ => Ferramenta::Tudo,
+            };
         }
         if std::env::var_os("CHRONOS_JOGAR").is_some() {
             comando = Some(Comando::Jogar);
@@ -202,6 +230,12 @@ fn desenhar_editor(
 
     if arquivo.is_changed() && !arquivo.aviso.is_empty() {
         estado.console.escrever(arquivo.aviso.clone());
+    }
+
+    // O desfazer e a exclusão podem ter levado objetos selecionados.
+    {
+        let objetos = cena.p1();
+        estado.selecionado.manter(|e| objetos.contains(e));
     }
 
     let editando = !estado.jogo.rodando();
@@ -222,10 +256,20 @@ fn desenhar_editor(
     };
 
     // "Salvar e sair": só fecha se o arquivo ficou mesmo igual à cena.
-    if std::mem::take(&mut *estado.sair_depois) && !alterada {
+    if estado.perguntas.is_empty()
+        && !*estado.salvar_de_novo
+        && std::mem::take(&mut *estado.sair_depois)
+        && !alterada
+    {
         sair.write(AppExit::Success);
     }
+    // As outras cópias já mudaram na cena: grava o resultado.
+    if std::mem::take(&mut *estado.salvar_de_novo) {
+        pedidos.write(PedidoDeCena::Salvar);
+    }
     let mut abrir = None;
+    let mut solto = None;
+    let mut virar_prefab = Vec::new();
     let ctrl = teclado.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = teclado.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let apertou = |tecla| teclado.just_pressed(tecla);
@@ -234,45 +278,55 @@ fn desenhar_editor(
         comando = Some(Comando::Jogar);
     }
     // Salvar vale mesmo com o cursor em um campo do inspetor.
-    if editando && ctrl && apertou(KeyCode::KeyS) {
+    if editando && ctrl && apertou(KeyCode::KeyS) && estado.perguntas.is_empty() {
         comando = Some(Comando::Salvar);
     }
-    if editando && !digitando && !estado.janela.aberta() {
+    let livre = !estado.janela.aberta() && estado.perguntas.is_empty();
+    if editando && !digitando && livre {
         if ctrl && (apertou(KeyCode::KeyY) || shift && apertou(KeyCode::KeyZ)) {
             comando = Some(Comando::Refazer);
         } else if ctrl && apertou(KeyCode::KeyZ) {
             comando = Some(Comando::Desfazer);
         }
-        // T, W e E trocam de ferramenta, fora de atalhos com Ctrl.
+        // T, W, E e R trocam de ferramenta, fora de atalhos com Ctrl.
         if !ctrl && apertou(KeyCode::KeyT) {
             *estado.ferramenta = Ferramenta::Tudo;
         } else if !ctrl && apertou(KeyCode::KeyW) {
             *estado.ferramenta = Ferramenta::Mover;
         } else if !ctrl && apertou(KeyCode::KeyE) {
             *estado.ferramenta = Ferramenta::Girar;
+        } else if !ctrl && apertou(KeyCode::KeyR) {
+            *estado.ferramenta = Ferramenta::Escalar;
         }
         if ctrl && apertou(KeyCode::KeyV) && !estado.copiados.is_empty() {
             acao = Some(hierarquia::Acao::Colar(estado.copiados.clone()));
         }
-        if let Some(alvo) = estado.selecionado.0 {
+        if !estado.selecionado.vazio() {
+            let alvos = estado.selecionado.todos().to_vec();
             let recortar = ctrl && apertou(KeyCode::KeyX);
             if recortar || ctrl && apertou(KeyCode::KeyC) {
-                let copiados = hierarquia::copiar(&cena.p1(), alvo);
+                let copiados = hierarquia::copiar(&cena.p1(), &alvos);
                 // A câmera não se copia, então também não se recorta.
                 if !copiados.is_empty() {
                     *estado.copiados = copiados;
                     if recortar {
-                        acao = Some(hierarquia::Acao::Excluir(alvo));
+                        acao = Some(hierarquia::Acao::Excluir(alvos));
                     }
                 }
             } else if ctrl && apertou(KeyCode::KeyD) {
-                acao = Some(hierarquia::Acao::Duplicar(alvo));
+                acao = Some(hierarquia::Acao::Duplicar(alvos));
             } else if apertou(KeyCode::Delete) {
-                acao = Some(hierarquia::Acao::Excluir(alvo));
+                acao = Some(hierarquia::Acao::Excluir(alvos));
             } else if apertou(KeyCode::KeyF) {
-                if let Ok(item) = cena.p1().get(alvo) {
-                    vista::focar(&mut camera.3, item.3.translation);
-                }
+                // O meio de tudo o que está selecionado.
+                let objetos = cena.p1();
+                let posicoes: Vec<Vec3> = objetos
+                    .iter_many(&alvos)
+                    .flatten()
+                    .map(|o| o.3.translation)
+                    .collect();
+                let soma: Vec3 = posicoes.iter().sum();
+                vista::focar(&mut camera.3, soma / posicoes.len().max(1) as f32);
             }
         }
     }
@@ -299,6 +353,23 @@ fn desenhar_editor(
         .unwrap_or_default()
         + if alterada { " *" } else { "" };
 
+    // Os selecionados, para o menu saber o que ligar.
+    let (objeto, tem_audio, fisica) = {
+        let objetos = cena.p1();
+        let todos: Vec<_> = objetos
+            .iter_many(estado.selecionado.todos())
+            .flatten()
+            .collect();
+        let fisica = todos.last().and_then(|ultimo| {
+            let iguais = todos.iter().all(|o| o.7 == ultimo.7 && o.4 == ultimo.4);
+            iguais.then(|| (ultimo.4.clone(), ultimo.7.cloned().unwrap_or_default()))
+        });
+        (
+            todos.iter().any(|o| *o.4 != Tipo::Camera),
+            !todos.is_empty() && todos.iter().all(|o| o.9.is_some()),
+            fisica,
+        )
+    };
     let contexto = menu::Contexto {
         editando,
         pode_salvar: arquivo.pode_salvar,
@@ -306,15 +377,10 @@ fn desenhar_editor(
         refazer: editando && estado.historico.pode_refazer(),
         colar: !estado.copiados.is_empty(),
         construindo: estado.build.is_some(),
-        tem_audio: estado
-            .selecionado
-            .0
-            .is_some_and(|e| cena.p1().get(e).is_ok_and(|o| o.9.is_some())),
-        selecionado: estado
-            .selecionado
-            .0
-            .and_then(|e| cena.p1().get(e).ok().map(|o| (o.4.clone(), o.7.cloned())))
-            .map(|(tipo, fisica)| (tipo, fisica.unwrap_or_default())),
+        selecionado: !estado.selecionado.vazio(),
+        objeto,
+        tem_audio,
+        fisica,
         projeto: &estado.projeto,
     };
     let mut do_menu = None;
@@ -336,128 +402,115 @@ fn desenhar_editor(
             comando = comando.or(barra::desenhar(ui, modo, ligados, &arquivo_na_barra));
         });
 
-    let margem = |left, right| egui::Margin {
-        left,
-        right,
-        top: 6,
-        bottom: 6,
-    };
-    let lateral = |left, right| {
-        egui::Frame::new()
-            .fill(tema::JANELA)
-            .inner_margin(margem(left, right))
-    };
-
-    let versao_do_layout = estado.layout.versao;
-    let (ver_hierarquia, ver_projeto) = (estado.layout.hierarquia, estado.layout.projeto);
-    if ver_hierarquia || ver_projeto {
-        egui::Panel::left(egui::Id::new(("esquerda", versao_do_layout)))
-            .frame(lateral(6, 0))
-            .show_separator_line(false)
-            .resizable(true)
-            .default_size(230.0)
-            .size_range(180.0..=420.0)
-            .show(&mut tela, |ui| {
-                tema::caixa(ui.painter(), ui.max_rect());
-                let mut projeto = |ui: &mut egui::Ui, estado: &mut Estado| {
-                    let pedido = arquivos::desenhar(
+    // A vista só liga a câmera se o painel dela estiver à mostra.
+    estado.area.0 = None;
+    // Sai do recurso durante o desenho, porque os painéis usam o resto do estado.
+    let vazio = egui_dock::DockState::new(Vec::new());
+    let mut dock = std::mem::replace(&mut estado.layout.dock, vazio);
+    let mut desenhar = |ui: &mut egui::Ui, painel: Painel| match painel {
+        Painel::Hierarquia => {
+            let pedida = hierarquia::desenhar(
+                ui,
+                &cena.p1(),
+                &mut estado.selecionado,
+                &mut estado.busca,
+                &nome_da_cena,
+                &pendencias,
+            );
+            if editando {
+                acao = acao.take().or(pedida);
+                if let Some((item, caminho)) = arrastar::arrastado(ui.ctx())
+                    && arrastar::cria_objeto(item)
+                    && arrastar::zona(ui, ui.clip_rect())
+                {
+                    solto = Some(arrastar::Solto {
+                        item,
+                        caminho,
+                        alvos: Vec::new(),
+                        ponto: None,
+                    });
+                }
+            }
+        }
+        Painel::Projeto => {
+            let mut grade = estado.preferencias.projeto_em_grade;
+            let pedido = arquivos::desenhar(
+                ui,
+                &mut estado.painel,
+                &estado.projeto,
+                &arquivo,
+                editando,
+                &mut grade,
+            );
+            if grade != estado.preferencias.projeto_em_grade {
+                estado.preferencias.projeto_em_grade = grade;
+                if let Err(erro) = estado.preferencias.gravar() {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                }
+            }
+            // Um objeto vindo da Hierarquia vira prefab.
+            if editando
+                && let Some(entidade) = egui::DragAndDrop::payload::<Entity>(ui.ctx())
+                && arrastar::zona_de::<Entity>(ui, ui.clip_rect())
+            {
+                virar_prefab = if estado.selecionado.contem(*entidade) {
+                    estado.selecionado.todos().to_vec()
+                } else {
+                    vec![*entidade]
+                };
+            }
+            match pedido {
+                Some(arquivos::Pedido::Selecionar) => estado.selecionado.limpar(),
+                Some(arquivos::Pedido::Abrir(caminho)) => abrir = Some(caminho),
+                None => {}
+            }
+        }
+        Painel::Console => arquivos::desenhar_console(ui, &mut estado.console),
+        Painel::Inspetor => {
+            ui.add_enabled_ui(editando, |ui| {
+                // Sem objeto selecionado, o inspetor mostra o arquivo escolhido no Projeto.
+                if estado.selecionado.vazio() && estado.painel.selecionado().is_some() {
+                    arquivos::inspecionar(
                         ui,
                         &mut estado.painel,
                         &estado.projeto,
-                        &arquivo,
                         &mut estado.console,
-                        editando,
+                        &mut estado.versao,
                     );
-                    match pedido {
-                        Some(arquivos::Pedido::Selecionar) => estado.selecionado.0 = None,
-                        Some(arquivos::Pedido::Abrir(caminho)) => abrir = Some(caminho),
-                        None => {}
+                } else {
+                    let area = ui.clip_rect();
+                    let fonte = inspetor::desenhar(
+                        ui,
+                        &mut commands,
+                        &mut cena.p1(),
+                        estado.selecionado.todos(),
+                        &mut estado.angulos,
+                        &estado.projeto,
+                    );
+                    let arrastado = arrastar::arrastado(ui.ctx()).filter(|_| editando);
+                    let alvos = estado.selecionado.todos();
+                    if let Some((item, caminho)) = arrastado {
+                        // O áudio entra pela Fonte de áudio; o resto, em qualquer ponto.
+                        let onde = match item {
+                            Item::Audio => fonte,
+                            _ => Some(area),
+                        };
+                        if let Some(onde) = onde
+                            && alvos.iter().any(|&a| arrastar::aceita(item, &cena.p1(), a))
+                            && arrastar::zona(ui, onde)
+                        {
+                            solto = Some(arrastar::Solto {
+                                item,
+                                caminho,
+                                alvos: alvos.to_vec(),
+                                ponto: None,
+                            });
+                        }
                     }
-                };
-                if ver_projeto && ver_hierarquia {
-                    egui::Panel::bottom(egui::Id::new(("projeto", versao_do_layout)))
-                        .frame(tema::painel())
-                        .resizable(true)
-                        .default_size(320.0)
-                        .show(ui, |ui| projeto(ui, &mut estado));
                 }
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ui, |ui| {
-                        if !ver_hierarquia {
-                            tema::painel().show(ui, |ui| projeto(ui, &mut estado));
-                            return;
-                        }
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        tema::aba(ui, "Hierarquia");
-                        tema::painel().show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            let pedida = hierarquia::desenhar(
-                                ui,
-                                &cena.p1(),
-                                &mut estado.selecionado,
-                                &mut estado.busca,
-                                &nome_da_cena,
-                                &pendencias,
-                            );
-                            if editando {
-                                acao = acao.take().or(pedida);
-                            }
-                        });
-                    });
             });
-    }
-
-    if estado.layout.inspetor {
-        egui::Panel::right(egui::Id::new(("inspetor", versao_do_layout)))
-            .frame(lateral(0, 6))
-            .show_separator_line(false)
-            .resizable(true)
-            .default_size(300.0)
-            .size_range(280.0..=460.0)
-            .show(&mut tela, |ui| {
-                tema::caixa(ui.painter(), ui.max_rect());
-                ui.spacing_mut().item_spacing.y = 0.0;
-                tema::aba(ui, "Inspetor");
-                tema::painel().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.add_enabled_ui(editando, |ui| {
-                        // Sem objeto selecionado, o inspetor mostra o arquivo escolhido no Projeto.
-                        if estado.selecionado.0.is_none() && estado.painel.selecionado().is_some() {
-                            arquivos::inspecionar(
-                                ui,
-                                &mut estado.painel,
-                                &estado.projeto,
-                                &mut estado.console,
-                                &mut estado.versao,
-                            );
-                        } else {
-                            inspetor::desenhar(
-                                ui,
-                                &mut commands,
-                                &mut cena.p1(),
-                                estado.selecionado.0,
-                                &mut estado.angulos,
-                                &estado.projeto,
-                            );
-                        }
-                    });
-                });
-            });
-    }
-
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE)
-        .show(&mut tela, |ui| {
-            // A moldura em volta da vista: o meio fica transparente para a câmera 3D.
-            let fora = ui.max_rect();
-            let moldura = fora.shrink(6.0);
-            let borda = egui::Stroke::new(6.0, tema::JANELA);
-            ui.painter()
-                .rect_stroke(moldura, 0.0, borda, egui::StrokeKind::Outside);
-            let mut dentro = ui.new_child(egui::UiBuilder::new().max_rect(moldura.shrink(1.0)));
-            let ui = &mut dentro;
-            ui.set_clip_rect(moldura);
+        }
+        Painel::Vista => {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::Frame::new()
                 .fill(tema::FUNDO)
@@ -468,13 +521,7 @@ fn desenhar_editor(
                         let abas = [(Aba::Cena, "Cena"), (Aba::Jogo, "Jogo")];
                         tema::segmentos(ui, &mut *estado.aba, &abas, tema::DESTAQUE);
                         if *estado.aba == Aba::Cena {
-                            let ferramentas = [
-                                (Ferramenta::Tudo, "Tudo (T)"),
-                                (Ferramenta::Mover, "Mover (W)"),
-                                (Ferramenta::Girar, "Girar (E)"),
-                            ];
-                            let ferramenta = &mut *estado.ferramenta;
-                            tema::segmentos(ui, ferramenta, &ferramentas, egui::Color32::WHITE);
+                            barra::ferramentas(ui, &mut estado.ferramenta);
                         }
                         ui.add_space(6.0);
                         let dica = match *estado.aba {
@@ -490,9 +537,6 @@ fn desenhar_editor(
             tema::linha(ui);
             let (area, resposta) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            let contorno = egui::Stroke::new(1.0, tema::BORDA);
-            ui.painter()
-                .rect_stroke(moldura, 0.0, contorno, egui::StrokeKind::Inside);
             let zoom = ui.ctx().zoom_factor();
             // As câmeras medem em pontos da janela, não nos do egui ampliado.
             estado.area.0 = Some(egui::Rect::from_min_max(
@@ -501,7 +545,7 @@ fn desenhar_editor(
             ));
             if *estado.aba == Aba::Cena {
                 let (camera, global, transform, controle) = &mut *camera;
-                vista::usar_mouse(
+                let pedido = vista::usar_mouse(
                     ui,
                     &resposta,
                     (camera, global),
@@ -513,12 +557,93 @@ fn desenhar_editor(
                     editando,
                     *estado.ferramenta,
                     &estado.preferencias,
+                    &estado.limites,
                 );
+                solto = solto.take().or(pedido);
+            }
+            // Uma cena se solta em qualquer ponto da vista.
+            if let Some((Item::Cena, caminho)) = arrastar::arrastado(ui.ctx())
+                && editando
+                && caminho != arquivo.caminho
+                && arrastar::zona(ui, area)
+            {
+                abrir = Some(caminho);
             }
             barra::contornar(ui.painter(), area, estado.jogo.modo);
+        }
+    };
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(&mut tela, |ui| {
+            let estilo = paineis::estilo(ui);
+            DockArea::new(&mut dock)
+                .style(estilo)
+                .show_leaf_close_all_buttons(false)
+                .show_leaf_collapse_buttons(false)
+                .show_inside(
+                    ui,
+                    &mut paineis::Visor {
+                        desenhar: &mut desenhar,
+                    },
+                );
         });
+    estado.layout.dock = dock;
+    // Fora da vista (que já mostra o destino), só o nome do arquivo.
+    let na_vista = estado.area.0.is_some_and(|a| {
+        let zoom = ctx.zoom_factor();
+        ctx.pointer_latest_pos()
+            .is_some_and(|p| a.contains((p.to_vec2() * zoom).to_pos2()))
+    });
+    if !na_vista || *estado.aba != Aba::Cena {
+        arrastar::etiqueta(ctx, None);
+    }
+    match &solto {
+        Some(solto) if solto.item == Item::Modelo => {
+            let arquivo = estado.projeto.relativo(&solto.caminho);
+            // Na lista, nasce na origem.
+            let onde = solto.ponto.unwrap_or_default();
+            acao = Some(hierarquia::Acao::Modelo(arquivo, onde));
+        }
+        Some(solto) if solto.item == Item::Prefab => match hierarquia::do_prefab(&solto.caminho) {
+            Ok(copiados) => {
+                // Solta no ponto, mantendo a altura gravada no prefab.
+                let gravado = copiados.first().map_or(Vec3::ZERO, |c| c.posicao());
+                let deslocamento = solto
+                    .ponto
+                    .map_or(Vec3::ZERO, |p| p - Vec3::new(gravado.x, 0.0, gravado.z));
+                acao = Some(hierarquia::Acao::Instanciar(copiados, deslocamento));
+            }
+            Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
+        },
+        Some(solto) => arrastar::aplicar(&mut commands, &cena.p1(), &estado.projeto, solto),
+        None => {}
+    }
+    if !virar_prefab.is_empty() {
+        let raizes = selecao::raizes(&cena.p1(), &virar_prefab);
+        for entidade in raizes {
+            let objetos = cena.p1();
+            let Ok(numero) = objetos.get(entidade).map(|o| o.1.0) else {
+                continue;
+            };
+            // A lista é a do começo do quadro, com os números `NaCena`.
+            match prefab::criar(&estado.projeto, &retrato.0, numero) {
+                Ok((arquivo, ligacoes)) => {
+                    for (numero, ligacao) in ligacoes {
+                        if let Some(item) = objetos.iter().find(|o| o.1.0 == numero) {
+                            commands.entity(item.0).insert(ligacao);
+                        }
+                    }
+                    estado.console.escrever(format!("Prefab criado: {arquivo}"));
+                }
+                Err(erro) => {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                    estado.layout.mostrar(Painel::Console);
+                }
+            }
+        }
+    }
 
-    arquivos::janelas(
+    let erro_ao_criar = arquivos::janelas(
         ctx,
         &mut estado.painel,
         &estado.projeto,
@@ -527,7 +652,11 @@ fn desenhar_editor(
         &mut estado.versao,
     );
 
-    let selecionado = estado.selecionado.0;
+    if erro_ao_criar {
+        estado.layout.mostrar(Painel::Console);
+    }
+
+    let selecionados = estado.selecionado.todos().to_vec();
     if let Some(pedido) = do_menu {
         use menu::Pedido;
         match pedido {
@@ -546,18 +675,16 @@ fn desenhar_editor(
             Pedido::Refazer => comando = Some(Comando::Refazer),
             Pedido::Jogar => comando = Some(Comando::Jogar),
             Pedido::Copiar | Pedido::Recortar => {
-                if let Some(alvo) = selecionado {
-                    *estado.copiados = hierarquia::copiar(&cena.p1(), alvo);
-                    if matches!(pedido, Pedido::Recortar) {
-                        acao = Some(hierarquia::Acao::Excluir(alvo));
-                    }
+                *estado.copiados = hierarquia::copiar(&cena.p1(), &selecionados);
+                if matches!(pedido, Pedido::Recortar) {
+                    acao = Some(hierarquia::Acao::Excluir(selecionados));
                 }
             }
             Pedido::Colar => {
                 acao = Some(hierarquia::Acao::Colar(estado.copiados.clone()));
             }
-            Pedido::Duplicar => acao = selecionado.map(hierarquia::Acao::Duplicar),
-            Pedido::Excluir => acao = selecionado.map(hierarquia::Acao::Excluir),
+            Pedido::Duplicar => acao = Some(hierarquia::Acao::Duplicar(selecionados)),
+            Pedido::Excluir => acao = Some(hierarquia::Acao::Excluir(selecionados)),
             Pedido::NovoObjeto(nome, tipo) => {
                 acao = Some(hierarquia::Acao::Criar(nome, tipo));
             }
@@ -572,38 +699,30 @@ fn desenhar_editor(
                 estado.console.escrever("Arquivos relidos");
             }
             Pedido::Fisica(fisica) => {
-                if let Some(alvo) = selecionado {
+                for &alvo in &selecionados {
                     if fisica.vazia() {
                         commands.entity(alvo).remove::<Fisica>();
                     } else {
-                        commands.entity(alvo).insert(fisica);
+                        commands.entity(alvo).insert(fisica.clone());
                     }
                 }
             }
             Pedido::Script(arquivo) => {
-                if let Some(alvo) = selecionado {
-                    let atuais = cena.p1().get(alvo).ok().and_then(|o| o.6.cloned());
-                    let mut scripts = atuais.map_or_else(Vec::new, |s| s.0);
+                for item in cena.p1().iter_many(&selecionados).flatten() {
+                    let mut scripts = item.6.map_or_else(Vec::new, |s| s.0.clone());
                     if !scripts.contains(&arquivo) {
-                        scripts.push(arquivo);
-                        commands.entity(alvo).insert(UsaScripts(scripts));
+                        scripts.push(arquivo.clone());
+                        commands.entity(item.0).insert(UsaScripts(scripts));
                     }
                 }
             }
             Pedido::MostrarProjeto => {
-                estado.layout.projeto = true;
-                estado.painel.mostrar_projeto();
+                estado.layout.mostrar(Painel::Projeto);
             }
             Pedido::MostrarConsole => {
-                estado.layout.projeto = true;
-                estado.painel.mostrar_console();
+                estado.layout.mostrar(Painel::Console);
             }
-            Pedido::RestaurarLayout => {
-                *estado.layout = menu::Layout {
-                    versao: estado.layout.versao + 1,
-                    ..default()
-                };
-            }
+            Pedido::RestaurarLayout => estado.layout.restaurar(),
             Pedido::Documentacao => *estado.janela = janelas::Janela::Documentacao,
             Pedido::ApiDosScripts => *estado.janela = janelas::Janela::ApiDosScripts,
             Pedido::Sobre => *estado.janela = janelas::Janela::Sobre,
@@ -619,8 +738,7 @@ fn desenhar_editor(
                 estado
                     .console
                     .escrever("Salve a cena antes de fazer o build.");
-                estado.layout.projeto = true;
-                estado.painel.mostrar_console();
+                estado.layout.mostrar(Painel::Console);
             }
             Pedido::Build => {
                 let pasta = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -629,8 +747,10 @@ fn desenhar_editor(
                 *estado.janela = janelas::Janela::Build(pasta.to_string_lossy().into_owned());
             }
             Pedido::FonteDeAudio => {
-                if let Some(alvo) = selecionado {
-                    commands.entity(alvo).insert(Audio::default());
+                for item in cena.p1().iter_many(&selecionados).flatten() {
+                    if item.9.is_none() {
+                        commands.entity(item.0).insert(Audio::default());
+                    }
                 }
             }
         }
@@ -648,6 +768,7 @@ fn desenhar_editor(
     match resposta {
         Some(janelas::Resposta::Abrir(caminho)) => abrir = Some(caminho),
         Some(janelas::Resposta::SalvarComo(caminho)) => {
+            perguntar(&mut estado, &retrato, arquivo.salvo.as_ref());
             pedidos.write(PedidoDeCena::SalvarComo(caminho));
         }
         Some(janelas::Resposta::SalvarESair) => {
@@ -686,8 +807,7 @@ fn desenhar_editor(
                     .console
                     .escrever("Erro: a cena inicial não existe. Veja as configurações do projeto.");
             }
-            estado.layout.projeto = true;
-            estado.painel.mostrar_console();
+            estado.layout.mostrar(Painel::Console);
         }
         None => {}
     }
@@ -695,7 +815,7 @@ fn desenhar_editor(
         if alterada {
             salve_antes(&mut estado);
         } else {
-            estado.selecionado.0 = None;
+            estado.selecionado.limpar();
             // O desfazer da cena anterior não vale na nova.
             *estado.historico = Historico::default();
             hierarquia::soltar_da_cena(&mut estado.copiados);
@@ -707,7 +827,10 @@ fn desenhar_editor(
         hierarquia::executar(acao, &mut commands, &cena.p1(), &mut estado.selecionado);
     }
     match comando {
-        Some(Comando::Salvar) if editando => {
+        Some(Comando::Salvar) if editando && estado.perguntas.is_empty() => {
+            if arquivo.pode_salvar {
+                perguntar(&mut estado, &retrato, arquivo.salvo.as_ref());
+            }
             pedidos.write(PedidoDeCena::Salvar);
         }
         Some(Comando::Recarregar) if editando => {
@@ -726,7 +849,7 @@ fn desenhar_editor(
         Some(Comando::Jogar) => {
             if editando {
                 estado.scripts.limpar();
-                estado.jogo.iniciar(retrato);
+                estado.jogo.iniciar(retrato.clone());
                 *estado.aba = Aba::Jogo;
             } else {
                 estado.jogo.parar(&mut pedidos);
@@ -737,13 +860,69 @@ fn desenhar_editor(
         Some(Comando::Passo) => estado.jogo.avancar_um_quadro(),
         _ => {}
     }
+    if editando && let Some((raiz, arquivo_do_prefab)) = estado.perguntas.first().cloned() {
+        let mut lista = retrato.0.clone();
+        let outras = prefab::contar(&lista, &arquivo_do_prefab).saturating_sub(1);
+        let nome = lista
+            .iter()
+            .find(|i| i.0 == raiz)
+            .filter(|_| prefab::difere(&estado.projeto, &lista, raiz, &arquivo_do_prefab))
+            .map(|i| i.1.nome.clone());
+        match nome {
+            // A cópia sumiu ou já está igual: não há o que perguntar.
+            None => {
+                estado.perguntas.remove(0);
+            }
+            Some(nome) => {
+                match janelas::alterar_as_outras(ctx, &nome, &arquivo_do_prefab, outras) {
+                    Some(true) => {
+                        estado.perguntas.remove(0);
+                        match prefab::propagar(
+                            &estado.projeto,
+                            &arquivo.caminho,
+                            &mut lista,
+                            raiz,
+                            &arquivo_do_prefab,
+                        ) {
+                            Ok(()) => {
+                                pedidos.write(PedidoDeCena::Restaurar(Instantaneo(lista)));
+                                // No quadro seguinte, com os objetos já atualizados.
+                                *estado.salvar_de_novo = true;
+                                estado
+                                    .console
+                                    .escrever(format!("Prefab atualizado: {arquivo_do_prefab}"));
+                            }
+                            Err(erro) => {
+                                estado.console.escrever(format!("Erro: {erro}"));
+                                estado.layout.mostrar(Painel::Console);
+                            }
+                        }
+                    }
+                    Some(false) => {
+                        estado.perguntas.remove(0);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    // Grava só com o mouse solto, para não escrever durante um arrasto.
+    if mouse_solto {
+        if let Err(erro) = estado.layout.gravar_se_mudou() {
+            estado.console.escrever(format!("Erro no layout: {erro}"));
+        }
+    }
     Ok(())
+}
+
+/// Guarda as cópias de prefab que este salvamento alterou.
+fn perguntar(estado: &mut Estado, retrato: &Instantaneo, salvo: Option<&Cena>) {
+    *estado.perguntas = prefab::alteradas(&estado.projeto, &retrato.0, salvo);
 }
 
 fn salve_antes(estado: &mut Estado) {
     estado
         .console
         .escrever("Salve a cena atual antes de abrir outra.");
-    estado.layout.projeto = true;
-    estado.painel.mostrar_console();
+    estado.layout.mostrar(Painel::Console);
 }
