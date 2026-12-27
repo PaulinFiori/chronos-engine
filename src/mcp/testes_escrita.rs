@@ -150,6 +150,17 @@ fn sem_permissao_no_play_ou_com_o_editor_ocupado_nada_muda() {
 }
 
 #[test]
+fn criar_imagem_sem_canvas_cria_os_dois_e_o_nome_vai_para_a_imagem() {
+    let mut t = editando();
+    let mira = t.dados("criar_objeto", json!({ "tipo": "Imagem", "nome": "Mira" }));
+    assert_eq!(mira["nome"], "Mira");
+    let lida = objeto(&mut t, mira["id"].as_u64().unwrap());
+    let canvas = objeto(&mut t, lida["pai"].as_u64().unwrap());
+    assert_eq!(canvas["nome"], "Canvas");
+    assert_eq!(lida["posicao"], json!([0.0, 0.0, 0.0]));
+}
+
+#[test]
 fn criar_objeto_por_tipo_modelo_e_prefab_cada_um_e_um_passo() {
     let mut t = editando();
     gravar(&t, "prefabs/torre.ron", TORRE);

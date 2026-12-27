@@ -59,6 +59,7 @@ pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
         "audios",
         "prefabs",
         "modelos",
+        "imagens",
     ] {
         fs::create_dir_all(assets.join(sub)).map_err(erro)?;
     }
@@ -86,6 +87,7 @@ pub enum Item {
     Audio,
     Prefab,
     Modelo,
+    Imagem,
 }
 
 impl Item {
@@ -98,6 +100,7 @@ impl Item {
             Self::Audio => "Áudio",
             Self::Prefab => "Prefab",
             Self::Modelo => "Modelo",
+            Self::Imagem => "Imagem",
         }
     }
 
@@ -108,12 +111,13 @@ impl Item {
             Self::Script => Some("rhai"),
             Self::Audio => Some("ogg"),
             Self::Modelo => Some("glb"),
+            Self::Imagem => Some("png"),
         }
     }
 
     fn conteudo(self) -> &'static str {
         match self {
-            Self::Pasta | Self::Audio | Self::Prefab | Self::Modelo => "",
+            Self::Pasta | Self::Audio | Self::Prefab | Self::Modelo | Self::Imagem => "",
             Self::Cena => CENA_NOVA,
             Self::Material => {
                 "(\n    cor: (200, 200, 200),\n    metalico: 0.0,\n    rugosidade: 0.5,\n)\n"
@@ -132,6 +136,7 @@ impl Item {
             "rhai" => Some(Self::Script),
             "ogg" | "oga" => Some(Self::Audio),
             "glb" | "gltf" => Some(Self::Modelo),
+            "png" => Some(Self::Imagem),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
             "ron" if e_prefab(caminho) => Some(Self::Prefab),
             "ron" => Some(Self::Cena),
@@ -388,7 +393,12 @@ impl Projeto {
             Some(Item::Audio) => "audios",
             Some(Item::Prefab) => "prefabs",
             Some(Item::Modelo) => return self.importar_modelo(origem),
-            _ => return Err("a engine só usa arquivos .ron, .rhai, .ogg, .glb e .gltf".into()),
+            Some(Item::Imagem) => "imagens",
+            _ => {
+                return Err(
+                    "a engine só usa arquivos .ron, .rhai, .ogg, .png, .glb e .gltf".into(),
+                );
+            }
         };
         let pasta = self.raiz.join(pasta);
         fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;

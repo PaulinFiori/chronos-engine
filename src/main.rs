@@ -19,6 +19,7 @@ mod parentesco;
 mod projeto;
 mod registro;
 mod scripts;
+mod ui;
 mod vigia;
 
 use std::{path::PathBuf, process::ExitCode};
@@ -39,6 +40,7 @@ use jogo::{Jogo, JogoPlugin};
 use mcp::McpPlugin;
 use projeto::Projeto;
 use registro::RegistroPlugin;
+use ui::InterfacePlugin;
 use vigia::VigiaPlugin;
 
 fn main() -> ExitCode {
@@ -124,6 +126,7 @@ fn rodar() {
             CursorPlugin,
             FisicaPlugin,
             SomPlugin,
+            InterfacePlugin,
             RegistroPlugin,
         ));
     if e_jogo {

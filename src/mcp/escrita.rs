@@ -219,6 +219,19 @@ fn conferir_tipo(projeto: &Projeto, tipo: &Tipo) -> Result<(), String> {
         } => positivos(&[*x, *y, *z], "Caixa"),
         Tipo::Esfera { raio, .. } => positivos(&[*raio], "Esfera"),
         Tipo::Modelo { arquivo } => existente(projeto, arquivo, Item::Modelo).map(drop),
+        Tipo::Canvas { largura, altura } => positivos(&[*largura, *altura], "Canvas"),
+        Tipo::Imagem {
+            arquivo,
+            tamanho: (x, y),
+            ..
+        } => {
+            positivos(&[*x, *y], "Imagem")?;
+            match arquivo.is_empty() {
+                true => Ok(()),
+                false => existente(projeto, arquivo, Item::Imagem).map(drop),
+            }
+        }
+        Tipo::Texto { tamanho, .. } => positivos(&[*tamanho], "Texto"),
         _ => Ok(()),
     }
 }
@@ -383,6 +396,11 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         let real = existente(&projeto, &arquivo, Item::Prefab)?;
         Acao::Instanciar(hierarquia::do_prefab(&real)?, Vec3::ZERO)
     };
+    // Sem Canvas na cena, um é criado junto; o pedido é o elemento, o último.
+    let elemento = matches!(
+        &acao,
+        Acao::Criar(_, Tipo::Imagem { .. } | Tipo::Texto { .. })
+    );
     na_hierarquia(world, acao)?;
 
     let (cena, entidades) = retrato(world)?;
@@ -396,6 +414,8 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     let raiz = *novos
         .iter()
         .find(|&&n| procurar(&cena, n).is_ok_and(|o| o.pai.is_none_or(|p| !novos.contains(&p))))
+        .filter(|_| !elemento)
+        .or_else(|| novos.iter().max())
         .ok_or("nada foi criado")?;
     // Os de dentro de um prefab anotam onde a raiz está antes de ela se mover.
     seguir(world)?;

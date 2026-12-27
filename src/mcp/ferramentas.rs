@@ -134,8 +134,8 @@ pub fn lista() -> Vec<Value> {
              nascem com colisor.",
             json!({
                 "tipo": {
-                    "description": "Caixa, Capsula, Plano, Esfera, Sol, Luz pontual, Holofote \
-                                    ou Vazio; ou o tipo completo, como no tipo de ler_objeto: \
+                    "description": "Caixa, Capsula, Plano, Esfera, Sol, Luz pontual, Holofote, \
+                                    Vazio, Canvas, Imagem ou Texto; ou o tipo completo, como no tipo de ler_objeto: \
                                     {\"Caixa\": {\"tamanho\": [1,2,1], \"cor\": [200,40,40]}}",
                 },
                 "modelo": texto("modelo .glb ou .gltf, por exemplo modelos/casa.glb"),

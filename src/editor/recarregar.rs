@@ -95,6 +95,15 @@ fn atender(mudanca: &MudouFora, alvos: &mut Alvos) {
         }
     } else if nome.starts_with("modelos/") {
         recarregar_modelos(mudanca, &nome, alvos);
+    } else if extensao == "png" {
+        if let Some(servidor) = &alvos.servidor
+            && !excluido
+        {
+            servidor.reload(nome.clone());
+        }
+        alvos
+            .console
+            .escrever(format!("Imagem {como} no disco: {nome}"));
     } else if !matches!(extensao, "ogg" | "oga") {
         alvos
             .console

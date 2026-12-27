@@ -16,6 +16,7 @@ mod inspetor;
 mod inspetor_fisica;
 mod inspetor_logica;
 mod inspetor_varios;
+mod interface;
 pub(crate) mod janelas;
 mod menu;
 mod orientacao;
@@ -56,6 +57,7 @@ use crate::{
     parentesco::Pai,
     projeto::{Item, Projeto},
     scripts::Scripts,
+    ui::Desenhados,
     vigia::MudouFora,
 };
 use alcas::{Arrasto, Ferramenta, Frente};
@@ -180,6 +182,9 @@ struct Estado<'w, 's> {
     /// Cópias de prefab alteradas no último salvamento, à espera de resposta.
     perguntas: Local<'s, Vec<(u32, String)>>,
     limites: Query<'w, 's, &'static Limites>,
+    interface: Res<'w, Desenhados>,
+    nos: Query<'w, 's, &'static ComputedNode>,
+    gesto: Local<'s, interface::Gesto>,
     salvar_de_novo: Local<'s, bool>,
     /// A pergunta sobre a cena mudada por fora está na tela.
     conflito_aberto: Local<'s, bool>,
@@ -287,6 +292,10 @@ fn desenhar_editor(
                 "escalar" => Ferramenta::Escalar,
                 _ => Ferramenta::Tudo,
             };
+        }
+        // `CHRONOS_ABA=jogo` abre a vista do jogo sem dar Play.
+        if std::env::var("CHRONOS_ABA").is_ok_and(|a| a == "jogo") {
+            *estado.aba = Aba::Jogo;
         }
         // `CHRONOS_PAINEL=Eventos` traz um painel para a frente.
         if let Ok(nome) = std::env::var("CHRONOS_PAINEL")
@@ -732,6 +741,9 @@ fn desenhar_editor(
                             Aba::Cena => {
                                 "Direito: girar · Meio: deslizar · Rolagem: zoom · F: focar"
                             }
+                            Aba::Jogo if editando => {
+                                "Arraste a interface · Ctrl: passos de 10 · Ctrl+clique: vários"
+                            }
                             Aba::Jogo => "Ctrl+P: parar · Esc: soltar o cursor",
                         };
                         let dica = egui::RichText::new(dica).weak();
@@ -764,6 +776,15 @@ fn desenhar_editor(
                     &estado.limites,
                 );
                 solto = solto.take().or(pedido);
+            } else if editando {
+                interface::usar_mouse(
+                    ui,
+                    &resposta,
+                    &estado.interface.caixas(&estado.nos),
+                    &mut cena.p1(),
+                    &mut estado.selecionado,
+                    &mut estado.gesto,
+                );
             }
             // Uma cena se solta em qualquer ponto da vista.
             if let Some((Item::Cena, caminho)) = arrastar::arrastado(ui.ctx())

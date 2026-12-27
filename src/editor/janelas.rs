@@ -208,7 +208,7 @@ pub fn desenhar(
                 Janela::Importar(caminho) => {
                     ui.label(tema::titulo("Importar arquivo"));
                     ui.weak("Cena, material ou prefab (.ron), script (.rhai),");
-                    ui.weak("áudio (.ogg) ou modelo (.glb, .gltf).");
+                    ui.weak("áudio (.ogg), imagem (.png) ou modelo (.glb, .gltf).");
                     let (importar, cancelar) =
                         pedir_texto(ui, caminho, "/caminho/do/arquivo", "Importar");
                     fechar = cancelar;

@@ -29,6 +29,7 @@ pub fn achar(
         // Um modelo que ainda não carregou (ou falhou) também precisa de ícone.
         .filter(|item| {
             !item.4.tem_malha()
+                && !item.4.e_interface()
                 && !(matches!(item.4, Tipo::Modelo { .. }) && limites.contains(item.0))
         })
         .filter_map(|item| {

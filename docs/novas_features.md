@@ -302,7 +302,7 @@ mesmo build. Vem **depois do MCP**.
 - [ ] Animação de sprites a partir de uma folha de imagens.
 - [ ] Mapa de blocos (tilemap).
 - [ ] Física 2D: corpos, colisores, gatilhos e personagem.
-- [ ] Texto e interface do jogo na tela.
+- [x] Texto e interface do jogo na tela (Canvas, Imagem e Texto; falta botão).
 - [ ] Scripts: o necessário para sprites e física no plano.
 
 ### Pontos de atenção

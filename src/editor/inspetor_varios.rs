@@ -93,7 +93,7 @@ pub fn desenhar(
             }
 
             if mesmo_tipo {
-                editar_tipo(ui, objetos, &retratos);
+                editar_tipo(ui, objetos, &retratos, projeto);
             }
             if retratos.iter().all(|r| r.tipo.tem_malha()) {
                 editar_materiais(ui, commands, objetos, &retratos, mesmo_tipo, projeto);
@@ -263,6 +263,87 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
             copiar(b, e, alcance);
             copiar(c, f, angulo);
         }
+        (
+            Canvas {
+                largura: a,
+                altura: b,
+            },
+            Canvas {
+                largura: c,
+                altura: d,
+            },
+            Canvas { largura, altura },
+        ) => {
+            copiar(a, c, largura);
+            copiar(b, d, altura);
+        }
+        (
+            Imagem {
+                arquivo: a,
+                cor: b,
+                opacidade: c,
+                tamanho: d,
+                preenchimento: e,
+                ancora: f,
+            },
+            Imagem {
+                arquivo: g,
+                cor: h,
+                opacidade: i,
+                tamanho: j,
+                preenchimento: k,
+                ancora: l,
+            },
+            Imagem {
+                arquivo,
+                cor,
+                opacidade,
+                tamanho,
+                preenchimento,
+                ancora,
+            },
+        ) => {
+            if a != g {
+                arquivo.clone_from(g);
+            }
+            copiar(b, h, cor);
+            copiar(c, i, opacidade);
+            copiar(&d.0, &j.0, &mut tamanho.0);
+            copiar(&d.1, &j.1, &mut tamanho.1);
+            copiar(e, k, preenchimento);
+            copiar(f, l, ancora);
+        }
+        (
+            Texto {
+                texto: a,
+                tamanho: b,
+                cor: c,
+                opacidade: d,
+                ancora: e,
+            },
+            Texto {
+                texto: f,
+                tamanho: g,
+                cor: h,
+                opacidade: i,
+                ancora: j,
+            },
+            Texto {
+                texto,
+                tamanho,
+                cor,
+                opacidade,
+                ancora,
+            },
+        ) => {
+            if a != f {
+                texto.clone_from(f);
+            }
+            copiar(b, g, tamanho);
+            copiar(c, h, cor);
+            copiar(d, i, opacidade);
+            copiar(e, j, ancora);
+        }
         _ => {}
     }
 }
@@ -272,7 +353,9 @@ fn cor_de(tipo: &mut Tipo) -> Option<&mut (u8, u8, u8)> {
         Tipo::Plano { cor, .. }
         | Tipo::Capsula { cor, .. }
         | Tipo::Caixa { cor, .. }
-        | Tipo::Esfera { cor, .. } => Some(cor),
+        | Tipo::Esfera { cor, .. }
+        | Tipo::Imagem { cor, .. }
+        | Tipo::Texto { cor, .. } => Some(cor),
         _ => None,
     }
 }
@@ -288,14 +371,14 @@ fn mesma_forma(a: &Tipo, b: &Tipo) -> bool {
     a == b
 }
 
-fn editar_tipo(ui: &mut egui::Ui, objetos: &mut Objetos, retratos: &[Retrato]) {
+fn editar_tipo(ui: &mut egui::Ui, objetos: &mut Objetos, retratos: &[Retrato], projeto: &Projeto) {
     let principal = &retratos[retratos.len() - 1];
     let sem_arquivo = retratos.iter().all(|r| r.material.is_none());
     if retratos.iter().any(|r| r.tipo != principal.tipo) {
         ui.weak("Há valores diferentes: aparecem os do último clicado.");
     }
     let mut novo = principal.tipo.clone();
-    inspetor::editar_tipo(ui, &mut novo, sem_arquivo);
+    inspetor::editar_tipo(ui, &mut novo, sem_arquivo, projeto);
     if novo == principal.tipo {
         return;
     }

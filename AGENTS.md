@@ -41,6 +41,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `hub/src/baixar.rs` | Índice de versões, download, SHA-256 e instalação, sem interface |
 | `hub/src/versoes.rs` | Tela "Baixar versões", na aba Editores |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
+| `src/ui.rs` | Interface do jogo (Canvas, Imagem, Texto) desenhada com `bevy_ui` |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
 | `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
 | `src/config.rs` | Configurações do projeto e preferências do editor |
@@ -79,6 +80,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/vista.rs` | Câmera do editor, grade, contornos e clique na vista |
 | `src/editor/alcas.rs` | Ferramentas: desenho e arrasto das alças (mover, girar, escalar) |
 | `src/editor/orientacao.rs` | Gizmo de eixos no canto da vista |
+| `src/editor/interface.rs` | Selecionar, mover e redimensionar a interface na aba Jogo |
 | `src/editor/icones.rs` | Ícones clicáveis de câmera, luzes e objeto vazio |
 | `src/editor/selecao.rs` | `Selecionado` (vários; o último é o principal) |
 | `src/editor/inspetor_logica.rs` | Variáveis dos scripts e grupos, no Inspetor |
@@ -105,6 +107,7 @@ assets/cenas/*.ron        cenas (a inicial é principal.ron)
 assets/materiais/*.ron    cor, metalico, rugosidade
 assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
+assets/imagens/*.png      imagens da interface
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
 assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada,
@@ -286,6 +289,20 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   editor pergunta se as outras mudam. "Alterar todas" grava o prefab, mescla
   campo a campo nas outras (o personalizado fica) e regrava as outras cenas.
 
+## Interface 2D
+
+- `Tipo::Canvas` (resolução de referência), `Tipo::Imagem` e `Tipo::Texto`.
+  Só aparece o que está dentro de um Canvas (por `pai`).
+- `Transform`: X/Y são pixels da referência a partir da âncora (Y para cima), Z
+  é a ordem, rotação Z e escala valem. A âncora é a do elemento mais de cima
+  dentro do Canvas, para um painel e os filhos medirem do mesmo ponto.
+- A escala é a que faz a referência caber na vista, sem distorcer.
+- `ui.rs` mantém nós do `bevy_ui` à parte (nunca nos objetos da cena), na
+  câmera da cena: aparecem na aba Jogo, no Play e no build, não na aba Cena.
+- Sem alças na aba Cena. Na aba Jogo, fora do Play: clicar seleciona, arrastar
+  move (Ctrl em passos de 10) e as alças mudam o tamanho (no texto, o da fonte).
+  O Canvas só se seleciona pela Hierarquia.
+
 ## Modelos 3D
 
 - `Tipo::Modelo` carrega a cena 0 do arquivo, sem as câmeras e luzes dele, como
@@ -429,6 +446,11 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 - `jogo.objetos["Nome"].x` (também `y`, `z`): posições no início do quadro.
 - Um objeto pode ter vários scripts; rodam na ordem da lista.
 
+Interface, em `obj` de uma Imagem ou um Texto (dura até o Parar):
+`obj.texto = "Vida " + obj.vida`, `obj.preenchimento = 0.5` (0 a 1, barra da
+Imagem), `obj.visivel = false` (vale para o que está dentro) e
+`obj.cor = [255, 0, 0]`. `obj.x/y` movem em pixels.
+
 Física, também em `obj`: `vx vy vz` (ler ou definir), `forca_x/y/z`,
 `impulso_x/y/z`, `torque_x/y/z` (valem só no quadro), `no_chao` (personagem) e
 `teleportar = true` (mover o personagem sem colidir). No Character Controller,
@@ -547,6 +569,7 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 
 Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
 `CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_PAINEL=Eventos`,
+`CHRONOS_ABA=jogo`,
 `CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
 `CHRONOS_DOBRAR=5` (dobra o bloco da linha), `CHRONOS_BUSCAR=obj` (busca nos arquivos), `CHRONOS_AJUDA=raio` (F1),
 `CHRONOS_JANELA=configuracoes` (ou `mcp`), `CHRONOS_MCP=41737` (abre com o MCP

@@ -538,6 +538,9 @@ pub fn inspecionar(
         Some(Item::Cena) => {
             ui.weak("Cena: dê dois cliques para abrir.");
         }
+        Some(Item::Imagem) => {
+            ui.weak("Imagem: escolha-a numa Imagem da interface, no Inspetor.");
+        }
         Some(Item::Pasta) => {
             ui.weak("Pasta");
         }

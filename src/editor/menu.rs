@@ -174,6 +174,11 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                     criar(ui, "Pontual", "Luz pontual", s);
                     criar(ui, "Holofote", "Holofote", s);
                 });
+                ui.menu_button("Interface", |ui| {
+                    for nome in ["Canvas", "Imagem", "Texto"] {
+                        criar(ui, nome, nome, s);
+                    }
+                });
                 indisponivel(ui, "Camera", "A cena tem exatamente uma câmera");
             });
         });

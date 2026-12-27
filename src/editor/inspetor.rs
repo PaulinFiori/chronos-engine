@@ -11,6 +11,7 @@ use crate::{
     parentesco::descende,
     projeto::{Item, Projeto},
     scripts::DoObjeto,
+    ui::Ancora,
 };
 
 /// Guarda os graus digitados. Converter o quaternion de volta a cada quadro
@@ -140,6 +141,9 @@ pub fn desenhar(
 
             secao(ui, "Transform", |ui| {
                 editar_transform(ui, entidade, &mut transform, angulos);
+                if tipo.e_interface() {
+                    ui.weak("X e Y: pixels a partir da âncora. Z: ordem.");
+                }
             });
 
             if let Some(estado) = play.as_deref_mut() {
@@ -148,7 +152,7 @@ pub fn desenhar(
 
             // Edita uma cópia: só marca o `Tipo` como alterado se algo mudou.
             let mut novo = tipo.clone();
-            editar_tipo(ui, &mut novo, usa_material.is_none());
+            editar_tipo(ui, &mut novo, usa_material.is_none(), projeto);
             if novo != *tipo {
                 *tipo = novo;
             }
@@ -454,6 +458,9 @@ pub fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::LuzPontual { .. } => "Luz pontual",
         Tipo::Holofote { .. } => "Holofote",
         Tipo::Modelo { .. } => "Modelo 3D",
+        Tipo::Canvas { .. } => "Canvas",
+        Tipo::Imagem { .. } => "Imagem",
+        Tipo::Texto { .. } => "Texto",
     }
 }
 
@@ -529,7 +536,7 @@ pub fn linha_vetor(
     mudou
 }
 
-pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
+pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projeto: &Projeto) {
     match tipo {
         Tipo::Plano { tamanho, cor } => {
             secao(ui, "Forma", |ui| medida(ui, "Tamanho", tamanho));
@@ -599,8 +606,73 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool) {
                 ui.label(arquivo.as_str());
             });
         }
+        Tipo::Canvas { largura, altura } => {
+            secao(ui, "Canvas", |ui| {
+                medida(ui, "Largura", largura);
+                medida(ui, "Altura", altura);
+                ui.weak("Resolução de referência: a interface escala com a janela.");
+            });
+        }
+        Tipo::Imagem {
+            arquivo,
+            cor,
+            opacidade,
+            tamanho,
+            preenchimento,
+            ancora,
+        } => {
+            secao(ui, "Imagem", |ui| {
+                let atual = (!arquivo.is_empty()).then(|| arquivo.clone());
+                let imagens = projeto.todos(Item::Imagem);
+                if let Some(novo) = escolher(ui, "imagem", atual, imagens, false) {
+                    *arquivo = novo.unwrap_or_default();
+                }
+                medida(ui, "Largura", &mut tamanho.0);
+                medida(ui, "Altura", &mut tamanho.1);
+                editar_ancora(ui, ancora);
+                fracao(ui, "Preenchimento", preenchimento);
+                fracao(ui, "Opacidade", opacidade);
+                editar_cor(ui, cor);
+            });
+        }
+        Tipo::Texto {
+            texto,
+            tamanho,
+            cor,
+            opacidade,
+            ancora,
+        } => {
+            secao(ui, "Texto", |ui| {
+                ui.add(egui::TextEdit::multiline(texto).desired_rows(2));
+                medida(ui, "Tamanho", tamanho);
+                editar_ancora(ui, ancora);
+                fracao(ui, "Opacidade", opacidade);
+                editar_cor(ui, cor);
+            });
+        }
         Tipo::Camera | Tipo::Vazio => {}
     }
+}
+
+/// Um valor de 0 a 1, estreito o bastante para o painel pequeno.
+fn fracao(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.label(rotulo);
+        ui.add(egui::DragValue::new(valor).speed(0.01).range(0.0..=1.0));
+    });
+}
+
+fn editar_ancora(ui: &mut egui::Ui, ancora: &mut Ancora) {
+    ui.horizontal(|ui| {
+        ui.label("Âncora");
+        egui::ComboBox::from_id_salt("ancora")
+            .selected_text(ancora.nome())
+            .show_ui(ui, |ui| {
+                for opcao in Ancora::TODAS {
+                    ui.selectable_value(ancora, opcao, opcao.nome());
+                }
+            });
+    });
 }
 
 /// Devolve verdadeiro quando pedem para remover o componente.

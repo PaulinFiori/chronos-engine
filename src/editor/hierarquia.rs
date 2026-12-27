@@ -19,6 +19,7 @@ use crate::{
     fisica::{Colisor, Fisica},
     logica::Logica,
     parentesco::{Pai, descende},
+    ui::Ancora,
 };
 
 #[derive(Resource, Default)]
@@ -434,6 +435,24 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
             fechada(vec![p(-6.0, 6.0), p(-1.0, -6.0), p(3.0, 2.0)]);
             fechada(vec![p(0.0, 6.0), p(4.0, -2.0), p(7.0, 6.0)]);
         }
+        Tipo::Canvas { .. } => {
+            contorno(-7.0, -5.0, 14.0, 10.0, 1.0);
+            contorno(-4.0, -2.0, 8.0, 4.0, 0.0);
+        }
+        Tipo::Imagem { .. } => {
+            contorno(-7.0, -6.0, 14.0, 12.0, 1.0);
+            linha(vec![
+                p(-5.0, 4.0),
+                p(-1.0, -1.0),
+                p(1.0, 2.0),
+                p(3.0, 0.0),
+                p(5.0, 4.0),
+            ]);
+        }
+        Tipo::Texto { .. } => {
+            linha(vec![p(-5.0, -6.0), p(5.0, -6.0)]);
+            linha(vec![p(0.0, -6.0), p(0.0, 6.0)]);
+        }
         Tipo::Camera => {
             contorno(-7.0, -4.0, 9.0, 8.0, 1.0);
             fechada(vec![p(2.0, 0.0), p(7.0, -4.0), p(7.0, 4.0)]);
@@ -441,7 +460,7 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
     }
 }
 
-pub fn modelos() -> [(&'static str, Tipo); 8] {
+pub fn modelos() -> [(&'static str, Tipo); 11] {
     let cinza = (180, 180, 180);
     [
         (
@@ -490,6 +509,34 @@ pub fn modelos() -> [(&'static str, Tipo); 8] {
             },
         ),
         ("Vazio", Tipo::Vazio),
+        (
+            "Canvas",
+            Tipo::Canvas {
+                largura: 1280.0,
+                altura: 720.0,
+            },
+        ),
+        (
+            "Imagem",
+            Tipo::Imagem {
+                arquivo: String::new(),
+                cor: (255, 255, 255),
+                opacidade: 1.0,
+                tamanho: (100.0, 100.0),
+                preenchimento: 1.0,
+                ancora: Ancora::Centro,
+            },
+        ),
+        (
+            "Texto",
+            Tipo::Texto {
+                texto: "Texto".into(),
+                tamanho: 32.0,
+                cor: (255, 255, 255),
+                opacidade: 1.0,
+                ancora: Ancora::Centro,
+            },
+        ),
     ]
 }
 
@@ -514,7 +561,36 @@ pub fn executar(
                 colisores: vec![Colisor::do_tipo(&tipo)],
                 ..default()
             });
+            let mut ordem = ordem;
+            let mut pai = None;
+            // A interface nasce na âncora, dentro da interface selecionada ou
+            // de um Canvas, que é criado se a cena não tiver.
+            if tipo.e_interface() {
+                posicao = Transform::default();
+                if !matches!(tipo, Tipo::Canvas { .. }) {
+                    let escolhido = selecionado
+                        .principal()
+                        .and_then(|e| objetos.get(e).ok())
+                        .filter(|o| o.4.e_interface());
+                    let canvas = objetos.iter().find(|o| matches!(o.4, Tipo::Canvas { .. }));
+                    pai = Some(match escolhido.or(canvas) {
+                        Some(o) => o.1.0,
+                        None => {
+                            let numero = ordem.0;
+                            let nome = nome_livre(objetos, &HashSet::new(), "Canvas");
+                            let canvas = modelos()[8].1.clone();
+                            let posicao = Transform::default();
+                            commands.spawn((NaCena(numero), Name::new(nome), posicao, canvas));
+                            ordem = NaCena(numero + 1);
+                            numero
+                        }
+                    });
+                }
+            }
             let mut novo = commands.spawn((ordem, Name::new(nome), posicao, tipo));
+            if let Some(pai) = pai {
+                novo.insert(Pai::novo(pai));
+            }
             if let Some(fisica) = fisica {
                 novo.insert(fisica);
             }

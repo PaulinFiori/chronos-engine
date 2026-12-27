@@ -21,6 +21,7 @@ use crate::{
     logica::Logica,
     parentesco::{self, Pai},
     projeto::{Material, Projeto},
+    ui::Ancora,
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -141,9 +142,52 @@ pub enum Tipo {
     Modelo {
         arquivo: String,
     },
+    /// Raiz da interface do jogo, na resolução em que ela é desenhada. O que
+    /// está dentro escala junto com a janela.
+    Canvas {
+        largura: f32,
+        altura: f32,
+    },
+    /// Um retângulo de cor ou uma imagem `.png` na interface.
+    Imagem {
+        /// Relativo a `assets/`; vazio é só a cor.
+        #[serde(default)]
+        arquivo: String,
+        cor: (u8, u8, u8),
+        #[serde(default = "inteiro")]
+        opacidade: f32,
+        tamanho: (f32, f32),
+        /// Quanto aparece, da esquerda, de 0 a 1 (barras de vida).
+        #[serde(default = "inteiro")]
+        preenchimento: f32,
+        #[serde(default)]
+        ancora: Ancora,
+    },
+    /// Um texto na interface.
+    Texto {
+        texto: String,
+        tamanho: f32,
+        cor: (u8, u8, u8),
+        #[serde(default = "inteiro")]
+        opacidade: f32,
+        #[serde(default)]
+        ancora: Ancora,
+    },
+}
+
+fn inteiro() -> f32 {
+    1.0
 }
 
 impl Tipo {
+    /// É da interface 2D: não tem lugar no mundo.
+    pub fn e_interface(&self) -> bool {
+        matches!(
+            self,
+            Self::Canvas { .. } | Self::Imagem { .. } | Self::Texto { .. }
+        )
+    }
+
     pub fn tem_malha(&self) -> bool {
         matches!(
             self,
@@ -776,7 +820,10 @@ fn aplicar_tipo(
                 ..default()
             }),
             Tipo::Camera => entidade.insert(Camera3d::default()),
-            Tipo::Vazio => &mut entidade,
+            // A interface é desenhada por `ui.rs`.
+            Tipo::Vazio | Tipo::Canvas { .. } | Tipo::Imagem { .. } | Tipo::Texto { .. } => {
+                &mut entidade
+            }
             Tipo::LuzPontual { lumens, alcance } => entidade.insert(PointLight {
                 intensity: lumens,
                 range: alcance,

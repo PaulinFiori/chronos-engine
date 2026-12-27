@@ -201,7 +201,10 @@ pub fn usar_mouse(
     }
     if editavel && resposta.drag_started_by(egui::PointerButton::Primary) {
         let inicio = ui.input(|i| i.pointer.press_origin());
-        if let (Some(p), Some(principal)) = (inicio, selecionado.principal()) {
+        let principal = selecionado
+            .principal()
+            .filter(|&e| objetos.get(e).is_ok_and(|o| !o.4.e_interface()));
+        if let (Some(p), Some(principal)) = (inicio, principal) {
             let alvos = selecao::alvos(objetos, selecionado.todos());
             alcas::pegar(
                 arrasto,
@@ -234,6 +237,7 @@ pub fn usar_mouse(
         let centro = selecionado
             .principal()
             .and_then(|e| objetos.get(e).ok())
+            .filter(|item| !item.4.e_interface())
             .and_then(|item| camera.world_to_viewport(global, item.3.translation).ok());
         if let Some(c) = centro {
             alcas::desenhar_centro(&pintor, egui::pos2(c.x, c.y) / escala, escala);
@@ -424,7 +428,8 @@ pub fn desenhar_guias(
                 frente.line(cantos[a], cantos[b], cor);
             }
         }
-        if selecionado.principal() == Some(entidade) && !jogo.rodando() {
+        // A interface não tem lugar no mundo: nada de setas.
+        if selecionado.principal() == Some(entidade) && !jogo.rodando() && !tipo.e_interface() {
             alcas::desenhar(&mut frente, *ferramenta, camera.translation, transform);
         }
     }
