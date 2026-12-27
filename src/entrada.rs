@@ -565,23 +565,61 @@ pub fn completar_com_controle(acoes: &mut [Acao]) {
     }
 }
 
-/// Movimento do mouse juntado entre os passos fixos do jogo.
+/// Um toque na tela (celular ou tela sensível), em coordenadas da janela.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Toque {
+    pub id: u64,
+    pub posicao: Vec2,
+    pub delta: Vec2,
+    /// Posição normalizada na vista (0.0 a 1.0 em X e Y), preenchida em `jogo.rs`.
+    pub normalizado: Vec2,
+    pub comecou: bool,
+    pub terminou: bool,
+}
+
+/// Movimento do mouse e toques juntados entre os passos fixos do jogo.
 #[derive(Resource, Default)]
 pub struct MouseAcumulado {
     pub movimento: Vec2,
     pub rolagem: f32,
+    pub toques: Vec<Toque>,
 }
 
 pub fn juntar_mouse(
     mut juntado: ResMut<MouseAcumulado>,
     movimento: Option<Res<AccumulatedMouseMotion>>,
     rolagem: Option<Res<AccumulatedMouseScroll>>,
+    toques: Option<Res<Touches>>,
 ) {
     if let Some(movimento) = movimento {
         juntado.movimento += movimento.delta;
     }
     if let Some(rolagem) = rolagem {
         juntado.rolagem += rolagem.delta.y;
+    }
+    if let Some(toques) = toques {
+        let mut lista = Vec::new();
+        for dedo in toques.iter() {
+            lista.push(Toque {
+                id: dedo.id(),
+                posicao: dedo.position(),
+                delta: dedo.delta(),
+                normalizado: Vec2::ZERO,
+                comecou: toques.just_pressed(dedo.id()),
+                terminou: false,
+            });
+        }
+        for dedo in toques.iter_just_released() {
+            lista.push(Toque {
+                id: dedo.id(),
+                posicao: dedo.position(),
+                delta: dedo.delta(),
+                normalizado: Vec2::ZERO,
+                comecou: false,
+                terminou: true,
+            });
+        }
+        juntado.toques = lista;
     }
 }
 

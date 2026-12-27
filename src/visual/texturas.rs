@@ -99,7 +99,7 @@ impl Texturas {
 }
 
 fn ler_sprite(caminho: &Path, pixelado: bool) -> Result<Image, String> {
-    let base = image::open(caminho).map_err(|e| e.to_string())?.to_rgba8();
+    let base = crate::arquivos::ler_imagem(caminho)?.to_rgba8();
     let (largura, altura) = base.dimensions();
     let tamanho = Extent3d {
         width: largura,
@@ -130,7 +130,7 @@ fn ler_sprite(caminho: &Path, pixelado: bool) -> Result<Image, String> {
 }
 
 fn ler(caminho: &Path, e_cor: bool) -> Result<Image, String> {
-    let base = image::open(caminho).map_err(|e| e.to_string())?.to_rgba8();
+    let base = crate::arquivos::ler_imagem(caminho)?.to_rgba8();
     let (largura, altura) = base.dimensions();
     let mut dados = base.as_raw().clone();
     let mut niveis = 1;

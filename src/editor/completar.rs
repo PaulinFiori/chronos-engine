@@ -139,7 +139,7 @@ const DO_OBJ: [&str; 39] = [
     "quadro_da_animacao",
     "animacao_tempo_real",
 ];
-const DO_JOGO: [&str; 19] = [
+const DO_JOGO: [&str; 20] = [
     "fps",
     "idioma",
     "idiomas",
@@ -157,6 +157,7 @@ const DO_JOGO: [&str; 19] = [
     "valor",
     "controle",
     "mouse",
+    "toques",
     "escala",
     "objetos",
 ];

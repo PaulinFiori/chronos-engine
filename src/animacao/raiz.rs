@@ -69,7 +69,7 @@ fn ler_buffers(documento: &gltf::Gltf, pasta: &Path) -> Result<Vec<Vec<u8>>, Str
                 Some((_, dados)) => base64::engine::general_purpose::STANDARD
                     .decode(dados)
                     .map_err(|e| e.to_string()),
-                None => std::fs::read(pasta.join(uri.replace("%20", " ")))
+                None => crate::arquivos::ler_bytes(&pasta.join(uri.replace("%20", " ")))
                     .map_err(|e| format!("{uri}: {e}")),
             },
         })
@@ -79,7 +79,8 @@ fn ler_buffers(documento: &gltf::Gltf, pasta: &Path) -> Result<Vec<Vec<u8>>, Str
 /// Um trilho por animação do arquivo, na ordem dele. A raiz é o nó mais alto
 /// que a animação translada.
 pub fn ler(caminho: &Path) -> Result<Vec<Option<Trilho>>, String> {
-    let documento = gltf::Gltf::open(caminho).map_err(|e| e.to_string())?;
+    let bytes = crate::arquivos::ler_bytes(caminho).map_err(|e| e.to_string())?;
+    let documento = gltf::Gltf::from_slice(&bytes).map_err(|e| e.to_string())?;
     let buffers = ler_buffers(&documento, caminho.parent().unwrap_or(Path::new(".")))?;
     let mut pais = vec![None; documento.nodes().count()];
     for no in documento.nodes() {

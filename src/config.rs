@@ -1,18 +1,18 @@
 //! Configurações do projeto (`assets/projeto.ron`, vão junto no build) e as
 //! preferências do editor (`~/.config/chronos-engine/`, de cada usuário).
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use std::path::PathBuf;
+use std::{collections::BTreeMap, path::Path};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::audio::Volumes;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::editor::tema::Tema;
 use crate::navegacao::ConfigDaNavegacao;
 use crate::{
-    editor::tema::Tema,
     entrada::{Acao, acoes_iniciais},
     fisica::GerarColisor,
     projeto::Projeto,
@@ -20,6 +20,29 @@ use crate::{
 };
 
 pub const ARQUIVO_DO_PROJETO: &str = "projeto.ron";
+
+/// Orientação da tela no Android. O padrão é travado na horizontal.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OrientacaoAndroid {
+    #[default]
+    Horizontal,
+    Vertical,
+    Livre,
+}
+
+impl OrientacaoAndroid {
+    pub fn atributo(self) -> &'static str {
+        match self {
+            Self::Horizontal => "sensorLandscape",
+            Self::Vertical => "sensorPortrait",
+            Self::Livre => "unspecified",
+        }
+    }
+}
+
+fn e_orientacao_padrao(o: &OrientacaoAndroid) -> bool {
+    *o == OrientacaoAndroid::default()
+}
 
 #[derive(Resource, Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -65,6 +88,12 @@ pub struct ConfigDoProjeto {
     /// Código do idioma padrão em `assets/idiomas/` (ex.: "pt-BR"); vazio usa o primeiro.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub idioma_padrao: String,
+    /// Imagem de ícone do jogo (relativa a `assets/`, usada no APK Android e favicon Web).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icone: String,
+    /// Orientação da tela no Android (Horizontal por padrão).
+    #[serde(default, skip_serializing_if = "e_orientacao_padrao")]
+    pub orientacao_android: OrientacaoAndroid,
     /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
     pub versao_do_editor: String,
 }
@@ -112,6 +141,8 @@ impl Default for ConfigDoProjeto {
             carregamento: Carregamento::default(),
             modo_2d: false,
             idioma_padrao: String::new(),
+            icone: String::new(),
+            orientacao_android: OrientacaoAndroid::default(),
             versao_do_editor: String::new(),
         }
     }
@@ -150,6 +181,7 @@ impl ConfigDoProjeto {
     }
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[derive(Resource, Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct Preferencias {
@@ -177,6 +209,7 @@ pub struct Preferencias {
     pub tema: Tema,
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl Default for Preferencias {
     fn default() -> Self {
         Self {
@@ -197,12 +230,14 @@ impl Default for Preferencias {
 }
 
 /// A pasta do usuário: `HOME`, ou `USERPROFILE` no Windows.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn casa() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl Preferencias {
     /// `CHRONOS_PREFERENCIAS` troca o arquivo, para testes e capturas.
     pub fn caminho() -> Option<PathBuf> {
@@ -227,7 +262,7 @@ impl Preferencias {
 
 /// Sem arquivo, ou com um quebrado, valem os padrões.
 fn ler<T: DeserializeOwned + Default>(caminho: &Path) -> T {
-    let Ok(texto) = std::fs::read_to_string(caminho) else {
+    let Ok(texto) = crate::arquivos::ler_texto(caminho) else {
         return T::default();
     };
     ron::from_str(&texto).unwrap_or_else(|erro| {

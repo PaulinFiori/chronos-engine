@@ -8,12 +8,12 @@
 //! `CHRONOS_MEDIR=arquivo.csv` anota a cada 5 s o tempo do quadro, os objetos e
 //! a memória.
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use std::{
     backtrace::Backtrace,
-    collections::VecDeque,
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -21,25 +21,32 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use std::{collections::VecDeque, path::Path};
 
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::prelude::*;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use bevy::window::PrimaryWindow;
 
-use crate::{
-    cena::NaCena,
-    config::Preferencias,
-    jogo::{Jogo, Modo},
-};
+use crate::{cena::NaCena, jogo::Jogo};
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::{config::Preferencias, jogo::Modo};
 
 /// Acima disto o registro antigo vira `.velho`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 const MAXIMO_DE_BYTES: u64 = 1_000_000;
 /// Um quadro que demora mais que isto é anotado.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 const QUADRO_LENTO: Duration = Duration::from_millis(250);
 /// Sem quadro nenhum por este tempo, o editor está parado.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 const PARADO: Duration = Duration::from_secs(5);
 /// No começo os shaders compilam e os quadros demoram mesmo.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 const AQUECIMENTO: Duration = Duration::from_secs(15);
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 const INTERVALO_DA_MEDIDA: Duration = Duration::from_secs(5);
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn caminho() -> Option<PathBuf> {
     if let Some(caminho) = std::env::var_os("CHRONOS_REGISTRO") {
         return Some(caminho.into());
@@ -48,6 +55,7 @@ pub fn caminho() -> Option<PathBuf> {
 }
 
 /// Data e hora em UTC, `2026-12-26 23:14:05`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn agora() -> String {
     let segundos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -55,6 +63,7 @@ fn agora() -> String {
     data(segundos)
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn data(segundos: u64) -> String {
     let (dias, resto) = (segundos / 86_400, segundos % 86_400);
     // Do número do dia para ano, mês e dia (algoritmo de Howard Hinnant).
@@ -76,6 +85,7 @@ fn data(segundos: u64) -> String {
     )
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn acrescentar(caminho: &Path, linha: &str) {
     if let Some(pasta) = caminho.parent() {
         let _ = fs::create_dir_all(pasta);
@@ -93,6 +103,11 @@ fn acrescentar(caminho: &Path, linha: &str) {
 }
 
 pub fn anotar(mensagem: impl std::fmt::Display) {
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::log_1(&format!("[chronos] {mensagem}").into());
+    #[cfg(target_os = "android")]
+    info!("[chronos] {mensagem}");
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     if let Some(caminho) = caminho() {
         let linha = format!("{} UTC [{}] {mensagem}", agora(), std::process::id());
         acrescentar(&caminho, &linha);
@@ -100,6 +115,7 @@ pub fn anotar(mensagem: impl std::fmt::Display) {
 }
 
 /// Os panics de qualquer thread vão também para o registro.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn anotar_panics() {
     let anterior = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -114,13 +130,21 @@ fn anotar_panics() {
 
 /// Memória residente do processo, em MB. Só no Linux.
 pub fn memoria_mb() -> Option<u64> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    let linha = status.lines().find(|l| l.starts_with("VmRSS:"))?;
-    let kb: u64 = linha.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 1024)
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    {
+        None
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        let status = fs::read_to_string("/proc/self/status").ok()?;
+        let linha = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+        let kb: u64 = linha.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb / 1024)
+    }
 }
 
 /// O que a thread que procura paradas lê.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[derive(Default)]
 struct Pulso {
     /// Milissegundos, desde o começo, do último quadro.
@@ -128,6 +152,7 @@ struct Pulso {
     focada: AtomicBool,
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[derive(Resource)]
 struct Registro {
     inicio: Instant,
@@ -196,6 +221,7 @@ impl Desempenho {
         self.pior_ms = self.historico.iter().copied().fold(0.0_f32, f32::max);
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn exportar_csv(&self, caminho: &Path) -> Result<(), String> {
         let mut saida = String::from("quadro,ms,fps\n");
         for (i, &ms) in self.historico.iter().enumerate() {
@@ -210,29 +236,65 @@ pub struct RegistroPlugin;
 
 impl Plugin for RegistroPlugin {
     fn build(&self, app: &mut App) {
-        anotar_panics();
-        anotar(concat!("abriu, versão ", env!("CARGO_PKG_VERSION")));
-        let inicio = Instant::now();
-        let pulso = Arc::new(Pulso::default());
-        vigiar_paradas(inicio, pulso.clone());
-        let medir = std::env::var_os("CHRONOS_MEDIR").map(PathBuf::from);
-        if let Some(caminho) = &medir {
-            let _ = fs::write(
-                caminho,
-                "segundos,modo,quadros,media_ms,pior_ms,objetos,entidades,malhas,materiais,memoria_mb\n",
-            );
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        {
+            anotar(concat!("abriu, versão ", env!("CARGO_PKG_VERSION")));
+            app.init_resource::<Desempenho>()
+                .add_systems(Last, medir_o_quadro_simples);
         }
-        app.init_resource::<Desempenho>()
-            .insert_resource(Registro {
-                inicio,
-                pulso,
-                medir,
-            })
-            .add_systems(First, pulsar)
-            .add_systems(Last, (medir_o_quadro, anotar_a_saida));
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            anotar_panics();
+            anotar(concat!("abriu, versão ", env!("CARGO_PKG_VERSION")));
+            let inicio = Instant::now();
+            let pulso = Arc::new(Pulso::default());
+            vigiar_paradas(inicio, pulso.clone());
+            let medir = std::env::var_os("CHRONOS_MEDIR").map(PathBuf::from);
+            if let Some(caminho) = &medir {
+                let _ = fs::write(
+                    caminho,
+                    "segundos,modo,quadros,media_ms,pior_ms,objetos,entidades,malhas,materiais,memoria_mb\n",
+                );
+            }
+            app.init_resource::<Desempenho>()
+                .insert_resource(Registro {
+                    inicio,
+                    pulso,
+                    medir,
+                })
+                .add_systems(First, pulsar)
+                .add_systems(Last, (medir_o_quadro, anotar_a_saida));
+        }
     }
 }
 
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+#[allow(clippy::too_many_arguments)]
+fn medir_o_quadro_simples(
+    tempo: Res<Time<Real>>,
+    jogo: Res<Jogo>,
+    objetos: Query<(), With<NaCena>>,
+    entidades: Query<Entity>,
+    malhas: Option<Res<Assets<Mesh>>>,
+    materiais: Option<Res<Assets<StandardMaterial>>>,
+    imagens: Option<Res<Assets<Image>>>,
+    mut desempenho: ResMut<Desempenho>,
+) {
+    desempenho.registrar_quadro(
+        tempo.delta().as_secs_f32() * 1000.0,
+        objetos.iter().count(),
+        entidades.iter().count(),
+        malhas.as_deref().map_or(0, Assets::len),
+        materiais.as_deref().map_or(0, Assets::len),
+        imagens.as_deref().map_or(0, Assets::len),
+        None,
+    );
+    if !jogo.rodando() {
+        desempenho.scripts_ms = 0.0;
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn pulsar(registro: Res<Registro>, janela: Query<&Window, With<PrimaryWindow>>) {
     let agora = registro.inicio.elapsed().as_millis() as u64;
     registro.pulso.ultimo.store(agora, Ordering::Relaxed);
@@ -241,6 +303,7 @@ fn pulsar(registro: Res<Registro>, janela: Query<&Window, With<PrimaryWindow>>) 
 }
 
 /// Um quadro que nunca termina não se mede de dentro dele.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn vigiar_paradas(inicio: Instant, pulso: Arc<Pulso>) {
     let _ = thread::Builder::new()
         .name("registro".into())
@@ -272,6 +335,7 @@ fn vigiar_paradas(inicio: Instant, pulso: Arc<Pulso>) {
         });
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[derive(Default)]
 struct Medida {
     quadros: u32,
@@ -283,6 +347,7 @@ struct Medida {
     anotado: Option<Instant>,
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[allow(clippy::too_many_arguments)]
 fn medir_o_quadro(
     registro: Res<Registro>,
@@ -362,6 +427,7 @@ fn medir_o_quadro(
     medida.pior = Duration::ZERO;
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn anotar_a_saida(mut saidas: MessageReader<AppExit>) {
     for saida in saidas.read() {
         anotar(format_args!("fechando ({saida:?})"));

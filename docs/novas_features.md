@@ -476,9 +476,45 @@ com painéis egui próprios ou bibliotecas nativas (extensões são scripts Rhai
 
 ### Fase 7: plataformas e rede
 
-- [ ] Exportar para Windows a partir do Linux.
-- [ ] Web e celular.
+- [x] Exportar para Windows a partir do Linux.
+- [x] Web e celular.
 - [ ] Multiplayer.
+
+Exportação para Windows (x86_64): janela `Arquivo > Build do jogo` e ferramenta
+MCP `exportar_jogo` (sempre gravando em `build/` e com andamento/erro em
+`estado.build`). Pelo código-fonte usa `cargo-xwin` (`x86_64-pc-windows-msvc`);
+no editor instalado exige o modelo `.exe` da mesma versão (extraído de
+`chronos-editor-<versão>-windows-x86_64.tar.gz` em
+`~/.config/chronos-engine/modelos/<versão>/windows-x86_64/`). Validado no Wine
+(cabeçalho PE `WINDOWS_GUI`, `--versao`, `--instalar` e execução real de jogo
+exportado com captura de tela); ficou de fora o download automático do modelo e
+validação em máquina Windows nativa (DirectX 12, WASAPI, XInput).
+
+Exportação para Web (`wasm32-unknown-unknown`): gera `index.html`,
+`chronos_jogo.js`, `chronos_jogo_bg.wasm`, `assets.pak` (`CPAK`) e `assets/`
+pelo editor ou MCP (`exportar_jogo` com `plataforma: "web"`). Pelo código-fonte
+usa `wasm32-unknown-unknown` (`getrandom_backend="wasm_js"`) + `wasm-bindgen`;
+no editor instalado exige modelo Web da mesma versão em
+`~/.config/chronos-engine/modelos/<versão>/web/`. Salvamentos e opções usam
+`localStorage`. Validado rodando em servidor HTTP local no navegador com cena 2D
+renderizada sem erros de console; ficou de fora otimização de tamanho com
+`wasm-opt`/compressão, download automático de modelo Web e recursos dependentes
+de desktop ("Sair" não fecha a aba, autoplay de áudio exige clique, `localStorage`
+limitado a ~5 MB).
+
+Exportação para Android (`aarch64-linux-android`, ARM64, API mínima 26): gera um
+`.apk` `NativeActivity` assinado em debug via `cargo-ndk` + Android SDK (`aapt2`,
+`zipalign`, `apksigner`, `keytool`, sem Gradle) ou modelo `.so` ARM64 em
+`~/.config/chronos-engine/modelos/<versão>/android/`, também pelo MCP
+(`plataforma: "android"`). Inclui leitura de `assets.pak` pelo `AssetManager`,
+tela cheia travada na orientação escolhida (`Horizontal` padrão, `Vertical` ou
+`Livre`), ícone do app configurável em `Configurações do projeto` (gerando os
+mipmaps `mdpi`..`xxxhdpi` e favicon na Web), salvamentos/opções em
+`internal_data_path()` e suporte a toque (menus e `jogo.toques` com `nx`/`ny`).
+Validado gerando um APK real assinado (`apksigner verify`, `zipalign -c -p 4` e
+`aapt2 dump badging`) e testado em celular Android real; ficou de fora
+arquiteturas 32-bit/`x86_64`, assinatura de produção/AAB para Play Store e
+teclado virtual nativo.
 
 Consoles exigem contrato e kits dos fabricantes; ficam fora.
 

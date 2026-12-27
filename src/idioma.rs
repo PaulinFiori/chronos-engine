@@ -28,7 +28,7 @@ pub struct Idioma {
 
 impl Idioma {
     pub fn ler(caminho: &Path) -> Result<Self, String> {
-        let texto = fs::read_to_string(caminho).map_err(|e| e.to_string())?;
+        let texto = crate::arquivos::ler_texto(caminho).map_err(|e| e.to_string())?;
         Self::interpretar(&texto)
     }
 
@@ -61,22 +61,18 @@ impl Traducoes {
     pub fn carregar(&mut self, raiz: &Path, padrao: &str) {
         let mut novos = BTreeMap::new();
         let pasta = raiz.join("idiomas");
-        if let Ok(itens) = fs::read_dir(&pasta) {
-            for item in itens.flatten() {
-                let caminho = item.path();
-                if caminho.extension().and_then(|e| e.to_str()) != Some("ron") || !caminho.is_file()
-                {
-                    continue;
+        for caminho in crate::arquivos::listar_arquivos_em(&pasta) {
+            if caminho.extension().and_then(|e| e.to_str()) != Some("ron") {
+                continue;
+            }
+            let Some(codigo) = caminho.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            match Idioma::ler(&caminho) {
+                Ok(idioma) => {
+                    novos.insert(codigo.to_string(), idioma);
                 }
-                let Some(codigo) = caminho.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                match Idioma::ler(&caminho) {
-                    Ok(idioma) => {
-                        novos.insert(codigo.to_string(), idioma);
-                    }
-                    Err(erro) => warn!("idiomas/{codigo}.ron: {erro}"),
-                }
+                Err(erro) => warn!("idiomas/{codigo}.ron: {erro}"),
             }
         }
         self.idiomas = novos;

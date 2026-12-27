@@ -235,6 +235,7 @@ fn clique_pedido(quadro: u32) -> Option<String> {
 struct Aparelhos<'w, 's> {
     teclado: Option<Res<'w, ButtonInput<KeyCode>>>,
     botoes: Option<Res<'w, ButtonInput<MouseButton>>>,
+    toques: Option<Res<'w, Touches>>,
     controles: Query<'w, 's, (Entity, &'static Gamepad, Option<&'static Name>)>,
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
@@ -272,6 +273,7 @@ fn usar(
     let Aparelhos {
         teclado,
         botoes,
+        toques,
         controles,
         janela,
     } = aparelhos;
@@ -395,14 +397,19 @@ fn usar(
             engolir.push(entrada);
         }
     } else {
-        let mouse = janela.and_then(Window::cursor_position).map(|p| {
-            let canto = cameras
-                .iter()
-                .find_map(Camera::logical_viewport_rect)
-                .map_or(Vec2::ZERO, |r| r.min);
-            p - canto
-        });
-        let mouse = mouse.filter(|_| mouse_vale);
+        let canto = cameras
+            .iter()
+            .find_map(Camera::logical_viewport_rect)
+            .map_or(Vec2::ZERO, |r| r.min);
+        let toque_ativo = toques.as_deref().and_then(|t| t.iter().next());
+        let toque_solto = toques
+            .as_deref()
+            .and_then(|t| t.iter_just_released().next());
+        let toque_apertou = toques.as_deref().is_some_and(|t| t.any_just_pressed());
+        let ponteiro_toque = toque_ativo.or(toque_solto).map(|d| d.position() - canto);
+        let mouse = ponteiro_toque
+            .or_else(|| janela.and_then(Window::cursor_position).map(|p| p - canto))
+            .filter(|_| mouse_vale);
         // O que está na frente sob o ponteiro: texto e grupo sem fundo não tapam.
         let sob = mouse.and_then(|p| {
             caixas
@@ -431,7 +438,11 @@ fn usar(
                 None => {}
             }
         }
-        if menus.entradas.apertou("mouse_esquerdo") {
+        let apertou_ponteiro =
+            menus.entradas.apertou("mouse_esquerdo") || (mouse_vale && toque_apertou);
+        let segurando_ponteiro =
+            menus.entradas.segurada("mouse_esquerdo") || (mouse_vale && toque_ativo.is_some());
+        if apertou_ponteiro {
             menus.apertado = menus.sobre;
             if sob.is_some() {
                 engolir.push("mouse_esquerdo".into());
@@ -442,7 +453,7 @@ fn usar(
             if let (Some(i), Some(p)) = (barra, mouse) {
                 mudancas.barra(i, valor_em(i, p));
             }
-            if !menus.entradas.segurada("mouse_esquerdo") {
+            if !segurando_ponteiro {
                 // Vale se soltou em cima do mesmo.
                 if menus.sobre == Some(e)
                     && let Some(i) = item(e)

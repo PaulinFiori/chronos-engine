@@ -23,9 +23,10 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::editor::selecao::Selecionado;
 use crate::{
     cena::{NaCena, Tipo},
-    editor::selecao::Selecionado,
     fisica::Mundo,
     jogo::Jogo,
     logica::Logica,
@@ -1261,7 +1262,9 @@ fn sincronizar(
     menus: Res<Menus>,
     opcoes: Res<Opcoes>,
     traducoes: Option<Res<crate::idioma::Traducoes>>,
-    selecionado: Option<Res<Selecionado>>,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))] selecionado: Option<
+        Res<Selecionado>,
+    >,
     mut desenhados: ResMut<Desenhados>,
 ) {
     // A interface é a da câmera da cena: a do editor não a mostra.
@@ -1272,10 +1275,13 @@ fn sincronizar(
     let rodando = jogo.rodando();
     // No editor, o que está escondido aparece enquanto se mexe nele (ou no que
     // está dentro ou em volta dele).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     let revelados = match &selecionado {
         Some(selecionado) if !rodando => ramos(&objetos, selecionado.todos()),
         _ => Default::default(),
     };
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    let revelados = std::collections::HashSet::<u32>::new();
     let contexto = Contexto {
         menus: rodando.then_some(&*menus),
         opcoes: rodando.then_some(&*opcoes),

@@ -59,6 +59,9 @@
                     altura: 1.1,
                 )),
             )),
+            scripts: [
+                "scripts/heroi.rhai",
+            ],
             animacao: Some((
                 inicial: Some("correr"),
                 quadros: {
@@ -156,6 +159,86 @@
                     ),
                 ],
             )),
+        ),
+        (
+            nome: "ControlesTela",
+            posicao: (0.0, 0.0, 0.0),
+            tipo: Canvas(
+                largura: 1280.0,
+                altura: 720.0,
+            ),
+        ),
+        (
+            nome: "BtnEsquerda",
+            pai: Some(7),
+            posicao: (100.0, 95.0, 1.0),
+            tipo: Imagem(
+                arquivo: "",
+                cor: (20, 26, 36),
+                opacidade: 0.45,
+                tamanho: (120.0, 120.0),
+                ancora: BaixoEsquerda,
+            ),
+        ),
+        (
+            nome: "TxtEsquerda",
+            pai: Some(8),
+            posicao: (145.0, 119.0, 2.0),
+            tipo: Texto(
+                texto: "<",
+                tamanho: 54.0,
+                cor: (255, 255, 255),
+                opacidade: 0.9,
+                ancora: Centro,
+            ),
+        ),
+        (
+            nome: "BtnDireita",
+            pai: Some(7),
+            posicao: (250.0, 95.0, 1.0),
+            tipo: Imagem(
+                arquivo: "",
+                cor: (20, 26, 36),
+                opacidade: 0.45,
+                tamanho: (120.0, 120.0),
+                ancora: BaixoEsquerda,
+            ),
+        ),
+        (
+            nome: "TxtDireita",
+            pai: Some(10),
+            posicao: (295.0, 119.0, 2.0),
+            tipo: Texto(
+                texto: ">",
+                tamanho: 54.0,
+                cor: (255, 255, 255),
+                opacidade: 0.9,
+                ancora: Centro,
+            ),
+        ),
+        (
+            nome: "BtnPular",
+            pai: Some(7),
+            posicao: (-110.0, 95.0, 1.0),
+            tipo: Imagem(
+                arquivo: "",
+                cor: (20, 26, 36),
+                opacidade: 0.45,
+                tamanho: (130.0, 130.0),
+                ancora: BaixoDireita,
+            ),
+        ),
+        (
+            nome: "TxtPular",
+            pai: Some(12),
+            posicao: (-137.0, 143.0, 2.0),
+            tipo: Texto(
+                texto: "PULAR",
+                tamanho: 26.0,
+                cor: (255, 255, 255),
+                opacidade: 0.9,
+                ancora: Centro,
+            ),
         ),
     ],
 )

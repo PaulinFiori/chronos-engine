@@ -534,7 +534,7 @@ impl ArquivoDaCena {
 
     /// Se gravar agora apagaria algo que o editor não leu. Sem arquivo, não.
     pub fn mudou_no_disco(&self) -> bool {
-        match std::fs::read_to_string(&self.caminho) {
+        match crate::arquivos::ler_texto(&self.caminho) {
             Ok(texto) => self.no_disco.as_ref() != Some(&texto),
             Err(erro) => erro.kind() != std::io::ErrorKind::NotFound,
         }
@@ -549,7 +549,7 @@ impl ArquivoDaCena {
 
     /// Chame depois de ler ou gravar o arquivo.
     pub fn conhecer_o_disco(&mut self) {
-        self.no_disco = std::fs::read_to_string(&self.caminho).ok();
+        self.no_disco = crate::arquivos::ler_texto(&self.caminho).ok();
         self.mudou_fora = false;
         self.recusou = false;
     }
@@ -621,7 +621,7 @@ pub fn conferir(cena: Cena) -> Result<Cena, String> {
 
 /// Lê a lista de objetos sem exigir câmera, para os prefabs.
 pub fn ler_objetos(caminho: &Path) -> Result<Cena, String> {
-    let texto = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
+    let texto = crate::arquivos::ler_texto(caminho).map_err(|e| e.to_string())?;
     interpretar(&texto)
 }
 
@@ -723,7 +723,7 @@ fn atender_pedidos(
                 if let PedidoDeCena::Abrir(caminho) = pedido {
                     arquivo.caminho = caminho.clone();
                 }
-                let lido = std::fs::read_to_string(&arquivo.caminho)
+                let lido = crate::arquivos::ler_texto(&arquivo.caminho)
                     .map_err(|e| e.to_string())
                     .and_then(|t| Ok((interpretar(&t).and_then(conferir)?, t)));
                 match lido {

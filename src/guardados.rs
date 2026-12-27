@@ -24,7 +24,7 @@ pub trait Dados: Serialize + DeserializeOwned + Send + Sync + 'static {
     }
 
     fn ler(caminho: &Path) -> Result<Self, String> {
-        Self::interpretar(&std::fs::read_to_string(caminho).map_err(|e| e.to_string())?)
+        Self::interpretar(&crate::arquivos::ler_texto(caminho).map_err(|e| e.to_string())?)
     }
 
     /// Numa linha só: são milhares de números.
@@ -79,7 +79,7 @@ impl<T: Dados> Guardados<T> {
         let dados = match T::ler(&caminho) {
             Ok(dados) => Arc::new(dados),
             Err(erro) => {
-                if caminho.is_file() {
+                if crate::arquivos::existe_arquivo(&caminho) {
                     warn_once!("{arquivo}: {erro}");
                 }
                 return None;
@@ -117,6 +117,7 @@ impl<T: Dados> Guardados<T> {
 
     /// Grava o que mudou e devolve o conteúdo de antes e de depois, para o
     /// desfazer. `None` se não havia o que gravar.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn gravar(
         &self,
         raiz: &Path,

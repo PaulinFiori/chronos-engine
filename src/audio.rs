@@ -365,7 +365,8 @@ impl Plugin for SomPlugin {
 /// Lê o arquivo e confere se dá para decodificar: o Bevy quebraria no meio do
 /// jogo com um arquivo estragado.
 fn carregar(projeto: &Projeto, arquivo: &str) -> Result<AudioSource, String> {
-    let bytes = std::fs::read(projeto.raiz.join(arquivo)).map_err(|e| e.to_string())?;
+    let bytes =
+        crate::arquivos::ler_bytes(&projeto.raiz.join(arquivo)).map_err(|e| e.to_string())?;
     let fonte = AudioSource {
         bytes: bytes.into(),
     };

@@ -96,6 +96,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<AreaDaVista>()
             .init_resource::<Arrasto>()
             .init_resource::<Ferramenta>()
+            .init_resource::<exportar::EstadoDoBuild>()
             .insert_resource(Preferencias::carregar())
             .insert_resource(paineis::Layout::carregar())
             .init_resource::<pincel::Pincel>()
@@ -240,7 +241,7 @@ struct Estado<'w, 's> {
     preferencias: ResMut<'w, Preferencias>,
     config: ResMut<'w, ConfigDoProjeto>,
     escala: Local<'s, f32>,
-    build: Local<'s, Option<exportar::Build>>,
+    build: ResMut<'w, exportar::EstadoDoBuild>,
     /// O `projeto.ron` de quando as configurações foram abertas.
     base_da_config: Local<'s, Option<ConfigDoProjeto>>,
     /// Os selecionados antes de recarregar a cena, para achá-los pelo nome.
@@ -310,13 +311,7 @@ fn desenhar_editor(
         *estado.escala = estado.preferencias.escala;
         ctx.set_zoom_factor(estado.preferencias.escala.clamp(0.75, 2.0));
     }
-    if estado.build.as_ref().is_some_and(|b| b.is_finished()) {
-        let resultado = estado.build.take().map(|b| b.join());
-        let mensagem = match resultado {
-            Some(Ok(Ok(jogo))) => format!("Build pronto: {}", jogo.display()),
-            Some(Ok(Err(erro))) => format!("Erro no build: {erro}"),
-            _ => "Erro no build: a tarefa parou".to_string(),
-        };
+    if let Some(mensagem) = estado.build.recolher_aviso() {
         estado.console.escrever(mensagem);
         estado.layout.mostrar(Painel::Console);
     }
@@ -615,7 +610,7 @@ fn desenhar_editor(
         colar: !estado.copiados.is_empty(),
         colisores_no_play: estado.preferencias.colisores_no_play,
         area_navegavel: estado.preferencias.area_navegavel,
-        construindo: estado.build.is_some(),
+        construindo: estado.build.em_andamento(),
         selecionado: !estado.selecionado.vazio(),
         objeto,
         tem_audio,
@@ -1312,12 +1307,15 @@ fn desenhar_editor(
             }
             Pedido::Build => {
                 // Ao lado de `assets/`, na pasta do projeto.
-                let pasta = estado
-                    .projeto
-                    .raiz
-                    .with_file_name("build")
-                    .join(&estado.config.nome);
-                *estado.janela = janelas::Janela::Build(pasta.to_string_lossy().into_owned());
+                let plataforma = exportar::Plataforma::EsteSistema;
+                let pasta =
+                    exportar::pasta_sugerida(&estado.projeto.raiz, &estado.config.nome, plataforma);
+                *estado.janela = janelas::Janela::Build {
+                    pasta: pasta.to_string_lossy().into_owned(),
+                    plataforma,
+                    nome: estado.config.nome.clone(),
+                    modelo: String::new(),
+                };
             }
             Pedido::Particulas(particulas) => {
                 for item in cena.p1().iter_many(&selecionados).flatten() {
@@ -1405,17 +1403,32 @@ fn desenhar_editor(
             }
             *estado.config = nova;
         }
-        Some(janelas::Resposta::Build(destino)) => {
+        Some(janelas::Resposta::Build {
+            destino,
+            plataforma,
+            modelo,
+        }) => {
             let inicial = estado.projeto.raiz.join(&estado.config.cena_inicial);
             if inicial.is_file() {
-                *estado.build = Some(exportar::iniciar(
+                let exibicao = destino.display().to_string();
+                match estado.build.iniciar(
                     estado.projeto.raiz.clone(),
                     destino,
+                    exibicao,
                     estado.config.nome.clone(),
-                ));
-                estado
-                    .console
-                    .escrever("Build iniciado. A primeira vez demora alguns minutos.");
+                    estado.config.icone.clone(),
+                    estado.config.orientacao_android,
+                    plataforma,
+                    modelo,
+                ) {
+                    Ok(()) => {
+                        estado.console.escrever(format!(
+                            "Build ({}) iniciado. A primeira vez pode demorar alguns minutos.",
+                            plataforma.rotulo()
+                        ));
+                    }
+                    Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
+                }
             } else {
                 estado
                     .console

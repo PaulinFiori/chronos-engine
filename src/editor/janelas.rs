@@ -41,8 +41,13 @@ pub enum Janela {
     /// Rascunhos: só valem ao salvar.
     Preferencias(Preferencias),
     Configuracoes(ConfigDoProjeto),
-    /// A pasta de saída digitada.
-    Build(String),
+    /// Pasta de saída, plataforma alvo, nome do projeto e modelo Windows opcional.
+    Build {
+        pasta: String,
+        plataforma: exportar::Plataforma,
+        nome: String,
+        modelo: String,
+    },
     /// Acesso para IAs.
     Mcp,
 }
@@ -62,7 +67,11 @@ pub enum Resposta {
     Sair,
     Preferencias(Preferencias),
     Configuracoes(ConfigDoProjeto),
-    Build(PathBuf),
+    Build {
+        destino: PathBuf,
+        plataforma: exportar::Plataforma,
+        modelo: Option<PathBuf>,
+    },
 }
 
 const DOCUMENTACAO: &str = "Vista da cena
@@ -191,7 +200,7 @@ pub fn desenhar(
             if matches!(janela, Janela::Configuracoes(_)) {
                 ui.set_width(520.0);
             }
-            if matches!(janela, Janela::Mcp) {
+            if matches!(janela, Janela::Mcp | Janela::Build { .. }) {
                 ui.set_width(480.0);
             }
             match janela {
@@ -455,6 +464,37 @@ pub fn desenhar(
                             ui.label("Tela cheia");
                             ui.checkbox(&mut c.tela_cheia, "");
                             ui.end_row();
+                            ui.label("Ícone do jogo");
+                            let rotulo_icone = if c.icone.is_empty() {
+                                "(padrão)"
+                            } else {
+                                c.icone.as_str()
+                            };
+                            egui::ComboBox::from_id_salt("icone_do_jogo")
+                                .selected_text(rotulo_icone)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut c.icone,
+                                        String::new(),
+                                        "(padrão)",
+                                    );
+                                    for img in projeto.todos(Item::Imagem) {
+                                        ui.selectable_value(&mut c.icone, img.clone(), img);
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Orientação (Android)");
+                            tema::segmentos(
+                                ui,
+                                &mut c.orientacao_android,
+                                &[
+                                    (crate::config::OrientacaoAndroid::Horizontal, "Horizontal"),
+                                    (crate::config::OrientacaoAndroid::Vertical, "Vertical"),
+                                    (crate::config::OrientacaoAndroid::Livre, "Livre"),
+                                ],
+                                tema::paleta().destaque,
+                            );
+                            ui.end_row();
                             ui.label("Zona morta do controle");
                             ui.add(
                                 egui::DragValue::new(&mut c.zona_morta)
@@ -488,22 +528,193 @@ pub fn desenhar(
                         fechar |= ui.button("Cancelar").clicked();
                     });
                 }
-                Janela::Build(pasta) => {
+                Janela::Build {
+                    pasta,
+                    plataforma,
+                    nome,
+                    modelo,
+                } => {
                     ui.label(tema::titulo("Build do jogo"));
-                    ui.label("Executável e assets, para este sistema operacional.");
+                    let antes = *plataforma;
+                    ui.horizontal(|ui| {
+                        ui.label("Plataforma");
+                        tema::segmentos(
+                            ui,
+                            plataforma,
+                            &[
+                                (exportar::Plataforma::EsteSistema, "Este sistema"),
+                                (exportar::Plataforma::Windows, "Windows"),
+                                (exportar::Plataforma::Web, "Web"),
+                                (exportar::Plataforma::Android, "Android"),
+                            ],
+                            tema::paleta().destaque,
+                        );
+                    });
+                    if *plataforma != antes {
+                        let padrao_antes =
+                            exportar::pasta_sugerida(&projeto.raiz, nome, antes)
+                                .to_string_lossy()
+                                .into_owned();
+                        if pasta.trim() == padrao_antes {
+                            *pasta = exportar::pasta_sugerida(&projeto.raiz, nome, *plataforma)
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                    }
+                    if plataforma.e_web() {
+                        ui.label("Gera index.html, WebAssembly (.wasm) e assets para navegador.");
+                    } else if plataforma.e_android() {
+                        ui.label("Gera um .apk ARM64 assinado (debug) para celulares Android.");
+                    } else if plataforma.e_windows_cruzado() {
+                        ui.label("Gera o jogo com executável .exe e assets para Windows.");
+                    } else {
+                        ui.label("Executável e assets, para este sistema operacional.");
+                    }
                     ui.weak("Pasta de saída (nova, vazia ou de um build anterior)");
-                    let (construir, cancelar) =
-                        pedir_texto(ui, pasta, "/caminho", "Construir", Some(Alvo::Pasta));
-                    fechar = cancelar;
+                    let alvos_pasta = [("Escolher...", Alvo::Pasta)];
+                    let campo = seletor::campo(
+                        ui,
+                        pasta,
+                        "/caminho",
+                        &alvos_pasta,
+                        crate::config::casa(),
+                    )
+                    .0;
+                    if plataforma.e_web() {
+                        ui.add_space(4.0);
+                        ui.weak("Modelo Web (opcional: pasta com editor.ron, chronos_jogo.js e .wasm)");
+                        let alvos_modelo = [("Pasta...", Alvo::Pasta)];
+                        seletor::campo(
+                            ui,
+                            modelo,
+                            "Em branco usa o modelo padrão ou compila wasm32",
+                            &alvos_modelo,
+                            crate::config::casa(),
+                        );
+                        let dica = if exportar::modelo_web_padrao_valido(None) {
+                            format!(
+                                "Modelo Web padrão da versão {} encontrado.",
+                                crate::inicio::VERSAO
+                            )
+                        } else if exportar::rodando_do_codigo() {
+                            format!(
+                                "Em branco: compila {} + wasm-bindgen (ou usa ~/.config/chronos-engine/modelos/{}/web).",
+                                exportar::ALVO_WEB,
+                                crate::inicio::VERSAO
+                            )
+                        } else {
+                            format!(
+                                "Sem código-fonte: coloque o modelo Web da versão {} na pasta padrão ou escolha acima.",
+                                crate::inicio::VERSAO
+                            )
+                        };
+                        ui.weak(dica);
+                    } else if plataforma.e_android() {
+                        ui.add_space(4.0);
+                        ui.weak("Modelo Android (opcional: pasta com editor.ron e libchronos_engine.so ARM64)");
+                        let alvos_modelo = [
+                            ("Pasta...", Alvo::Pasta),
+                            ("Arquivo...", Alvo::Arquivo(&["so"])),
+                        ];
+                        seletor::campo(
+                            ui,
+                            modelo,
+                            "Em branco usa o modelo padrão ou compila com cargo-ndk",
+                            &alvos_modelo,
+                            crate::config::casa(),
+                        );
+                        let dica = if exportar::modelo_android_padrao_valido(None) {
+                            format!(
+                                "Modelo Android padrão da versão {} encontrado (empacota com o Android SDK).",
+                                crate::inicio::VERSAO
+                            )
+                        } else if exportar::rodando_do_codigo() {
+                            format!(
+                                "Em branco: compila ARM64 com cargo-ndk + Android SDK em ~/Android/Sdk (ou usa ~/.config/chronos-engine/modelos/{}/android).",
+                                crate::inicio::VERSAO
+                            )
+                        } else {
+                            format!(
+                                "Sem código-fonte: coloque o modelo Android da versão {} na pasta padrão ou escolha acima (requer Android SDK).",
+                                crate::inicio::VERSAO
+                            )
+                        };
+                        ui.weak(dica);
+                    } else if plataforma.e_windows_cruzado() {
+                        ui.add_space(4.0);
+                        ui.weak("Modelo Windows (opcional: pasta com editor.ron ou chronos_engine.exe)");
+                        let alvos_modelo = [
+                            ("Pasta...", Alvo::Pasta),
+                            ("Arquivo...", Alvo::Arquivo(&["exe"])),
+                        ];
+                        seletor::campo(
+                            ui,
+                            modelo,
+                            "Em branco usa o modelo padrão ou cargo-xwin",
+                            &alvos_modelo,
+                            crate::config::casa(),
+                        );
+                        let dica = if exportar::modelo_windows_padrao_valido(None) {
+                            format!(
+                                "Modelo padrão da versão {} encontrado.",
+                                crate::inicio::VERSAO
+                            )
+                        } else if exportar::rodando_do_codigo() {
+                            format!(
+                                "Em branco: compila com cargo-xwin ({}) ou usa ~/.config/chronos-engine/modelos/{}/windows-x86_64.",
+                                exportar::ALVO_WINDOWS,
+                                crate::inicio::VERSAO
+                            )
+                        } else {
+                            format!(
+                                "Sem código-fonte: baixe chronos-editor-{}-windows-x86_64.tar.gz nos Releases e extraia na pasta padrão ou escolha acima.",
+                                crate::inicio::VERSAO
+                            )
+                        };
+                        ui.weak(dica);
+                    }
+                    let preenchido = !pasta.trim().is_empty();
+                    let mut construir = preenchido
+                        && campo.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        construir |= ui
+                            .add_enabled(preenchido, egui::Button::new("Construir"))
+                            .clicked();
+                        fechar = ui.button("Cancelar").clicked();
+                    });
                     if construir {
                         let destino = expandir(pasta.trim());
-                        let conferido = if destino.is_absolute() {
-                            exportar::conferir_destino(&destino, &projeto.raiz)
-                        } else {
+                        let modelo_escolhido = (!modelo.trim().is_empty())
+                            .then(|| expandir(modelo.trim()));
+                        let conferido = if !destino.is_absolute() {
                             Err("use um caminho completo".to_string())
+                        } else {
+                            exportar::conferir_destino(&destino, &projeto.raiz).and_then(|()| {
+                                if let Some(ref caminho) = modelo_escolhido {
+                                    if plataforma.e_web() {
+                                        exportar::conferir_modelo_web(caminho).map(|_| ())
+                                    } else if plataforma.e_android() {
+                                        exportar::conferir_modelo_android(caminho).map(|_| ())
+                                    } else if plataforma.e_windows_cruzado() {
+                                        exportar::conferir_modelo_windows(caminho).map(|_| ())
+                                    } else {
+                                        Ok(())
+                                    }
+                                } else {
+                                    Ok(())
+                                }
+                            })
                         };
                         match conferido {
-                            Ok(()) => resposta = Some(Resposta::Build(destino)),
+                            Ok(()) => {
+                                resposta = Some(Resposta::Build {
+                                    destino,
+                                    plataforma: *plataforma,
+                                    modelo: modelo_escolhido,
+                                });
+                            }
                             Err(erro) => console.escrever(format!("Erro: {erro}")),
                         }
                         fechar = true;

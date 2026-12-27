@@ -84,21 +84,8 @@ pub struct Salvamento {
 }
 
 /// A pasta de dados deste jogo: a mesma no editor e no build.
-/// `CHRONOS_DADOS` troca a pasta, para testes e capturas.
+/// `CHRONOS_DADOS` troca a pasta, para testes e capturas. Na Web vira prefixo no `localStorage`.
 pub fn pasta_de_dados(jogo: &str) -> Option<PathBuf> {
-    if let Some(pasta) = std::env::var_os("CHRONOS_DADOS") {
-        return Some(pasta.into());
-    }
-    let variavel = |nome: &str| {
-        std::env::var_os(nome)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let base = if cfg!(windows) {
-        variavel("APPDATA")
-    } else {
-        variavel("XDG_DATA_HOME").or_else(|| Some(crate::config::casa()?.join(".local/share")))
-    };
     let mut nome: String = jogo
         .chars()
         .map(|c| match c {
@@ -109,27 +96,98 @@ pub fn pasta_de_dados(jogo: &str) -> Option<PathBuf> {
     if nome.trim_matches(['.', ' ']).is_empty() {
         nome = "jogo".into();
     }
-    Some(base?.join("chronos-jogos").join(nome))
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(PathBuf::from(format!("chronos-web-{nome}")))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let base = bevy::android::ANDROID_APP
+            .get()
+            .and_then(|app| app.internal_data_path())?;
+        Some(base.join("chronos-jogos").join(nome))
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        if let Some(pasta) = std::env::var_os("CHRONOS_DADOS") {
+            return Some(pasta.into());
+        }
+        let variavel = |nome: &str| {
+            std::env::var_os(nome)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let base = if cfg!(windows) {
+            variavel("APPDATA")
+        } else {
+            variavel("XDG_DATA_HOME").or_else(|| Some(crate::config::casa()?.join(".local/share")))
+        };
+        Some(base?.join("chronos-jogos").join(nome))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn chave_web(caminho: &Path) -> String {
+    let texto = caminho.to_string_lossy().replace('\\', "/");
+    format!("chronos:{texto}")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn armazenamento_web() -> Result<web_sys::Storage, String> {
+    web_sys::window()
+        .ok_or_else(|| "sem janela do navegador".to_string())?
+        .local_storage()
+        .map_err(|_| "localStorage indisponível".to_string())?
+        .ok_or_else(|| "localStorage desabilitado".to_string())
+}
+
+/// Lê um texto salvo na pasta de dados (disco no desktop, `localStorage` na Web).
+pub fn ler_texto_salvo(caminho: &Path) -> Result<Option<String>, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = armazenamento_web()?;
+        storage
+            .get_item(&chave_web(caminho))
+            .map_err(|_| "erro ao ler localStorage".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match fs::read_to_string(caminho) {
+            Ok(texto) => Ok(Some(texto)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", caminho.display())),
+        }
+    }
 }
 
 /// Grava ao lado e troca de nome: se o jogo fechar no meio, o arquivo anterior
-/// continua inteiro.
+/// continua inteiro. Na Web grava no `localStorage`.
 pub fn gravar_inteiro(caminho: &Path, texto: &str) -> Result<(), String> {
-    let erro = |e: std::io::Error| e.to_string();
-    let pasta = caminho.parent().ok_or("caminho sem pasta")?;
-    fs::create_dir_all(pasta).map_err(erro)?;
-    let temporario = caminho.with_extension("tmp");
-    let mut arquivo = fs::File::create(&temporario).map_err(erro)?;
-    arquivo.write_all(texto.as_bytes()).map_err(erro)?;
-    arquivo.sync_all().map_err(erro)?;
-    drop(arquivo);
-    fs::rename(&temporario, caminho).map_err(erro)?;
-    // Garante a troca de nome no disco (no Windows não dá para abrir a pasta).
-    #[cfg(unix)]
-    fs::File::open(pasta)
-        .and_then(|p| p.sync_all())
-        .map_err(erro)?;
-    Ok(())
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = armazenamento_web()?;
+        storage
+            .set_item(&chave_web(caminho), texto)
+            .map_err(|_| "erro ao gravar no localStorage".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let erro = |e: std::io::Error| e.to_string();
+        let pasta = caminho.parent().ok_or("caminho sem pasta")?;
+        fs::create_dir_all(pasta).map_err(erro)?;
+        let temporario = caminho.with_extension("tmp");
+        let mut arquivo = fs::File::create(&temporario).map_err(erro)?;
+        arquivo.write_all(texto.as_bytes()).map_err(erro)?;
+        arquivo.sync_all().map_err(erro)?;
+        drop(arquivo);
+        fs::rename(&temporario, caminho).map_err(erro)?;
+        // Garante a troca de nome no disco (no Windows não dá para abrir a pasta).
+        #[cfg(unix)]
+        fs::File::open(pasta)
+            .and_then(|p| p.sync_all())
+            .map_err(erro)?;
+        Ok(())
+    }
 }
 
 pub fn arquivo_do_espaco(pasta: &Path, espaco: u32) -> PathBuf {
@@ -139,12 +197,11 @@ pub fn arquivo_do_espaco(pasta: &Path, espaco: u32) -> PathBuf {
 /// `None` sem arquivo; erro se ele existe e não dá para ler.
 pub fn ler(pasta: &Path, espaco: u32) -> Result<Option<Salvamento>, String> {
     let caminho = arquivo_do_espaco(pasta, espaco);
-    match fs::read_to_string(&caminho) {
-        Ok(texto) => ron::from_str(&texto)
+    match ler_texto_salvo(&caminho)? {
+        Some(texto) => ron::from_str(&texto)
             .map(Some)
             .map_err(|e| format!("{}: {e}", caminho.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", caminho.display())),
+        None => Ok(None),
     }
 }
 
@@ -270,7 +327,16 @@ impl Progresso {
             self.valores.clear();
             self.sujo = false;
         }
-        match fs::remove_file(arquivo_do_espaco(pasta, espaco)) {
+        let caminho = arquivo_do_espaco(pasta, espaco);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let storage = armazenamento_web()?;
+            storage
+                .remove_item(&chave_web(&caminho))
+                .map_err(|_| "erro ao apagar do localStorage".to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        match fs::remove_file(caminho) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }

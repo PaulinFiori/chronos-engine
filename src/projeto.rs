@@ -26,17 +26,27 @@ pub struct Projeto {
 
 impl Default for Projeto {
     fn default() -> Self {
-        // Um build usa os assets ao lado dele; o editor, os do repositório.
-        let raiz = crate::exportar::pasta_do_jogo()
-            .map(|pasta| pasta.join("assets"))
-            .or_else(|| ABERTO.get().cloned())
-            .or_else(|| std::env::var_os("CHRONOS_PROJETO").map(PathBuf::from))
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
-        Self { raiz }
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        {
+            Self {
+                raiz: PathBuf::from("assets"),
+            }
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            // Um build usa os assets ao lado dele; o editor, os do repositório.
+            let raiz = crate::exportar::pasta_do_jogo()
+                .map(|pasta| pasta.join("assets"))
+                .or_else(|| ABERTO.get().cloned())
+                .or_else(|| std::env::var_os("CHRONOS_PROJETO").map(PathBuf::from))
+                .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
+            Self { raiz }
+        }
     }
 }
 
 /// Abre a pasta de um projeto (a que tem `assets/`) no lugar da padrão.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn abrir_pasta(pasta: &Path) -> Result<(), String> {
     // Absoluto: o Bevy leria um caminho relativo a partir de outro lugar.
     // O `dunce` evita o `\\?\` do Windows, que não aceita `/` no caminho.
@@ -448,7 +458,7 @@ impl Default for Material {
 
 impl Material {
     pub fn ler(caminho: &Path) -> Result<Self, String> {
-        let texto = fs::read_to_string(caminho).map_err(|e| e.to_string())?;
+        let texto = crate::arquivos::ler_texto(caminho).map_err(|e| e.to_string())?;
         ron::from_str(&texto).map_err(|e| e.to_string())
     }
 
@@ -588,17 +598,22 @@ impl Projeto {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
         {
-            let glb = crate::obj::converter_para_glb(origem)?;
-            let pasta = self.raiz.join("modelos");
-            fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
-            let stem = origem.file_stem().ok_or("sem nome")?;
-            let destino = pasta.join(format!("{}.glb", stem.to_string_lossy()));
-            if destino.exists() {
-                return Err(format!("já existe: {}", self.relativo(&destino)));
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            return Err("importação de .obj não existe nesta plataforma".into());
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            {
+                let glb = crate::obj::converter_para_glb(origem)?;
+                let pasta = self.raiz.join("modelos");
+                fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+                let stem = origem.file_stem().ok_or("sem nome")?;
+                let destino = pasta.join(format!("{}.glb", stem.to_string_lossy()));
+                if destino.exists() {
+                    return Err(format!("já existe: {}", self.relativo(&destino)));
+                }
+                fs::write(&destino, glb).map_err(|e| e.to_string())?;
+                crate::vigia::anotar(&destino);
+                return Ok(destino);
             }
-            fs::write(&destino, glb).map_err(|e| e.to_string())?;
-            crate::vigia::anotar(&destino);
-            return Ok(destino);
         }
         let usados = arquivos_do_modelo(origem)?;
         let nome = origem.file_name().ok_or("sem nome")?;

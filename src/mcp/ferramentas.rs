@@ -23,12 +23,13 @@ pub struct Contexto<'a> {
 }
 
 /// As que alteram, e se excluem ou substituem algo.
-const QUE_ALTERAM: [(&str, bool); 19] = [
+const QUE_ALTERAM: [(&str, bool); 20] = [
     ("editar_terreno", true),
     ("editar_vegetacao", true),
     ("editar_mapa", true),
     ("calcular_luz", true),
     ("executar_extensao", true),
+    ("exportar_jogo", true),
     ("configurar_projeto", true),
     ("criar_objeto", false),
     ("mudar_objeto", true),
@@ -233,6 +234,8 @@ pub fn lista() -> Vec<Value> {
              substituída inteira. Um passo do desfazer.",
             json!({
                 "nome": texto("nome do jogo"),
+                "icone": texto("caminho da imagem de ícone relativa a assets/ (ex.: imagens/icone.png); vazio usa o padrão"),
+                "orientacao_android": texto("orientação da tela no Android: \"Horizontal\" (padrão), \"Vertical\" ou \"Livre\""),
                 "modo_2d": booleano("projeto 2D (câmera ortográfica, vista e física no plano XY)"),
                 "idioma_padrao": texto("código do idioma padrão em idiomas/<codigo>.ron (ex.: pt-BR)"),
                 "cena_inicial": texto("por exemplo cenas/menu.ron"),
@@ -316,6 +319,16 @@ pub fn lista() -> Vec<Value> {
                 "arquivo": texto("caminho relativo a assets/, ex.: extensoes/ferramenta.rhai"),
                 "acao": texto("id da ação declarada em extensao()"),
                 "ids": { "type": "array", "items": { "type": "integer" }, "description": "ids dos objetos passados em cena.selecionados (opcional)" },
+            }),
+        ),
+        ferramenta(
+            "exportar_jogo",
+            "Gera o build do jogo em segundo plano, sempre dentro de build/ do projeto, usando \
+             o modelo padrão da versão (ou compilando pelo código-fonte). Acompanhe o andamento e \
+             erros em `estado`, no campo build. Não entra no desfazer.",
+            json!({
+                "plataforma": texto("\"nativo\" (padrão), \"windows\", \"web\" ou \"android\""),
+                "pasta": texto("nome simples da subpasta dentro de build/ (opcional)"),
             }),
         ),
         ferramenta(

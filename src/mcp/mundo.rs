@@ -270,6 +270,31 @@ fn estado(world: &mut World) -> Value {
             }))
             .collect::<Vec<_>>());
     }
+    if let Some(mut build) = world.get_resource_mut::<crate::exportar::EstadoDoBuild>() {
+        build.atualizar();
+        if let Some(reg) = build.ultimo() {
+            let mut info = json!({
+                "plataforma": reg.plataforma.chave(),
+                "destino": reg.destino_exibicao,
+            });
+            match &reg.situacao {
+                crate::exportar::SituacaoDoBuild::EmAndamento => {
+                    info["estado"] = json!("em_andamento");
+                }
+                crate::exportar::SituacaoDoBuild::Concluido(exe) => {
+                    info["estado"] = json!("concluido");
+                    if let Some(nome) = exe.file_name().and_then(|n| n.to_str()) {
+                        info["executavel"] = json!(format!("{}/{nome}", reg.destino_exibicao));
+                    }
+                }
+                crate::exportar::SituacaoDoBuild::Erro(erro) => {
+                    info["estado"] = json!("erro");
+                    info["erro"] = json!(erro);
+                }
+            }
+            saida["build"] = info;
+        }
+    }
     saida
 }
 

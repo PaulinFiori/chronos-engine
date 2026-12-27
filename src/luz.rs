@@ -242,7 +242,7 @@ fn media(raiz: &Path, arquivo: &str, guardadas: &mut HashMap<String, Vec3>) -> V
         return Vec3::ONE;
     }
     *guardadas.entry(arquivo.to_string()).or_insert_with(|| {
-        let Ok(imagem) = image::open(raiz.join(arquivo)) else {
+        let Ok(imagem) = crate::arquivos::ler_imagem(&raiz.join(arquivo)) else {
             return Vec3::ONE;
         };
         let pequena = imagem.thumbnail(32, 32).to_rgb8();
@@ -452,6 +452,7 @@ fn lampadas(objetos: &DadosDaLuz) -> Vec<Lampada> {
         .collect()
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn gravar_atlas(
     raiz: &Path,
     cena: &str,
@@ -548,41 +549,50 @@ fn atender(
         console.escrever("A luz se calcula com o jogo parado, um cálculo por vez.");
         return;
     }
-    let qualidade = luz.qualidade;
-    let (superficies, donos) = reunir(&entradas, qualidade.pontos_por_metro);
-    if superficies.iter().all(|s| s.lados == UVec2::ZERO) {
-        console.escrever("Não há objeto parado para receber luz.");
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    {
+        let _ = (&entradas, projeto, cena);
+        console.escrever("Cálculo de luz não existe nesta plataforma.");
         return;
     }
-    let lampadas = lampadas(&entradas.objetos);
-    let camera = entradas.objetos.iter().find(|o| *o.3 == Tipo::Camera);
-    let ceu = match visual::luz_do_ceu(camera.and_then(|c| c.9), projeto) {
-        Ok(ceu) => ceu,
-        Err(erro) => {
-            console.escrever(format!("Erro no céu: {erro}"));
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        let qualidade = luz.qualidade;
+        let (superficies, donos) = reunir(&entradas, qualidade.pontos_por_metro);
+        if superficies.iter().all(|s| s.lados == UVec2::ZERO) {
+            console.escrever("Não há objeto parado para receber luz.");
             return;
         }
-    };
-    let (feito, total) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (raiz, nome) = (projeto.raiz.clone(), cena.clone());
-    let (f, t) = (feito.clone(), total.clone());
-    let tarefa = std::thread::spawn(move || {
-        let ajustes = Ajustes {
-            amostras: qualidade.amostras,
-            rebotes: qualidade.rebotes,
+        let lampadas = lampadas(&entradas.objetos);
+        let camera = entradas.objetos.iter().find(|o| *o.3 == Tipo::Camera);
+        let ceu = match visual::luz_do_ceu(camera.and_then(|c| c.9), projeto) {
+            Ok(ceu) => ceu,
+            Err(erro) => {
+                console.escrever(format!("Erro no céu: {erro}"));
+                return;
+            }
         };
-        let atlas = assar::calcular(&superficies, &lampadas, ceu.as_ref(), ajustes, &f, &t)
-            .ok_or("não cabe num atlas de 4096: use menos pontos por metro")?;
-        let lados: Vec<UVec2> = superficies.iter().map(|s| s.lados).collect();
-        gravar_atlas(&raiz, &nome, &atlas, donos, &lados, qualidade)
-    });
-    console.escrever(format!("Calculando a luz de {cena}…"));
-    luz.assando = Some(Assando {
-        cena,
-        tarefa,
-        feito,
-        total,
-    });
+        let (feito, total) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (raiz, nome) = (projeto.raiz.clone(), cena.clone());
+        let (f, t) = (feito.clone(), total.clone());
+        let tarefa = std::thread::spawn(move || {
+            let ajustes = Ajustes {
+                amostras: qualidade.amostras,
+                rebotes: qualidade.rebotes,
+            };
+            let atlas = assar::calcular(&superficies, &lampadas, ceu.as_ref(), ajustes, &f, &t)
+                .ok_or("não cabe num atlas de 4096: use menos pontos por metro")?;
+            let lados: Vec<UVec2> = superficies.iter().map(|s| s.lados).collect();
+            gravar_atlas(&raiz, &nome, &atlas, donos, &lados, qualidade)
+        });
+        console.escrever(format!("Calculando a luz de {cena}…"));
+        luz.assando = Some(Assando {
+            cena,
+            tarefa,
+            feito,
+            total,
+        });
+    }
 }
 
 fn ler_atlas(
@@ -591,7 +601,7 @@ fn ler_atlas(
     imagens: &mut Assets<Image>,
 ) -> Option<(Handle<Image>, Indice)> {
     let (indice, imagem) = arquivos(raiz, cena);
-    let texto = std::fs::read_to_string(&indice).ok()?;
+    let texto = crate::arquivos::ler_texto(&indice).ok()?;
     let indice: Indice = match ron::from_str(&texto) {
         Ok(indice) => indice,
         Err(erro) => {
@@ -599,7 +609,7 @@ fn ler_atlas(
             return None;
         }
     };
-    let pontos = image::open(&imagem).ok()?.to_rgb32f();
+    let pontos = crate::arquivos::ler_imagem(&imagem).ok()?.to_rgb32f();
     let mut dados = Vec::with_capacity(pontos.len() / 3 * 8);
     for p in pontos.pixels() {
         for v in [p.0[0], p.0[1], p.0[2], 1.0] {

@@ -58,7 +58,8 @@ fn panorama(arquivo: &str, projeto: &Projeto) -> Result<Rgb32FImage, String> {
     if arquivo.is_empty() {
         return Err("escolha a imagem do céu".into());
     }
-    let imagem = image::open(projeto.raiz.join(arquivo)).map_err(|e| format!("{arquivo}: {e}"))?;
+    let imagem = crate::arquivos::ler_imagem(&projeto.raiz.join(arquivo))
+        .map_err(|e| format!("{arquivo}: {e}"))?;
     // O `.hdr` já vem em luz linear; o `.png`, em sRGB.
     let linear_ja = arquivo.to_lowercase().ends_with(".hdr");
     let mut rgb = imagem.to_rgb32f();

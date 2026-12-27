@@ -368,18 +368,21 @@ struct Controles<'w, 's> {
 }
 
 impl Controles<'_, '_> {
+    /// Canto superior esquerdo da vista do jogo na janela.
+    fn canto_da_vista(&self) -> Vec2 {
+        self.cameras
+            .iter()
+            .next()
+            .and_then(Camera::logical_viewport_rect)
+            .map_or(Vec2::ZERO, |r| r.min)
+    }
+
     /// Onde o ponteiro está dentro da vista do jogo, em pixels.
     fn posicao_do_mouse(&self) -> Vec2 {
         let Some(ponteiro) = self.janela.iter().next().and_then(Window::cursor_position) else {
             return Vec2::ZERO;
         };
-        let canto = self
-            .cameras
-            .iter()
-            .next()
-            .and_then(Camera::logical_viewport_rect)
-            .map_or(Vec2::ZERO, |r| r.min);
-        ponteiro - canto
+        ponteiro - self.canto_da_vista()
     }
 }
 
@@ -399,7 +402,7 @@ fn simular(
     if !jogo.deve_avancar() {
         return;
     }
-    let inicio_scripts = std::time::Instant::now();
+    let inicio_scripts = bevy::platform::time::Instant::now();
     jogo.quadros_pedidos = jogo.quadros_pedidos.saturating_sub(1);
     jogo.passos += 1;
     if std::mem::take(&mut jogo.comecou) {
@@ -474,11 +477,37 @@ fn simular(
     } else {
         default()
     };
+    let canto = controles.canto_da_vista();
+    let tamanho_vista = jogo
+        .area_do_jogo
+        .map(|r| r.size())
+        .or_else(|| controles.janela.iter().next().map(Window::size))
+        .unwrap_or(Vec2::ONE)
+        .max(Vec2::ONE);
+    let toques_na_vista: Vec<crate::entrada::Toque> = if mouse_livre {
+        controles
+            .mouse
+            .toques
+            .iter()
+            .copied()
+            .map(|mut t| {
+                t.posicao -= canto;
+                t.normalizado = Vec2::new(
+                    (t.posicao.x / tamanho_vista.x).clamp(0.0, 1.0),
+                    (t.posicao.y / tamanho_vista.y).clamp(0.0, 1.0),
+                );
+                t
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let comandos = Comandos {
         entradas: &controles.entradas,
         teclado: jogo.teclado_livre || travado,
         botoes: mouse_livre,
         mouse,
+        toques: &toques_na_vista,
         acoes: match &controles.opcoes {
             // As teclas que o jogador trocou valem por cima do projeto.
             Some(opcoes) if !opcoes.acoes.is_empty() => &opcoes.acoes,
@@ -1518,7 +1547,8 @@ pub fn preparar_passo_de_teste(world: &mut World) {
 
 fn ler_proxima(projeto: &Projeto, arquivo: &str) -> Result<cena::Cena, String> {
     let caminho = projeto.raiz.join(arquivo);
-    if !caminho.is_file() {
+    // Na Web e no Android a cena está no `assets.pak`, não no disco.
+    if !crate::arquivos::existe_arquivo(&caminho) {
         return Err("a cena não existe".into());
     }
     cena::ler(&caminho)

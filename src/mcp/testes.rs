@@ -107,6 +107,7 @@ impl Teste {
         mundo.init_resource::<Console>();
         mundo.init_resource::<Historico>();
         mundo.init_resource::<VersaoDosMateriais>();
+        mundo.init_resource::<crate::exportar::EstadoDoBuild>();
         let mut mcp = Mcp::novo(None);
         mcp.acesso.porta = 0;
         mcp.ligar(&projeto);
@@ -380,7 +381,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(nomes.len(), 28);
+    assert_eq!(nomes.len(), 29);
     for ferramenta in r["result"]["tools"].as_array().unwrap() {
         let nome = ferramenta["name"].as_str().unwrap();
         let anotacoes = &ferramenta["annotations"];
@@ -405,6 +406,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
             "editar_mapa",
             "calcular_luz",
             "executar_extensao",
+            "exportar_jogo",
             "parar",
         ];
         assert_eq!(le, !altera.contains(&nome), "{nome}");

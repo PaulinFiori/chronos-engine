@@ -58,5 +58,6 @@
         ),
     ],
     modo_2d: true,
-    versao_do_editor: "0.7.0",
+    icone: "imagens/icone.png",
+    versao_do_editor: "0.8.0",
 )

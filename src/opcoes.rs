@@ -153,7 +153,7 @@ impl Opcoes {
         let texto = self
             .pasta
             .as_ref()
-            .and_then(|p| std::fs::read_to_string(p.join(ARQUIVO)).ok());
+            .and_then(|p| salvar::ler_texto_salvo(&p.join(ARQUIVO)).ok().flatten());
         self.escolhas = texto
             .and_then(|t| ron::from_str(&t).map_err(|e| warn!("{ARQUIVO}: {e}")).ok())
             .unwrap_or_default();

@@ -1,0 +1,376 @@
+//! Chronos Engine: carrega a cena de um arquivo e abre o editor por cima.
+// Na Web e no Android só o runtime do jogo é compilado (sem editor/MCP).
+#![cfg_attr(
+    any(target_arch = "wasm32", target_os = "android"),
+    allow(dead_code, unused_imports)
+)]
+
+mod acoes;
+mod animacao;
+mod arquivos;
+mod audio;
+mod cena;
+mod config;
+mod console;
+mod cursor;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod editor;
+mod entrada;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod exportar;
+mod fisica;
+mod guardados;
+mod idioma;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod inicio;
+mod jogo;
+mod logica;
+mod luz;
+mod mapa;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod mcp;
+mod navegacao;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod obj;
+mod opcoes;
+mod parentesco;
+mod particulas;
+mod projeto;
+mod registro;
+mod salvar;
+mod scripts;
+mod sprite;
+mod terreno;
+#[cfg(test)]
+mod testes_menus;
+mod trechos;
+mod ui;
+mod vegetacao;
+mod vibracao;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod vigia;
+mod visual;
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+mod vigia {
+    use bevy::prelude::Message;
+    use std::path::PathBuf;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Mudanca {
+        Mudou,
+        Excluido,
+    }
+
+    #[derive(Message, Debug, Clone)]
+    pub struct MudouFora {
+        pub caminho: PathBuf,
+        pub mudanca: Mudanca,
+    }
+
+    pub fn anotar(_: &std::path::Path) {}
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+mod inicio {
+    pub const VERSAO: &str = env!("CARGO_PKG_VERSION");
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use std::{path::PathBuf, process::ExitCode};
+
+use animacao::AnimacaoPlugin;
+use audio::SomPlugin;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::{prelude::*, window::WindowMode};
+use cena::{CenaPlugin, DadosDaCena, capturar};
+use config::ConfigDoProjeto;
+use cursor::CursorPlugin;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use editor::EditorPlugin;
+use fisica::FisicaPlugin;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use inicio::Comando;
+use jogo::{Jogo, JogoPlugin};
+use luz::LuzPlugin;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use mcp::McpPlugin;
+use navegacao::NavegacaoPlugin;
+use opcoes::OpcoesPlugin;
+use particulas::ParticulasPlugin;
+use projeto::Projeto;
+use registro::RegistroPlugin;
+use terreno::TerrenoPlugin;
+use trechos::TrechosPlugin;
+use ui::InterfacePlugin;
+use vegetacao::VegetacaoPlugin;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use vigia::VigiaPlugin;
+use visual::VisualPlugin;
+
+/// Ponto de entrada no desktop (Linux e Windows).
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn principal() -> ExitCode {
+    match preparar() {
+        Ok(true) => rodar(),
+        Ok(false) => {}
+        Err(erro) => {
+            eprintln!("Erro: {erro}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Ponto de entrada Web: recebe o `assets.pak` baixado pelo `index.html` e abre o jogo.
+#[cfg(target_arch = "wasm32")]
+pub fn iniciar_web(pacote: &[u8]) -> Result<(), String> {
+    arquivos::instalar_pacote(pacote)?;
+    rodar();
+    Ok(())
+}
+
+/// Ponto de entrada Android (`NativeActivity`, via `#[bevy_main]`).
+#[cfg(target_os = "android")]
+#[bevy_main]
+fn main() {
+    if let Err(erro) = carregar_pacote_android() {
+        error!("Falha ao ler assets.pak no Android: {erro}");
+    }
+    rodar();
+}
+
+#[cfg(target_os = "android")]
+fn carregar_pacote_android() -> Result<(), String> {
+    let app = bevy::android::ANDROID_APP
+        .get()
+        .ok_or("ANDROID_APP não inicializado")?;
+    let nome = std::ffi::CString::new("assets.pak").map_err(|e| e.to_string())?;
+    let mut ativo = app
+        .asset_manager()
+        .open(&nome)
+        .ok_or("assets.pak não encontrado no APK")?;
+    let bytes = ativo.buffer().map_err(|e| e.to_string())?;
+    arquivos::instalar_pacote(bytes)
+}
+
+/// No Windows release (`windows_subsystem = "windows"`), um comando no terminal
+/// (como `--versao`) precisa se anexar ao console pai quando stdout não veio
+/// redirecionado por pipe (como no Hub). Sem argumentos ou no jogo exportado,
+/// nunca anexa nem abre console.
+#[cfg(all(windows, not(debug_assertions)))]
+fn anexar_console_se_preciso() {
+    if std::env::args_os().len() <= 1 {
+        return;
+    }
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    unsafe {
+        let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+        if stdout == 0 || stdout == -1 {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+/// Atende a linha de comando. Devolve se é para abrir a janela.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn preparar() -> Result<bool, String> {
+    // O jogo exportado não tem comandos: ignora o que vier.
+    if exportar::pasta_do_jogo().is_some() {
+        return Ok(true);
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    anexar_console_se_preciso();
+    match inicio::interpretar(std::env::args().skip(1))? {
+        Comando::Editor { projeto: None } => return Ok(true),
+        Comando::Editor {
+            projeto: Some(pasta),
+        } => {
+            projeto::abrir_pasta(&pasta)?;
+            let aberto = Projeto::default();
+            if let Err(erro) = ConfigDoProjeto::registrar_versao(&aberto, inicio::VERSAO) {
+                eprintln!("Aviso: versão do editor não anotada no projeto: {erro}");
+            }
+            return Ok(true);
+        }
+        Comando::Versao => println!("{}", inicio::VERSAO),
+        Comando::NovoProjeto {
+            pasta,
+            nome,
+            modo_2d,
+        } => projeto::criar_projeto(&pasta, nome.as_deref(), modo_2d)?,
+        Comando::Instalar(destino) => {
+            let atual = std::env::current_exe().map_err(|e| e.to_string())?;
+            let pasta = inicio::instalar(&atual, &destino)?;
+            println!("Editor instalado em {}", pasta.display());
+        }
+    }
+    Ok(false)
+}
+
+fn rodar() {
+    // Ao lado de um build há o marcador: abre o jogo, sem editor. Na Web e Android é sempre jogo.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    let e_jogo = true;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    let e_jogo = exportar::pasta_do_jogo().is_some();
+    let config = ConfigDoProjeto::carregar(&Projeto::default());
+    #[cfg(target_arch = "wasm32")]
+    let janela = Window {
+        title: config.nome.clone(),
+        canvas: Some("#chronos-canvas".into()),
+        fit_canvas_to_parent: true,
+        prevent_default_event_handling: true,
+        ..default()
+    };
+    #[cfg(target_os = "android")]
+    let janela = Window {
+        title: config.nome.clone(),
+        resizable: false,
+        mode: WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+        ..default()
+    };
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    let janela = if e_jogo {
+        Window {
+            title: config.nome.clone(),
+            resolution: (config.largura, config.altura).into(),
+            mode: if config.tela_cheia {
+                WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+            } else {
+                WindowMode::Windowed
+            },
+            ..default()
+        }
+    } else {
+        Window {
+            title: format!("{} - Chronos Engine", config.nome),
+            ..default()
+        }
+    };
+
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    let asset_plugin = AssetPlugin {
+        file_path: "assets".into(),
+        meta_check: bevy::asset::AssetMetaCheck::Never,
+        ..default()
+    };
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    let asset_plugin = AssetPlugin {
+        file_path: Projeto::default().raiz.to_string_lossy().into_owned(),
+        ..default()
+    };
+
+    let mut app = App::new();
+    app.insert_resource(config)
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(janela),
+                    ..default()
+                })
+                // Os modelos são lidos da pasta do projeto, como o resto.
+                .set(asset_plugin),
+        )
+        .add_plugins((
+            CenaPlugin,
+            JogoPlugin,
+            CursorPlugin,
+            FisicaPlugin,
+            SomPlugin,
+            AnimacaoPlugin,
+            ParticulasPlugin,
+            NavegacaoPlugin,
+            InterfacePlugin,
+            RegistroPlugin,
+            OpcoesPlugin { janela: e_jogo },
+            VisualPlugin,
+        ))
+        // O mundo: o Bevy aceita no máximo 15 plugins por vez.
+        .add_plugins((
+            TerrenoPlugin,
+            VegetacaoPlugin,
+            TrechosPlugin,
+            LuzPlugin,
+            sprite::SpritePlugin,
+            mapa::MapaPlugin,
+            idioma::IdiomaPlugin,
+        ));
+    if e_jogo {
+        app.add_systems(Update, (comecar_o_jogo, medir_a_vista, sair_do_jogo));
+    } else {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        app.add_plugins((EditorPlugin, McpPlugin, VigiaPlugin));
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if std::env::var_os("CHRONOS_CONTROLE").is_some() {
+        app.add_systems(First, entrada::controles_de_mentira);
+    }
+
+    // `CHRONOS_SCREENSHOT=cena.png cargo run` salva uma imagem e fecha.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if let Some(caminho) = std::env::var_os("CHRONOS_SCREENSHOT") {
+        app.insert_resource(Captura(caminho.into()))
+            .add_systems(Update, capturar_e_sair);
+    }
+
+    app.run();
+}
+
+/// No build, dá Play assim que a cena inicial carrega.
+fn comecar_o_jogo(mut jogo: ResMut<Jogo>, objetos: DadosDaCena) {
+    if jogo.rodando() {
+        return;
+    }
+    let cena = capturar(&objetos);
+    if !cena.0.is_empty() {
+        jogo.teclado_livre = true;
+        jogo.mouse_livre = true;
+        jogo.iniciar(cena);
+    }
+}
+
+/// No build a vista do jogo é a janela inteira.
+fn medir_a_vista(mut jogo: ResMut<Jogo>, janela: Single<&Window>) {
+    jogo.area_do_jogo = Some(Rect::from_corners(Vec2::ZERO, janela.size()));
+}
+
+/// O "Sair" do jogo fecha o programa.
+fn sair_do_jogo(jogo: Res<Jogo>, mut sair: MessageWriter<AppExit>) {
+    if jogo.quer_sair {
+        sair.write(AppExit::Success);
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[derive(Resource)]
+struct Captura(PathBuf);
+
+/// Espera a cena carregar, tira a captura e fecha quando o arquivo existir.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn capturar_e_sair(
+    mut commands: Commands,
+    captura: Res<Captura>,
+    mut quadro: Local<u32>,
+    mut sair: MessageWriter<AppExit>,
+) {
+    *quadro += 1;
+    if *quadro == 180 {
+        let _ = std::fs::remove_file(&captura.0);
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(captura.0.clone()));
+    } else if *quadro > 210 && captura.0.exists() {
+        sair.write(AppExit::Success);
+    } else if *quadro > 600 {
+        error!("a captura não foi salva em {}", captura.0.display());
+        sair.write(AppExit::error());
+    }
+}

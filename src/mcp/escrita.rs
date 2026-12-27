@@ -86,6 +86,7 @@ pub fn executar(world: &mut World, nome: &str, argumentos: &Value) -> Result<Val
         "editar_mapa" => cenario::editar_mapa(world, argumentos),
         "calcular_luz" => cenario::calcular_luz(world, argumentos),
         "executar_extensao" => executar_extensao(world, argumentos),
+        "exportar_jogo" => exportar_jogo(world, argumentos),
         _ => Err(format!("ferramenta desconhecida: {nome}")),
     }
 }
@@ -1196,6 +1197,7 @@ fn conferir_config(projeto: &Projeto, c: &ConfigDoProjeto) -> Result<(), String>
         existente(projeto, script, Item::Script)?;
     }
     imagem_de_fundo(projeto, &c.carregamento.imagem)?;
+    imagem_de_fundo(projeto, &c.icone)?;
     if !(320..=7680).contains(&c.largura) || !(240..=4320).contains(&c.altura) {
         return Err("a janela vai de 320x240 a 7680x4320".into());
     }
@@ -1331,5 +1333,59 @@ fn executar_extensao(world: &mut World, argumentos: &Argumentos) -> Result<Value
     Ok(json!({
         "mudou": res.mudou,
         "mensagens": res.mensagens,
+    }))
+}
+
+fn exportar_jogo(world: &mut World, argumentos: &Argumentos) -> Result<Value, String> {
+    so_estes(argumentos, &["plataforma", "pasta"])?;
+    let plataforma = match argumentos.get("plataforma") {
+        None | Some(Value::Null) => crate::exportar::Plataforma::EsteSistema,
+        Some(Value::String(s)) => crate::exportar::Plataforma::de_chave(s)?,
+        _ => {
+            return Err(
+                "\"plataforma\" precisa ser \"nativo\", \"windows\", \"web\" ou \"android\"".into(),
+            );
+        }
+    };
+    let pasta = match argumentos.get("pasta") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => return Err("\"pasta\" precisa ser um texto simples".into()),
+    };
+    let cena_atual = retrato(world)?.0;
+    let salva = world.resource::<ArquivoDaCena>().salvo.as_ref() == Some(&cena_atual.cena());
+    if !salva {
+        return Err("salve a cena antes de exportar (use salvar_cena)".into());
+    }
+    let projeto = world.resource::<Projeto>().clone();
+    let config = world.resource::<ConfigDoProjeto>().clone();
+    if !projeto.raiz.join(&config.cena_inicial).is_file() {
+        return Err("a cena inicial configurada em projeto.ron não existe".into());
+    }
+    let (destino, exibicao) =
+        crate::exportar::destino_mcp(&projeto.raiz, plataforma, &config.nome, pasta)?;
+    {
+        let mut build = world
+            .get_resource_mut::<crate::exportar::EstadoDoBuild>()
+            .ok_or("este editor não tem suporte a build")?;
+        build.iniciar(
+            projeto.raiz,
+            destino,
+            exibicao.clone(),
+            config.nome,
+            config.icone,
+            config.orientacao_android,
+            plataforma,
+            None,
+        )?;
+    }
+    avisar(
+        world,
+        format!("iniciou build ({}) em {exibicao}.", plataforma.rotulo()),
+    );
+    Ok(json!({
+        "estado": "em_andamento",
+        "plataforma": plataforma.chave(),
+        "destino": exibicao,
     }))
 }

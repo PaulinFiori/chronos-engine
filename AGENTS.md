@@ -34,7 +34,8 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 
 | Arquivo | Responsabilidade |
 |---|---|
-| `src/main.rs` | Linha de comando, monta o app e a captura de tela automática |
+| `src/main.rs` | Executável desktop e ponto de entrada Web (`iniciar_jogo`) |
+| `src/lib.rs` | Monta o app (desktop, Web e Android `#[bevy_main]`) e captura de tela automática |
 | `src/inicio.rs` | Argumentos da linha de comando e instalação do editor |
 | `hub/src/main.rs` | Chronos Hub: telas Projetos e Editores (usa o `tema.rs` do editor) |
 | `hub/src/dados.rs` | Listas do Hub e chamadas ao editor, sem interface |
@@ -75,7 +76,8 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/animacao/propria.rs` | Animações de quadros-chave feitas no editor |
 | `src/animacao/raiz.rs` | Movimento da raiz, lido do glTF |
 | `src/config.rs` | Configurações do projeto e preferências do editor |
-| `src/exportar.rs` | Build do jogo (release + assets) |
+| `src/arquivos.rs` | Leitura unificada de `assets/` (disco no desktop, `assets.pak` `CPAK` na Web e Android) |
+| `src/exportar.rs` | Build do jogo (nativo, Windows via `cargo-xwin`/modelo `.exe`, Web via `wasm32`/`wasm-bindgen`/modelo Web, Android APK via `cargo-ndk` + Android SDK/modelo `.so`) e `EstadoDoBuild` |
 | `src/acoes.rs` | Ações prontas dos eventos e a visibilidade dos objetos |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
 | `src/scripts.rs` | Motor Rhai, o que os scripts enxergam, timers e gravação do depurador |
@@ -164,13 +166,14 @@ assets/vegetacao/*.ron    espécies e mudas de uma Vegetação
 assets/mapas/*.ron        grade, paleta/folha e blocos de um Mapa de blocos 2D
 assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
 assets/modelos/           modelos `.glb`/`.gltf` (`.obj` é convertido para `.glb` ao importar)
-assets/projeto.ron        nome, cena inicial, modo_2d, idioma_padrao, gravidade, janela, mapa de entrada,
-                          scripts globais, eventos declarados e versão do editor
+assets/projeto.ron        nome, cena inicial, modo_2d, icone, orientacao_android, idioma_padrao,
+                          gravidade, janela, mapa de entrada, scripts globais, eventos declarados
+                          e versão do editor
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
 testes/2d                 câmera ortográfica, sprites em camadas, animação por folha,
-                          tilemap, física 2D e gatilho, sem script; as imagens saem
-                          de `ferramentas/sprites_de_teste.py`
+                          tilemap, física 2D e gatilho; `heroi.rhai` anda e pula;
+                          as imagens saem de `ferramentas/sprites_de_teste.py`
 testes/animacao/          projeto de demonstração da animação (`cargo run --
                           --projeto testes/animacao`); o `boneco.glb` dele sai de
                           `ferramentas/boneco_de_teste.py`, no Blender
@@ -288,8 +291,41 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 - Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem
   o editor, lê os `assets/` vizinhos e dá Play. Nada do jogo pode depender do
   editor. As preferências ficam em `~/.config/chronos-engine/`.
-- O editor instalado não depende do código-fonte: no build ele copia a si mesmo.
-  Só o executável dentro de `target/` roda o `cargo build --release`.
+- O editor instalado não depende do código-fonte: no build para o próprio sistema
+  ele copia a si mesmo. Para exportar para Windows a partir do Linux, o editor
+  nunca copia o binário Linux: usa um modelo `.exe` validado pela mesma versão
+  (`editor.ron` + `chronos_engine.exe` de `chronos-editor-<versão>-windows-x86_64.tar.gz`
+  em `~/.config/chronos-engine/modelos/<versão>/windows-x86_64/`, ou escolhido na
+  janela Build) ou, quando rodando dentro de `target/`, compila com
+  `cargo xwin build --release --target x86_64-pc-windows-msvc` (saída em
+  `target/x86_64-pc-windows-msvc/release/chronos_engine.exe`). No Windows em
+  release (`windows_subsystem = "windows"`), o jogo não abre console e comandos
+  de terminal (`--versao`, etc.) anexam ao console pai só se stdout não vier
+  redirecionado.
+- Para exportar para **Web** (`Plataforma::Web`, `wasm32-unknown-unknown`), só o
+  runtime do jogo é compilado (sem editor, MCP nem vigia). O build gera
+  `index.html`, `chronos_jogo.js`, `chronos_jogo_bg.wasm`, `assets.pak` (formato
+  `CPAK`, lido via `arquivos.rs`), `assets/` e o marcador `chronos_jogo`. Pelo
+  código-fonte usa `cargo build --release --target wasm32-unknown-unknown` com
+  `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'` e `wasm-bindgen --target web`
+  (`0.2.131`); no editor instalado usa um modelo Web validado da mesma versão em
+  `~/.config/chronos-engine/modelos/<versão>/web/`. Salvamentos e opções na Web
+  vão para `localStorage`; sirva a pasta via HTTP (ex.: `python3 -m http.server`).
+- Para exportar para **Android** (`Plataforma::Android`, `aarch64-linux-android`),
+  só o runtime do jogo é compilado como `cdylib` (`libchronos_engine.so`) via
+  `cargo ndk -t arm64-v8a --platform 26 rustc --lib --release --crate-type cdylib`
+  (ou lido de um modelo `.so` ARM64 validado em
+  `~/.config/chronos-engine/modelos/<versão>/android/`). O APK (`NativeActivity`,
+  API mínima 26, sem Gradle) é montado com `aapt2`, `zip`/`jar` (`-0` sem
+  compressão para o `.so`), `zipalign -p 4` e assinado em debug com `apksigner`
+  + `keytool` (`~/.config/chronos-engine/android-debug.keystore`), empacotando
+  `assets/` e `assets/assets.pak` (lido pelo `AssetManager` no `#[bevy_main]`).
+  Abre em tela cheia (`Theme.NoTitleBar.Fullscreen`) na orientação definida em
+  `orientacao_android` (`Horizontal` padrão, `Vertical` ou `Livre`) e compila
+  os mipmaps do ícone configurado em `icone` (em `Configurações do projeto`).
+  Salvamentos e opções vão para `internal_data_path()`. Toques na tela acionam
+  botões/barras/listas nos menus e chegam aos scripts em `jogo.toques` (com
+  `nx`/`ny` normalizados de 0 a 1).
 - O Hub não usa código da engine: cria projetos e lê versões chamando o editor.
   Abrir com `--projeto` grava `versao_do_editor` no `projeto.ron`. A lista dele
   fica em `~/.config/chronos-engine/hub.ron`.
@@ -746,7 +782,10 @@ Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
 `escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena`,
 `salvar_cena`, `configurar_projeto`, `editar_terreno`,
-`editar_vegetacao`, `editar_mapa` e `calcular_luz` (este não entra no desfazer).
+`editar_vegetacao`, `editar_mapa`, `executar_extensao`, `calcular_luz` e
+`exportar_jogo` (os dois últimos rodam em segundo plano, sem entrar no desfazer;
+`exportar_jogo` grava só dentro de `build/` do projeto usando o modelo padrão ou
+compilação pelo código-fonte e reporta andamento/erro em `estado.build`).
 
 Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
 
@@ -843,6 +882,10 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
   esquerda direita` (os números em `jogo.tecla["1"]`).
 - `jogo.mouse`: `x`, `y` (na vista do jogo), `dx`, `dy`, `rolagem`, `esquerdo`,
   `direito`, `meio`.
+- `jogo.toques`: lista dos toques ativos ou recém-soltos na tela (celular /
+  touchscreen), cada um com `id`, `x`, `y` (em pixels na vista), `nx`, `ny`
+  (normalizados de 0 a 1 na tela), `dx`, `dy`, `comecou` e `terminou`. Toques
+  também acionam botões, barras e listas dos menus.
 - `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` e
   `jogo.soltou_acao.pular`: ações do mapa de entrada (Arquivo > Configurações do
   projeto). Valem no teclado, no mouse e no controle.

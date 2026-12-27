@@ -60,10 +60,15 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Interface do jogo**: Canvas, imagens e textos.
 - **Acesso para IAs (MCP)**: uma IA lê o projeto, edita a cena e os scripts e
   controla o Play, com a sua permissão. Ainda não faz tudo o que o editor faz.
-- **Build do jogo** em um executável com os `assets/`.
+- **Build do jogo** para o sistema atual, **Windows (x86_64)** a partir do Linux
+  (via `cargo-xwin` ou modelo `.exe` dos Releases), **Web (WASM)** (`index.html`,
+  WebAssembly e `assets.pak`) e **Android (APK ARM64)** (`NativeActivity` em
+  tela cheia com orientação configurável, ícone do projeto em `Configurações do
+  projeto`, `cargo-ndk` + Android SDK/NDK ou modelo `.so`, suporte a toque nos
+  menus e `jogo.toques`; todas acessíveis também pelo MCP `exportar_jogo`).
 - **Chronos Hub** para organizar projetos e versões do editor.
 
-O que ainda falta (exportar entre sistemas, web, rede e mais) está no
+O que ainda falta (rede/multiplayer e mais) está no
 [roteiro](docs/novas_features.md).
 
 ## Demonstrações
@@ -77,7 +82,7 @@ cargo run -- --projeto testes/agentes
 | Projeto | Mostra |
 |---|---|
 | `testes/eventos` | um gatilho que abre uma porta, sem script |
-| `testes/2d` | câmera ortográfica, sprites em camadas, animação por folha, tilemap e física 2D, sem script |
+| `testes/2d` | câmera ortográfica, sprites em camadas, animação por folha, tilemap, física 2D e controles (teclado, controle e toque) |
 | `testes/animador` | mistura, camada, investida e escudo na mão |
 | `testes/brilho` | partículas e bloom |
 | `testes/mundo` | terreno, vegetação, trecho e luz pré-calculada, sem script |

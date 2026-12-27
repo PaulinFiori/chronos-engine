@@ -102,6 +102,7 @@ pub(super) fn todas() -> Vec<(&'static str, Value)> {
         ("editar_vegetacao", json!({ "id": 0 })),
         ("editar_mapa", json!({ "id": 0 })),
         ("calcular_luz", json!({})),
+        ("exportar_jogo", json!({ "plataforma": "windows" })),
         ("excluir_objetos", json!({ "ids": [0] })),
         ("criar_prefab", json!({ "id": 0 })),
         (
@@ -1104,5 +1105,200 @@ fn extensoes_do_editor_pelo_mcp_executam_e_entram_no_desfazer() {
     t.recusa(
         "executar_extensao",
         json!({ "arquivo": "scripts/outro.rhai", "acao": "alinhar" }),
+    );
+}
+
+#[test]
+fn exportar_jogo_pelo_mcp_fica_em_build_usa_modelo_padrao_e_reporta_em_estado() {
+    let mut t = editando();
+
+    // Recusa argumentos desconhecidos, caminho fora de build/ e plataforma desconhecida.
+    t.recusa(
+        "exportar_jogo",
+        json!({ "plataforma": "windows", "modelo": "/tmp/x.exe" }),
+    );
+    t.recusa(
+        "exportar_jogo",
+        json!({ "plataforma": "windows", "pasta": "../fora" }),
+    );
+    t.recusa(
+        "exportar_jogo",
+        json!({ "plataforma": "windows", "pasta": "/tmp/absoluto" }),
+    );
+    t.recusa("exportar_jogo", json!({ "plataforma": "consoles" }));
+
+    // Com cena alterada e não salva, recusa exportar.
+    t.dados("criar_objeto", json!({ "tipo": "Caixa", "nome": "Nova" }));
+    assert!(
+        t.recusa("exportar_jogo", json!({ "plataforma": "windows" }))
+            .contains("salve a cena")
+    );
+    t.dados("salvar_cena", json!({}));
+
+    // Modelo da versão errada na pasta padrão reporta erro em `estado`.
+    let raiz_modelos = t.pasta.0.join("modelos_teste");
+    let pasta_modelo = raiz_modelos
+        .join(crate::inicio::VERSAO)
+        .join(crate::exportar::PACOTE_WINDOWS);
+    fs::create_dir_all(&pasta_modelo).unwrap();
+    fs::write(pasta_modelo.join("chronos_engine.exe"), b"MZ\x90\x00").unwrap();
+    fs::write(
+        pasta_modelo.join(crate::inicio::ARQUIVO_DO_EDITOR),
+        "(versao: \"0.0.1\", executavel: \"chronos_engine.exe\")\n",
+    )
+    .unwrap();
+    {
+        let mut build = t.mundo.resource_mut::<crate::exportar::EstadoDoBuild>();
+        build.modelos_raiz = Some(raiz_modelos.clone());
+        build.forcar_cruzado = true;
+    }
+
+    let inicio_erro = t.dados(
+        "exportar_jogo",
+        json!({ "plataforma": "windows", "pasta": "win_erro" }),
+    );
+    assert_eq!(inicio_erro["estado"], "em_andamento");
+    assert_eq!(inicio_erro["destino"], "build/win_erro");
+    let mut fim_erro = Value::Null;
+    for _ in 0..200 {
+        let est = t.dados("estado", json!({}));
+        if est["build"]["estado"] != "em_andamento" {
+            fim_erro = est["build"].clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(fim_erro["estado"], "erro");
+    assert!(fim_erro["erro"].as_str().unwrap().contains("0.0.1"));
+
+    // Modelo válido da mesma versão gera o build dentro de build/win e reporta concluído.
+    fs::write(
+        pasta_modelo.join(crate::inicio::ARQUIVO_DO_EDITOR),
+        format!(
+            "(versao: \"{}\", executavel: \"chronos_engine.exe\")\n",
+            crate::inicio::VERSAO
+        ),
+    )
+    .unwrap();
+    let iniciado = t.dados(
+        "exportar_jogo",
+        json!({ "plataforma": "windows", "pasta": "win" }),
+    );
+    assert_eq!(iniciado["estado"], "em_andamento");
+    assert_eq!(iniciado["plataforma"], "windows");
+    assert_eq!(iniciado["destino"], "build/win");
+
+    let mut concluido = Value::Null;
+    for _ in 0..200 {
+        let est = t.dados("estado", json!({}));
+        if est["build"]["estado"] != "em_andamento" {
+            concluido = est["build"].clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(concluido["estado"], "concluido");
+    assert_eq!(concluido["executavel"], "build/win/Teste.exe");
+    assert!(t.pasta.0.join("build/win/chronos_jogo").is_file());
+    assert!(t.pasta.0.join("build/win/Teste.exe").is_file());
+    assert!(
+        t.pasta
+            .0
+            .join("build/win/assets/cenas/principal.ron")
+            .is_file()
+    );
+
+    // Também exporta para Web usando o modelo padrão em build/web.
+    let pasta_web = raiz_modelos
+        .join(crate::inicio::VERSAO)
+        .join(crate::exportar::PACOTE_WEB);
+    fs::create_dir_all(&pasta_web).unwrap();
+    fs::write(
+        pasta_web.join("chronos_jogo.js"),
+        "export default async () => {};",
+    )
+    .unwrap();
+    fs::write(
+        pasta_web.join("chronos_jogo_bg.wasm"),
+        b"\0asm\x01\x00\x00\x00",
+    )
+    .unwrap();
+    fs::write(
+        pasta_web.join(crate::inicio::ARQUIVO_DO_EDITOR),
+        format!(
+            "(versao: \"{}\", executavel: \"chronos_jogo.js\")\n",
+            crate::inicio::VERSAO
+        ),
+    )
+    .unwrap();
+    let ini_web = t.dados(
+        "exportar_jogo",
+        json!({ "plataforma": "web", "pasta": "web" }),
+    );
+    assert_eq!(ini_web["estado"], "em_andamento");
+    assert_eq!(ini_web["plataforma"], "web");
+    assert_eq!(ini_web["destino"], "build/web");
+
+    let mut fim_web = Value::Null;
+    for _ in 0..200 {
+        let est = t.dados("estado", json!({}));
+        if est["build"]["estado"] != "em_andamento" {
+            fim_web = est["build"].clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(fim_web["estado"], "concluido");
+    assert_eq!(fim_web["executavel"], "build/web/index.html");
+    assert!(t.pasta.0.join("build/web/index.html").is_file());
+    assert!(t.pasta.0.join("build/web/assets.pak").is_file());
+    assert!(t.pasta.0.join("build/web/chronos_jogo_bg.wasm").is_file());
+
+    // Plataforma Android: modelo com versão errada na pasta padrão reporta erro em `estado`.
+    let pasta_android = raiz_modelos
+        .join(crate::inicio::VERSAO)
+        .join(crate::exportar::PACOTE_ANDROID);
+    fs::create_dir_all(&pasta_android).unwrap();
+    let mut elf_arm64 = [0u8; 20];
+    elf_arm64[0..4].copy_from_slice(b"\x7fELF");
+    elf_arm64[4] = 2;
+    elf_arm64[18..20].copy_from_slice(&183u16.to_le_bytes());
+    fs::write(pasta_android.join("libchronos_engine.so"), elf_arm64).unwrap();
+    fs::write(
+        pasta_android.join(crate::inicio::ARQUIVO_DO_EDITOR),
+        "(versao: \"0.0.1\", executavel: \"libchronos_engine.so\")\n",
+    )
+    .unwrap();
+    let ini_android = t.dados(
+        "exportar_jogo",
+        json!({ "plataforma": "android", "pasta": "apk" }),
+    );
+    assert_eq!(ini_android["estado"], "em_andamento");
+    assert_eq!(ini_android["plataforma"], "android");
+    assert_eq!(ini_android["destino"], "build/apk");
+    let mut fim_android = Value::Null;
+    for _ in 0..200 {
+        let est = t.dados("estado", json!({}));
+        if est["build"]["estado"] != "em_andamento" {
+            fim_android = est["build"].clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(fim_android["estado"], "erro");
+    assert!(fim_android["erro"].as_str().unwrap().contains("0.0.1"));
+
+    // Configurar ícone e orientação Android pelo MCP.
+    gravar(&t, "imagens/icone.png", "png");
+    t.dados(
+        "configurar_projeto",
+        json!({ "icone": "imagens/icone.png", "orientacao_android": "Vertical" }),
+    );
+    let proj = ler(&t, "projeto.ron");
+    assert!(proj.contains("imagens/icone.png"));
+    assert!(proj.contains("Vertical"));
+    t.recusa(
+        "configurar_projeto",
+        json!({ "icone": "imagens/nao_existe.png" }),
     );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "chronos_engine"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
@@ -11,26 +11,37 @@ members = ["hub"]
 [dependencies]
 avian3d = "0.8"
 bevy = { version = "0.20.1", features = ["jpeg", "webp", "bmp", "tga", "wav", "mp3", "flac"] }
-bevy_egui = "0.43.2"
-egui_dock = { version = "0.21", features = ["serde"] }
 rhai = { version = "1.27.0", features = ["sync", "debugging"] }
 ron = "0.12.3"
-# Seletor de arquivos do sistema (portal no Linux).
-rfd = "0.18"
 # Só para achar os arquivos que um .gltf usa ao importar.
 serde_json = "1"
 serde = { version = "1.0.230", features = ["derive"] }
-dunce = "1.0.5"
 # As chaves da raiz para o movimento vindo da animação (o mesmo do Bevy).
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
-# Servidor MCP do editor: HTTP, token aleatório e a imagem da vista em PNG.
-tiny_http = "0.12"
 getrandom = "0.4"
 base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "hdr", "jpeg", "webp", "bmp", "tga"] }
 # Céu (cubo em meia precisão) e conferência dos shaders (o mesmo naga do Bevy).
 half = "2"
 naga = { version = "30", features = ["wgsl-in"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+bevy_egui = "0.43.2"
+egui_dock = { version = "0.21", features = ["serde"] }
+# Seletor de arquivos do sistema (portal no Linux).
+rfd = "0.18"
+dunce = "1.0.5"
+# Servidor MCP do editor: HTTP.
+tiny_http = "0.12"
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { version = "0.20.1", features = ["android-native-activity"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rhai = { version = "1.27.0", features = ["sync", "debugging", "wasm-bindgen"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "0.2.131"
+web-sys = { version = "0.3", features = ["Window", "Storage", "console"] }
 
 # Sem otimização o Bevy fica muito lento em debug.
 [profile.dev]

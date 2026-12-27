@@ -291,7 +291,7 @@ impl Shaders {
         arquivo: &str,
         shaders: &mut Assets<Shader>,
     ) -> Option<Uuid> {
-        let codigo = match std::fs::read_to_string(raiz.join(arquivo)) {
+        let codigo = match crate::arquivos::ler_texto(&raiz.join(arquivo)) {
             Ok(codigo) => codigo,
             Err(erro) => {
                 error!("{arquivo}: {erro}");

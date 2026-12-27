@@ -64,6 +64,8 @@ pub struct Comandos<'a> {
     pub botoes: bool,
     /// Posição na vista do jogo, movimento e rolagem.
     pub mouse: (Vec2, Vec2, f32),
+    /// Toques ativos na tela (celular / touchscreen).
+    pub toques: &'a [crate::entrada::Toque],
     pub acoes: &'a [Acao],
 }
 
@@ -181,6 +183,7 @@ impl Entrada {
             teclado: true,
             botoes: true,
             mouse: default(),
+            toques: &[],
             acoes: &[],
         };
         Self::com_comandos(dt_real, escala, &comandos, objetos)
@@ -249,11 +252,29 @@ impl Entrada {
             }
             posicoes.insert(nome.as_str().into(), ponto.into());
         }
+        let toques: Array = comandos
+            .toques
+            .iter()
+            .map(|t| {
+                let mut m = Map::new();
+                m.insert("id".into(), (t.id as i64).into());
+                m.insert("x".into(), numero(t.posicao.x));
+                m.insert("y".into(), numero(t.posicao.y));
+                m.insert("nx".into(), numero(t.normalizado.x));
+                m.insert("ny".into(), numero(t.normalizado.y));
+                m.insert("dx".into(), numero(t.delta.x));
+                m.insert("dy".into(), numero(t.delta.y));
+                m.insert("comecou".into(), t.comecou.into());
+                m.insert("terminou".into(), t.terminou.into());
+                Dynamic::from_map(m)
+            })
+            .collect();
         let mut jogo = dos_comandos;
         jogo.insert("dt_real".into(), numero(dt_real));
         jogo.insert("tecla".into(), teclas.into());
         jogo.insert("apertou".into(), apertadas_agora.into());
         jogo.insert("mouse".into(), mouse.into());
+        jogo.insert("toques".into(), toques.into());
         jogo.insert("controles".into(), controles.into());
         jogo.insert("escala".into(), numero(escala));
         jogo.insert("objetos".into(), posicoes.into());
@@ -1541,11 +1562,11 @@ impl Scripts {
     /// Relê um arquivo mudado por fora. Com erro, fica a versão que já rodava.
     pub fn reler(&mut self, raiz: &Path, arquivo: &str) -> Result<(), String> {
         let caminho = raiz.join(arquivo);
-        if !caminho.is_file() {
+        if !crate::arquivos::existe_arquivo(&caminho) {
             self.prontos.remove(arquivo);
             return Ok(());
         }
-        let mut programa = std::fs::read_to_string(caminho)
+        let mut programa = crate::arquivos::ler_texto(&caminho)
             .map_err(|e| e.to_string())
             .and_then(|texto| self.motor.compile(texto).map_err(|e| e.to_string()))?;
         programa.set_source(arquivo);
@@ -1903,7 +1924,7 @@ impl Scripts {
         let motor = &self.motor;
         let mut falha = None;
         let pronto = self.prontos.entry(arquivo.to_string()).or_insert_with(|| {
-            std::fs::read_to_string(raiz.join(arquivo))
+            crate::arquivos::ler_texto(&raiz.join(arquivo))
                 .map_err(|e| e.to_string())
                 .and_then(|texto| motor.compile(texto).map_err(|e| e.to_string()))
                 .map(|mut programa| {

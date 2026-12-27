@@ -1,3 +1,5 @@
 /target
 /.lixeira
 /build
+# Builds feitos a partir das demonstrações.
+/testes/*/build
