@@ -79,7 +79,8 @@ fn o_material_antigo_continua_igual() {
     let antigo = "(\n    cor: (200, 200, 200),\n    metalico: 0.0,\n    rugosidade: 0.5,\n)";
     let m: Material = ron::from_str(antigo).unwrap();
     let gravado = ron::ser::to_string_pretty(&m, ron::ser::PrettyConfig::default()).unwrap();
-    assert_eq!(gravado.trim(), antigo);
+    // No Windows o `ron` grava `\r\n`.
+    assert_eq!(gravado.replace("\r\n", "\n").trim(), antigo);
 }
 
 #[test]
