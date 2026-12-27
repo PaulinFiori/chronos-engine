@@ -8,6 +8,8 @@ mod dados;
 mod versoes;
 // O tema é o do editor; o Hub não usa todas as peças.
 #[allow(dead_code)]
+#[path = "../../src/editor/seletor.rs"]
+mod seletor;
 #[path = "../../src/editor/tema.rs"]
 mod tema;
 
@@ -28,6 +30,7 @@ use bevy_egui::{
 };
 
 use dados::{AoAbrir, Lista, agora};
+use seletor::Alvo;
 use tema::Tema;
 
 const LARGURA_MENU: f32 = 220.0;
@@ -974,7 +977,7 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     ui.label(
                         egui::RichText::new("Criar dentro da pasta").color(tema::paleta().fraco),
                     );
-                    campo(ui, onde, "~/Jogos");
+                    campo_de_caminho(ui, onde, "~/Jogos", &[("Escolher...", Alvo::Pasta)]);
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Editor").color(tema::paleta().fraco));
@@ -1005,7 +1008,12 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                         egui::RichText::new("Pasta do projeto (a que contém assets/)")
                             .color(tema::paleta().fraco),
                     );
-                    campo(ui, caminho, "~/Jogos/MeuJogo");
+                    campo_de_caminho(
+                        ui,
+                        caminho,
+                        "~/Jogos/MeuJogo",
+                        &[("Escolher...", Alvo::Pasta)],
+                    );
                     "Adicionar"
                 }
                 Janela::AdicionarEditor(caminho) => {
@@ -1021,7 +1029,15 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                         egui::RichText::new("Pasta instalada ou executável do editor")
                             .color(tema::paleta().fraco),
                     );
-                    campo(ui, caminho, "~/Chronos/0.1.0");
+                    campo_de_caminho(
+                        ui,
+                        caminho,
+                        "~/Chronos/0.1.0",
+                        &[
+                            ("Pasta...", Alvo::Pasta),
+                            ("Arquivo...", Alvo::Arquivo(&[])),
+                        ],
+                    );
                     "Adicionar"
                 }
                 Janela::Nenhuma => "",
@@ -1066,6 +1082,10 @@ fn campo(ui: &mut egui::Ui, texto: &mut String, dica: &str) {
             .hint_text(dica)
             .margin(egui::Margin::symmetric(8, 4)),
     );
+}
+
+fn campo_de_caminho(ui: &mut egui::Ui, texto: &mut String, dica: &str, alvos: &[(&str, Alvo)]) {
+    seletor::campo(ui, texto, dica, alvos, dados::casa());
 }
 
 fn concluir(lista: &mut Lista, janela: &Janela) -> Result<(), String> {

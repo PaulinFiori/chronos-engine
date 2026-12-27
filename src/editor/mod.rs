@@ -26,6 +26,7 @@ mod realce;
 mod recarregar;
 mod script;
 pub(crate) mod selecao;
+mod seletor;
 pub mod tema;
 pub(crate) mod vista;
 

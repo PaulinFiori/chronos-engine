@@ -9,6 +9,7 @@ use crate::{
     Hub,
     baixar::{self, Progresso, Versao},
     dados::{self, Editor},
+    seletor::{self, Alvo},
     tema,
 };
 
@@ -192,13 +193,14 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
             });
             ui.add_space(6.0);
             ui.label(fraco("Instalar em (uma pasta por versão)"));
-            let campo = ui.add_sized(
-                [ui.available_width(), 26.0],
-                egui::TextEdit::singleline(&mut hub.lista.pasta_dos_editores)
-                    .hint_text(PASTA_PADRAO)
-                    .margin(egui::Margin::symmetric(8, 4)),
+            let (campo, escolhida) = seletor::campo(
+                ui,
+                &mut hub.lista.pasta_dos_editores,
+                PASTA_PADRAO,
+                &[("Escolher...", Alvo::Pasta)],
+                dados::casa(),
             );
-            gravar |= campo.lost_focus();
+            gravar |= campo.lost_focus() || escolhida;
         });
     ui.add_space(8.0);
 

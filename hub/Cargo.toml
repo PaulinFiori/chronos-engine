@@ -10,6 +10,7 @@ bevy = "0.20.1"
 bevy_egui = "0.43.2"
 dunce = "1.0.5"
 flate2 = "1.1.11"
+rfd = "0.18"
 ron = "0.12.3"
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"

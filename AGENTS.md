@@ -71,6 +71,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/paineis.rs` | Painéis encaixáveis: arranjo inicial, abrir, fechar e gravar |
 | `src/editor/menu.rs` | Barra de menus: desenha e devolve um `Pedido` |
 | `src/editor/janelas.rs` | Janelas dos menus (abrir, salvar como, importar, ajuda) |
+| `src/editor/seletor.rs` | Campo de caminho com o seletor do sistema (Editor e Hub) |
 | `src/editor/barra.rs` | Barra de cima, ícones e destaque do Play |
 | `src/editor/hierarquia.rs` | Lista de objetos; criar, duplicar, excluir |
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
@@ -198,6 +199,7 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   código: há tema claro e escuro, trocados em tempo real. O que se desenha
   sobre a vista 3D, escura nos dois, usa `tema::ESCURA`. O código Rhai tem as
   cores em `realce.rs`. O tema fica em `preferencias.ron` e no `hub.ron`.
+- Campo que pede caminho usa `seletor::campo`, nunca um `TextEdit` solto.
 - No egui, uma `ScrollArea` horizontal engole o pedido de rolagem vertical:
   peça a rolagem do lado de fora dela. Campo sem foco perde a seleção.
 - Um build é o próprio executável com o arquivo `chronos_jogo` ao lado: abre sem

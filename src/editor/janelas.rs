@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use bevy_egui::egui;
 
-use super::tema;
+use super::{seletor, seletor::Alvo, tema};
 use crate::{
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
@@ -120,12 +120,25 @@ pub(crate) fn api_dos_scripts() -> &'static str {
 }
 
 /// Campo de texto com Confirmar e Cancelar. Devolve (confirmou, cancelou).
-fn pedir_texto(ui: &mut egui::Ui, texto: &mut String, dica: &str, botao: &str) -> (bool, bool) {
-    let campo = ui.add(
-        egui::TextEdit::singleline(texto)
-            .hint_text(dica)
-            .desired_width(f32::INFINITY),
-    );
+/// Com um `alvo`, o campo é um caminho e ganha o seletor do sistema.
+fn pedir_texto(
+    ui: &mut egui::Ui,
+    texto: &mut String,
+    dica: &str,
+    botao: &str,
+    alvo: Option<Alvo>,
+) -> (bool, bool) {
+    let campo = match alvo {
+        Some(alvo) => {
+            let alvos = [("Escolher...", alvo)];
+            seletor::campo(ui, texto, dica, &alvos, crate::config::casa()).0
+        }
+        None => ui.add(
+            egui::TextEdit::singleline(texto)
+                .hint_text(dica)
+                .desired_width(f32::INFINITY),
+        ),
+    };
     let preenchido = !texto.trim().is_empty();
     let mut confirmar =
         preenchido && campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -167,7 +180,7 @@ pub fn desenhar(
                 Janela::Nenhuma => {}
                 Janela::NovaCena(nome) => {
                     ui.label(tema::titulo("Nova cena"));
-                    let (criar, cancelar) = pedir_texto(ui, nome, "Nome", "Criar");
+                    let (criar, cancelar) = pedir_texto(ui, nome, "Nome", "Criar", None);
                     fechar = cancelar;
                     if criar {
                         match criar_cena(projeto, nome) {
@@ -180,7 +193,7 @@ pub fn desenhar(
                 Janela::SalvarComo(nome) => {
                     ui.label(tema::titulo("Salvar cena como"));
                     ui.weak("em assets/cenas");
-                    let (salvar, cancelar) = pedir_texto(ui, nome, "Nome", "Salvar");
+                    let (salvar, cancelar) = pedir_texto(ui, nome, "Nome", "Salvar", None);
                     fechar = cancelar;
                     if salvar {
                         // Cria primeiro: valida o nome e nunca sobrescreve outra cena.
@@ -209,8 +222,14 @@ pub fn desenhar(
                     ui.label(tema::titulo("Importar arquivo"));
                     ui.weak("Cena, material ou prefab (.ron), script (.rhai),");
                     ui.weak("áudio (.ogg), imagem (.png) ou modelo (.glb, .gltf).");
-                    let (importar, cancelar) =
-                        pedir_texto(ui, caminho, "/caminho/do/arquivo", "Importar");
+                    let aceitos = Alvo::Arquivo(&["ron", "rhai", "ogg", "png", "glb", "gltf"]);
+                    let (importar, cancelar) = pedir_texto(
+                        ui,
+                        caminho,
+                        "/caminho/do/arquivo",
+                        "Importar",
+                        Some(aceitos),
+                    );
                     fechar = cancelar;
                     if importar {
                         match projeto.importar(&expandir(caminho.trim())) {
@@ -331,7 +350,8 @@ pub fn desenhar(
                     ui.label(tema::titulo("Build do jogo"));
                     ui.label("Executável e assets, para este sistema operacional.");
                     ui.weak("Pasta de saída (nova, vazia ou de um build anterior)");
-                    let (construir, cancelar) = pedir_texto(ui, pasta, "/caminho", "Construir");
+                    let (construir, cancelar) =
+                        pedir_texto(ui, pasta, "/caminho", "Construir", Some(Alvo::Pasta));
                     fechar = cancelar;
                     if construir {
                         let destino = expandir(pasta.trim());
