@@ -20,6 +20,7 @@ pub enum Comando {
     NovoProjeto {
         pasta: PathBuf,
         nome: Option<String>,
+        modo_2d: bool,
     },
     Instalar(PathBuf),
 }
@@ -28,6 +29,7 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
     let mut argumentos = argumentos.into_iter();
     let mut comando = Comando::Editor { projeto: None };
     let mut nome_pedido = None;
+    let mut modo_2d_pedido = false;
     while let Some(argumento) = argumentos.next() {
         let mut valor = || {
             argumentos
@@ -45,15 +47,18 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
                 comando = Comando::NovoProjeto {
                     pasta: valor()?.into(),
                     nome: None,
+                    modo_2d: false,
                 }
             }
             "--nome" => nome_pedido = Some(valor()?),
+            "--2d" => modo_2d_pedido = true,
             "--instalar" => comando = Comando::Instalar(valor()?.into()),
             outro => return Err(format!("argumento desconhecido: {outro}")),
         }
     }
-    if let Comando::NovoProjeto { nome, .. } = &mut comando {
+    if let Comando::NovoProjeto { nome, modo_2d, .. } = &mut comando {
         *nome = nome_pedido;
+        *modo_2d = modo_2d_pedido;
     }
     Ok(comando)
 }
@@ -102,7 +107,16 @@ mod testes {
             de(&["--nome", "Jogo", "--novo-projeto", "/b"]),
             Ok(Comando::NovoProjeto {
                 pasta: "/b".into(),
-                nome: Some("Jogo".into())
+                nome: Some("Jogo".into()),
+                modo_2d: false,
+            })
+        );
+        assert_eq!(
+            de(&["--novo-projeto", "/c", "--nome", "Plataforma", "--2d"]),
+            Ok(Comando::NovoProjeto {
+                pasta: "/c".into(),
+                nome: Some("Plataforma".into()),
+                modo_2d: true,
             })
         );
         assert!(de(&["--projeto"]).is_err());

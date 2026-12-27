@@ -41,6 +41,7 @@ pub fn desenhar(
     atual: Option<&Fisica>,
     nomes: &[String],
     tem: Componentes,
+    modo_2d: bool,
 ) -> Mudanca {
     let mut adicionar_audio = false;
     let mut animacao = false;
@@ -50,10 +51,11 @@ pub fn desenhar(
     let atual = atual.cloned().unwrap_or_default();
     let mut f = atual.clone();
 
+    let em_2d = modo_2d || matches!(tipo, Tipo::Sprite { .. } | Tipo::MapaDeBlocos { .. });
     if let Some(corpo) = &mut f.corpo {
         let mut remover = false;
-        secao(ui, "Rigidbody", |ui| {
-            editar_corpo(ui, corpo);
+        secao(ui, if em_2d { "Rigidbody 2D" } else { "Rigidbody" }, |ui| {
+            editar_corpo(ui, corpo, em_2d);
             remover = botao_remover(ui);
         });
         if remover {
@@ -64,8 +66,8 @@ pub fn desenhar(
     let mut removido = None;
     for (i, colisor) in f.colisores.iter_mut().enumerate() {
         ui.push_id(("colisor", i), |ui| {
-            secao(ui, nome_da_forma(colisor.forma), |ui| {
-                editar_colisor(ui, colisor);
+            secao(ui, nome_da_forma(colisor.forma, em_2d, tipo), |ui| {
+                editar_colisor(ui, colisor, em_2d, tipo);
                 if botao_remover(ui) {
                     removido = Some(i);
                 }
@@ -139,7 +141,7 @@ pub fn desenhar(
             egui::Layout::top_down_justified(egui::Align::Center),
             |ui| {
                 egui::containers::menu::MenuButton::from_button(botao).ui(ui, |ui| {
-                    menu(ui, &mut f, tipo);
+                    menu(ui, &mut f, tipo, modo_2d);
                     ui.separator();
                     let botao = egui::Button::new("Fonte de áudio");
                     if ui.add_enabled(!tem.audio, botao).clicked() {
@@ -196,26 +198,39 @@ pub fn desenhar(
 }
 
 /// Os componentes que dá para adicionar; também usado no menu Componente.
-pub fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
+pub fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo, modo_2d: bool) {
     let mut fechar = false;
     let mut item = |ui: &mut egui::Ui, ligado: bool, nome: &str| {
         let clicou = ui.add_enabled(ligado, egui::Button::new(nome)).clicked();
         fechar |= clicou;
         clicou
     };
+    let em_2d = modo_2d || matches!(tipo, Tipo::Sprite { .. } | Tipo::MapaDeBlocos { .. });
     // O personagem tem movimento próprio: não combina com Rigidbody.
     let sem_movimento = f.corpo.is_none() && f.personagem.is_none();
-    if item(ui, sem_movimento, "Rigidbody") {
+    if item(
+        ui,
+        sem_movimento,
+        if em_2d { "Rigidbody 2D" } else { "Rigidbody" },
+    ) {
         f.corpo = Some(Corpo::default());
     }
     if item(ui, sem_movimento, "Character Controller") {
         let mut p = Personagem::default();
-        if let Tipo::Capsula {
-            raio, comprimento, ..
-        } = *tipo
-        {
-            p.raio = raio;
-            p.altura = comprimento + 2.0 * raio;
+        match *tipo {
+            Tipo::Capsula {
+                raio, comprimento, ..
+            } => {
+                p.raio = raio;
+                p.altura = comprimento + 2.0 * raio;
+            }
+            Tipo::Sprite {
+                tamanho: (w, h), ..
+            } => {
+                p.raio = (w * 0.45).max(0.05);
+                p.altura = h.max(p.raio * 2.0);
+            }
+            _ => {}
         }
         f.personagem = Some(p);
         // A cápsula dele substitui os colisores sólidos.
@@ -239,13 +254,20 @@ pub fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
         Forma::Decomposta,
     ];
     for forma in formas {
-        let com_malha = tipo.tem_malha() || matches!(tipo, Tipo::Modelo { .. });
+        if em_2d && matches!(forma, Forma::Cilindro { .. } | Forma::Decomposta) {
+            continue;
+        }
+        let com_malha = tipo.tem_malha()
+            || matches!(
+                tipo,
+                Tipo::Modelo { .. } | Tipo::MapaDeBlocos { .. } | Tipo::Terreno { .. }
+            );
         let pode = match forma {
             Forma::Malha { .. } => com_malha,
             Forma::Decomposta => matches!(tipo, Tipo::Modelo { .. }),
             _ => true,
         };
-        if item(ui, pode, nome_da_forma(forma)) {
+        if item(ui, pode, nome_da_forma(forma, em_2d, tipo)) {
             f.colisores.push(Colisor::ajustado(forma, tipo));
         }
     }
@@ -291,8 +313,12 @@ pub fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
     }
 }
 
-fn nome_da_forma(forma: Forma) -> &'static str {
+fn nome_da_forma(forma: Forma, em_2d: bool, tipo: &Tipo) -> &'static str {
     match forma {
+        Forma::Caixa { .. } if em_2d => "Colisor retangular (2D)",
+        Forma::Esfera { .. } if em_2d => "Colisor circular (2D)",
+        Forma::Capsula { .. } if em_2d => "Colisor cápsula (2D)",
+        Forma::Malha { .. } if matches!(tipo, Tipo::MapaDeBlocos { .. }) => "Colisor dos blocos",
         Forma::Caixa { .. } => "Box Collider",
         Forma::Esfera { .. } => "Sphere Collider",
         Forma::Capsula { .. } => "Capsule Collider",
@@ -465,7 +491,7 @@ fn chip(
     resposta
 }
 
-fn editar_corpo(ui: &mut egui::Ui, corpo: &mut Corpo) {
+fn editar_corpo(ui: &mut egui::Ui, corpo: &mut Corpo, em_2d: bool) {
     ui.horizontal(|ui| {
         rotulo(ui, "Tipo", 44.0);
         let opcoes = [
@@ -489,12 +515,34 @@ fn editar_corpo(ui: &mut egui::Ui, corpo: &mut Corpo) {
     );
     numero(ui, "Gravidade", &mut corpo.gravidade, -10.0..=10.0);
     ui.checkbox(&mut corpo.deteccao_continua, "Detecção contínua");
-    eixos(ui, "Travar posição", &mut corpo.travar_posicao);
-    eixos(ui, "Travar rotação", &mut corpo.travar_rotacao);
-    vetor(ui, "Velocidade inicial", &mut corpo.velocidade_inicial);
+    if em_2d {
+        ui.horizontal(|ui| {
+            rotulo(ui, "Travar", ROTULO);
+            ui.checkbox(&mut corpo.travar_posicao.0, "X");
+            ui.checkbox(&mut corpo.travar_posicao.1, "Y");
+            ui.checkbox(&mut corpo.travar_rotacao.2, "Rotação");
+        });
+        ui.horizontal(|ui| {
+            rotulo(ui, "Velocidade", ROTULO);
+            ui.add(
+                egui::DragValue::new(&mut corpo.velocidade_inicial.0)
+                    .speed(0.05)
+                    .prefix("X: "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut corpo.velocidade_inicial.1)
+                    .speed(0.05)
+                    .prefix("Y: "),
+            );
+        });
+    } else {
+        eixos(ui, "Travar posição", &mut corpo.travar_posicao);
+        eixos(ui, "Travar rotação", &mut corpo.travar_rotacao);
+        vetor(ui, "Velocidade inicial", &mut corpo.velocidade_inicial);
+    }
 }
 
-fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
+fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor, em_2d: bool, tipo: &Tipo) {
     ui.horizontal(|ui| {
         rotulo(ui, "Gatilho", ROTULO);
         ui.checkbox(&mut colisor.gatilho, "Is Trigger");
@@ -504,14 +552,37 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
         ui.checkbox(&mut colisor.desligado, "Desligado")
             .on_hover_text("Liga com a ação \"Ligar colisor\" ou obj.colisor_ligado = true");
     });
-    vetor(ui, "Centro", &mut colisor.centro);
+    if em_2d {
+        ui.horizontal(|ui| {
+            rotulo(ui, "Centro", ROTULO);
+            ui.add(
+                egui::DragValue::new(&mut colisor.centro.0)
+                    .speed(0.05)
+                    .prefix("X: "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut colisor.centro.1)
+                    .speed(0.05)
+                    .prefix("Y: "),
+            );
+        });
+    } else {
+        vetor(ui, "Centro", &mut colisor.centro);
+    }
     let faixa = 0.01..=1000.0;
     match &mut colisor.forma {
+        Forma::Caixa { tamanho } if em_2d => {
+            numero(ui, "Largura", &mut tamanho.0, faixa.clone());
+            numero(ui, "Altura", &mut tamanho.1, faixa);
+        }
         Forma::Caixa { tamanho } => vetor(ui, "Tamanho", tamanho),
         Forma::Esfera { raio } => numero(ui, "Raio", raio, faixa),
         Forma::Capsula { raio, altura } | Forma::Cilindro { raio, altura } => {
             numero(ui, "Raio", raio, faixa.clone());
             numero(ui, "Altura", altura, faixa);
+        }
+        Forma::Malha { .. } if matches!(tipo, Tipo::MapaDeBlocos { .. }) => {
+            ui.weak("Usa os blocos sólidos do mapa.");
         }
         Forma::Malha { convexa } => {
             ui.horizontal(|ui| {

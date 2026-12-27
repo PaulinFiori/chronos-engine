@@ -62,6 +62,7 @@ pub fn de_graus(graus: Vec3) -> Quat {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn desenhar(
     ui: &mut egui::Ui,
     commands: &mut Commands,
@@ -76,6 +77,7 @@ pub fn desenhar(
     ossos_do_pai: Option<&[String]>,
     ossos: &[String],
     pintura: &mut Pintura,
+    modo_2d: bool,
 ) -> Option<egui::Rect> {
     if play.is_some() {
         ui.colored_label(tema::paleta().parado, "No Play: o que mudar some ao Parar.");
@@ -89,6 +91,7 @@ pub fn desenhar(
             angulos,
             projeto,
             clipes,
+            modo_2d,
         );
     }
     let selecionado = selecionados.first().copied();
@@ -163,7 +166,12 @@ pub fn desenhar(
             }
             if let Some(prefab) = prefab {
                 ui.horizontal(|ui| {
-                    ui.colored_label(tema::paleta().prefab, format!("Prefab: {}", prefab.arquivo));
+                    let rotulo = if prefab.no_pai.is_some() {
+                        format!("Prefab (aninhado): {}", prefab.arquivo)
+                    } else {
+                        format!("Prefab: {}", prefab.arquivo)
+                    };
+                    ui.colored_label(tema::paleta().prefab, rotulo);
                     if ui
                         .small_button("Desligar")
                         .on_hover_text("Este objeto deixa de acompanhar o prefab")
@@ -238,9 +246,17 @@ pub fn desenhar(
                 Tipo::Modelo { arquivo } => Some(clipes.0.get(arquivo).map(|m| m.as_slice())),
                 _ => None,
             };
-            if modelo.is_some() || animacao.is_some() {
+            let e_sprite = matches!(*tipo, Tipo::Sprite { .. });
+            let folha_sprite = match *tipo {
+                Tipo::Sprite { folha, .. } => Some(folha),
+                _ => None,
+            };
+            if modelo.is_some()
+                || animacao.is_some()
+                || folha_sprite.is_some_and(|(c, l)| c > 1 || l > 1)
+            {
                 if let Some(nova) = super::inspetor_animacao::desenhar(
-                    ui, entidade, animacao, modelo, previa, jogando,
+                    ui, entidade, animacao, modelo, previa, jogando, e_sprite,
                 ) {
                     if nova == Animacao::default() {
                         commands.entity(entidade).remove::<Animacao>();
@@ -310,9 +326,15 @@ pub fn desenhar(
                 navegacao: nav.is_some(),
                 pode_prender: ossos_do_pai.is_some() && no_osso.is_none(),
             };
-            let mudanca = inspetor_fisica::desenhar(ui, &tipo, fisica, &nomes, componentes);
+            let mudanca =
+                inspetor_fisica::desenhar(ui, &tipo, fisica, &nomes, componentes, modo_2d);
             if mudanca.animacao {
-                commands.entity(entidade).insert(Animacao::com_primeira());
+                let nova = if matches!(*tipo, Tipo::Sprite { .. }) {
+                    Animacao::com_folha()
+                } else {
+                    Animacao::com_primeira()
+                };
+                commands.entity(entidade).insert(nova);
             }
             if mudanca.navegacao {
                 commands.entity(entidade).insert(Nav::default());
@@ -369,13 +391,24 @@ pub fn desenhar(
             },
         ));
     }
+    let desligar_arquivo = prefab.map(|p| (p.parte == 0, p.arquivo.clone()));
     if desligar {
-        // Desligar a raiz solta a cópia toda.
-        let raiz = prefab.is_some_and(|p| p.parte == 0);
+        // Desligar a raiz solta as partes deste prefab; prefabs aninhados
+        // dentro continuam ligados aos próprios arquivos, só perdem `no_pai`.
+        let raiz = desligar_arquivo.as_ref().is_some_and(|(r, _)| *r);
+        let arquivo_pai = desligar_arquivo.map(|(_, a)| a);
         commands.entity(entidade).remove::<DoPrefab>();
-        if raiz {
+        if raiz && let Some(arquivo_pai) = arquivo_pai {
             for item in objetos.iter_many(dentro).flatten() {
-                commands.entity(item.0).remove::<DoPrefab>();
+                if let Some(p) = item.10 {
+                    if p.arquivo == arquivo_pai {
+                        commands.entity(item.0).remove::<DoPrefab>();
+                    } else if p.parte == 0 && p.no_pai.is_some() {
+                        let mut solto = p.clone();
+                        solto.no_pai = None;
+                        commands.entity(item.0).insert(solto);
+                    }
+                }
             }
         }
     }
@@ -694,6 +727,8 @@ pub fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::LuzPontual { .. } => "Luz pontual",
         Tipo::Holofote { .. } => "Holofote",
         Tipo::Modelo { .. } => "Modelo 3D",
+        Tipo::Sprite { .. } => "Sprite",
+        Tipo::MapaDeBlocos { .. } => "Mapa de blocos",
         Tipo::Canvas { .. } => "Canvas",
         Tipo::Imagem { .. } => "Imagem",
         Tipo::Texto { .. } => "Texto",
@@ -847,6 +882,21 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
                 ui.label(arquivo.as_str());
             });
         }
+        Tipo::MapaDeBlocos {
+            arquivo,
+            camada,
+            ordem,
+        } => {
+            secao(ui, "Mapa de blocos", |ui| {
+                ui.label(arquivo.as_str());
+                ui.horizontal(|ui| {
+                    ui.label("Camada");
+                    ui.add(egui::DragValue::new(camada).range(-1000..=1000));
+                    ui.label("Ordem");
+                    ui.add(egui::DragValue::new(ordem).range(-1000..=1000));
+                });
+            });
+        }
         Tipo::Trecho { cena, raio, alvo } => {
             secao(ui, "Trecho", |ui| {
                 ui.horizontal(|ui| {
@@ -872,6 +922,77 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
         Tipo::Modelo { arquivo } => {
             secao(ui, "Modelo", |ui| {
                 ui.label(arquivo.as_str());
+            });
+        }
+        Tipo::Sprite {
+            arquivo,
+            cor,
+            opacidade,
+            tamanho,
+            camada,
+            ordem,
+            espelhar_x,
+            espelhar_y,
+            pixelado,
+            folha,
+            quadro,
+        } => {
+            secao(ui, "Sprite", |ui| {
+                let atual = (!arquivo.is_empty()).then(|| arquivo.clone());
+                let imagens = projeto.todos(Item::Imagem);
+                if let Some(novo) = escolher(ui, "sprite_imagem", atual, imagens, false) {
+                    *arquivo = novo.unwrap_or_default();
+                }
+                medida(ui, "Largura", &mut tamanho.0);
+                medida(ui, "Altura", &mut tamanho.1);
+                if !arquivo.is_empty()
+                    && ui
+                        .button("Ajustar proporção")
+                        .on_hover_text(
+                            "Ajusta a largura para casar com a proporção do quadro na imagem",
+                        )
+                        .clicked()
+                    && let Ok((w, h)) = image::image_dimensions(projeto.raiz.join(arquivo.as_str()))
+                {
+                    let qw = (w as f32) / folha.0.max(1) as f32;
+                    let qh = (h as f32) / folha.1.max(1) as f32;
+                    if qh > 0.0 {
+                        tamanho.0 = (tamanho.1 * (qw / qh)).max(0.01);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Camada");
+                    ui.add(egui::DragValue::new(camada).range(-1000..=1000));
+                    ui.label("Ordem");
+                    ui.add(egui::DragValue::new(ordem).range(-1000..=1000));
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(espelhar_x, "Espelhar X");
+                    ui.checkbox(espelhar_y, "Espelhar Y");
+                });
+                ui.checkbox(pixelado, "Sem borrado (pixel art)");
+                ui.horizontal(|ui| {
+                    ui.label("Folha");
+                    ui.add(
+                        egui::DragValue::new(&mut folha.0)
+                            .range(1..=256)
+                            .prefix("C: "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut folha.1)
+                            .range(1..=256)
+                            .prefix("L: "),
+                    );
+                });
+                let total = folha.0.max(1).saturating_mul(folha.1.max(1));
+                if total > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label("Quadro");
+                        ui.add(egui::DragValue::new(quadro).range(0..=total - 1));
+                    });
+                }
+                fracao(ui, "Opacidade", opacidade);
+                editar_cor(ui, cor);
             });
         }
         Tipo::Canvas { largura, altura } => {
@@ -995,6 +1116,8 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
             secao(ui, "Lista de opções", |ui| {
                 if *opcao == Some(Opcao::Resolucao) {
                     ui.weak("Mostra as resoluções de tela.");
+                } else if *opcao == Some(Opcao::Idioma) {
+                    ui.weak("Mostra os idiomas de assets/idiomas/.");
                 } else {
                     let mut linhas = opcoes.join("\n");
                     let campo = egui::TextEdit::multiline(&mut linhas).desired_rows(3);
@@ -1096,7 +1219,7 @@ fn editar_opcao(ui: &mut egui::Ui, opcao: &mut Option<Opcao>, controle: Controle
             .chain(Grupo::TODOS.map(Opcao::VolumeDoGrupo))
             .collect(),
         Controle::Marcacao => vec![Opcao::TelaCheia, Opcao::Sincronizacao],
-        Controle::Lista => vec![Opcao::Resolucao],
+        Controle::Lista => vec![Opcao::Resolucao, Opcao::Idioma],
     };
     let nome = |o: &Option<Opcao>| o.as_ref().map_or_else(|| "Nenhuma".into(), Opcao::nome);
     ui.horizontal(|ui| {

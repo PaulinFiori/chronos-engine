@@ -100,6 +100,7 @@ pub(super) fn todas() -> Vec<(&'static str, Value)> {
         ("mudar_objeto", json!({ "id": 0, "nome": "Outra" })),
         ("editar_terreno", json!({ "id": 0 })),
         ("editar_vegetacao", json!({ "id": 0 })),
+        ("editar_mapa", json!({ "id": 0 })),
         ("calcular_luz", json!({})),
         ("excluir_objetos", json!({ "ids": [0] })),
         ("criar_prefab", json!({ "id": 0 })),
@@ -882,4 +883,226 @@ fn o_terreno_e_a_vegetacao_se_editam_e_se_desfazem() {
     let vazio = ler(&t, &plantio);
     desfazer(&mut t);
     assert_ne!(ler(&t, &plantio), vazio);
+}
+
+#[test]
+fn jogos_2d_pelo_mcp_sprite_camera_mapa_e_desfazer() {
+    let mut t = editando();
+    // Liga o modo 2D no projeto.
+    t.dados("configurar_projeto", json!({ "modo_2d": true }));
+    assert!(ler(&t, "projeto.ron").contains("modo_2d: true"));
+
+    // Câmera ortográfica na cena.
+    let objetos = t.dados("listar_objetos", json!({}))["objetos"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let cam_id = objetos.iter().find(|o| o["nome"] == "Camera").unwrap()["id"].clone();
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": cam_id, "visual": { "ortografica": 12.0 } }),
+    );
+    let cam = t.dados("ler_objeto", json!({ "id": cam_id }));
+    assert_eq!(cam["visual"]["ortografica"], 12.0);
+    t.recusa(
+        "mudar_objeto",
+        json!({ "id": cam_id, "visual": { "ortografica": 0.0 } }),
+    );
+
+    // Cria um Sprite com animação de folha.
+    let heroi = t.dados(
+        "criar_objeto",
+        json!({ "nome": "Heroi", "tipo": "Sprite", "posicao": [0.0, 2.0, 0.0] }),
+    )["id"]
+        .clone();
+    t.dados(
+        "mudar_objeto",
+        json!({
+            "id": heroi,
+            "tipo": { "Sprite": { "tamanho": [1.0, 1.5], "camada": 2, "ordem": 1, "folha": [4, 2], "pixelado": true } },
+            "animacao": {
+                "inicial": "correr",
+                "quadros": { "correr": { "inicio": 0, "fim": 3, "fps": 10.0 } }
+            }
+        }),
+    );
+    let lido = t.dados("ler_objeto", json!({ "id": heroi }));
+    assert_eq!(lido["tipo"]["Sprite"]["camada"], 2);
+    assert_eq!(lido["animacao"]["quadros"]["correr"]["fim"], 3);
+
+    // Cria e pinta um Mapa de blocos 2D via editar_mapa, depois desfaz.
+    let mapa = t.dados("criar_objeto", json!({ "tipo": "Mapa de blocos" }))["id"].clone();
+    let dados = t.dados(
+        "editar_mapa",
+        json!({
+            "id": mapa,
+            "largura": 12,
+            "altura": 6,
+            "retangulos": [{ "x": 0, "y": 0, "largura": 12, "altura": 1, "valor": 1 }],
+            "blocos": [{ "x": 5, "y": 2, "valor": 2 }],
+            "preencher": [{ "x": 0, "y": 5, "valor": 3 }],
+        }),
+    );
+    let arquivo = dados["arquivo"].as_str().unwrap().to_string();
+    assert_eq!(dados["largura"], 12);
+    assert_eq!(dados["altura"], 6);
+    assert_eq!(dados["preenchidos"], 12 * 6);
+    assert!(ler(&t, &arquivo).contains("blocos"));
+
+    t.recusa("editar_mapa", json!({ "id": heroi }));
+    t.recusa(
+        "editar_mapa",
+        json!({ "id": mapa, "blocos": [{ "x": 99, "y": 0, "valor": 1 }] }),
+    );
+
+    let dados2 = t.dados("editar_mapa", json!({ "id": mapa, "limpar": true }));
+    assert_eq!(dados2["preenchidos"], 0);
+    let limpo = ler(&t, &arquivo);
+    desfazer(&mut t);
+    assert_ne!(ler(&t, &arquivo), limpo);
+}
+
+#[test]
+fn prefab_dentro_de_prefab_pelo_mcp_propaga_e_recusa_ciclo() {
+    let mut t = editando();
+    gravar(&t, "prefabs/torre.ron", TORRE);
+    let forte = t.dados(
+        "criar_objeto",
+        json!({ "nome": "Forte", "tipo": "Vazio", "posicao": [0, 0, 0] }),
+    )["id"]
+        .clone();
+    t.dados(
+        "criar_objeto",
+        json!({ "prefab": "prefabs/torre.ron", "posicao": [2, 0, 0], "pai": forte }),
+    );
+    // Salvar Forte como prefab preserva a ligação aninhada com prefabs/torre.ron.
+    let criado = t.dados("criar_prefab", json!({ "id": forte }));
+    let arq_forte = criado["caminho"].as_str().unwrap().to_string();
+    assert!(ler(&t, &arq_forte).contains("prefabs/torre.ron"));
+    assert!(ler(&t, &arq_forte).contains("no_pai"));
+
+    // Instancia uma segunda cópia de Forte.
+    t.dados(
+        "criar_objeto",
+        json!({ "prefab": arq_forte, "posicao": [20, 0, 0] }),
+    );
+
+    // Alterar prefabs/torre.ron propaga para as cópias na cena E para prefabs/Forte.ron!
+    let torre_mudada = TORRE.replace("cor: (9, 9, 9)", "cor: (12, 34, 56)");
+    let r = t.dados(
+        "editar_arquivo",
+        json!({ "caminho": "prefabs/torre.ron", "antigo": TORRE, "novo": torre_mudada }),
+    );
+    assert!(
+        r["cenas_alteradas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == &arq_forte),
+        "{r}"
+    );
+    assert!(ler(&t, &arq_forte).contains("(12, 34, 56)"));
+    let torre2 = t.dados("ler_objeto", json!({ "nome": "Torre 2" }));
+    assert_eq!(torre2["tipo"]["Caixa"]["cor"], json!([12, 34, 56]));
+
+    // Desfazer volta prefabs/torre.ron, prefabs/Forte.ron e a cena!
+    desfazer(&mut t);
+    assert!(ler(&t, &arq_forte).contains("(9, 9, 9)"));
+
+    // Recusa ciclo: torre.ron não pode conter Forte.ron (que já contém torre.ron).
+    let forte_texto = ler(&t, &arq_forte);
+    let ciclico = format!(
+        "(objetos: [\
+         (nome: \"Torre\", tipo: Caixa(tamanho: (1, 1, 1), cor: (9, 9, 9)), \
+          prefab: Some((arquivo: \"prefabs/torre.ron\", parte: 0))), \
+         (nome: \"Forte\", pai: Some(0), tipo: Vazio, \
+          prefab: Some((arquivo: \"{arq_forte}\", parte: 0, no_pai: Some(1))))\
+        ])"
+    );
+    assert!(forte_texto.contains("prefabs/torre.ron"));
+    let erro = t.recusa(
+        "editar_arquivo",
+        json!({ "caminho": "prefabs/torre.ron", "antigo": TORRE, "novo": ciclico }),
+    );
+    assert!(erro.contains("ciclo"), "{erro}");
+}
+
+#[test]
+fn idiomas_pelo_mcp_criam_traducoes_configuram_padrao_e_opcao_na_ui() {
+    let mut t = editando();
+    let pt = "(nome: \"Português\", textos: {\"menu.jogar\": \"Jogar\"})\n";
+    let en = "(nome: \"English\", textos: {\"menu.jogar\": \"Play\"})\n";
+    t.dados(
+        "escrever_arquivo",
+        json!({ "caminho": "idiomas/pt-BR.ron", "conteudo": pt }),
+    );
+    t.dados(
+        "escrever_arquivo",
+        json!({ "caminho": "idiomas/en.ron", "conteudo": en }),
+    );
+    t.recusa(
+        "escrever_arquivo",
+        json!({ "caminho": "idiomas/ruim.ron", "conteudo": "(invalido: 1)" }),
+    );
+    t.dados("configurar_projeto", json!({ "idioma_padrao": "pt-BR" }));
+    assert!(ler(&t, "projeto.ron").contains("idioma_padrao: \"pt-BR\""));
+    t.recusa("configurar_projeto", json!({ "idioma_padrao": "fr" }));
+
+    let canvas = t.dados("criar_objeto", json!({ "tipo": "Canvas" }))["id"].clone();
+    let lista = t.dados(
+        "criar_objeto",
+        json!({
+            "nome": "SeletorDeIdioma",
+            "pai": canvas,
+            "tipo": { "Lista": { "opcoes": [], "opcao": "Idioma", "tamanho": [240.0, 44.0] } }
+        }),
+    )["id"]
+        .clone();
+    let lido = objeto(&mut t, lista.as_u64().unwrap());
+    assert_eq!(lido["tipo"]["Lista"]["opcao"], "Idioma");
+
+    desfazer(&mut t);
+    desfazer(&mut t);
+    desfazer(&mut t);
+    assert!(!ler(&t, "projeto.ron").contains("idioma_padrao"));
+}
+
+#[test]
+fn extensoes_do_editor_pelo_mcp_executam_e_entram_no_desfazer() {
+    let mut t = editando();
+    t.dados(
+        "escrever_arquivo",
+        json!({
+            "caminho": "extensoes/grade.rhai",
+            "conteudo": crate::editor::extensoes::EXEMPLO,
+        }),
+    );
+    let est = t.dados("estado", json!({}));
+    assert_eq!(est["extensoes"][0]["nome"], "Organizar seleção");
+
+    let cubo = t.dados(
+        "criar_objeto",
+        json!({ "nome": "Bloco", "tipo": "Caixa", "posicao": [1.4, 2.6, -0.3] }),
+    )["id"]
+        .clone();
+    let res = t.dados(
+        "executar_extensao",
+        json!({
+            "arquivo": "extensoes/grade.rhai",
+            "acao": "alinhar",
+            "ids": [cubo],
+        }),
+    );
+    assert_eq!(res["mudou"], true);
+    let lido = objeto(&mut t, cubo.as_u64().unwrap());
+    assert_eq!(lido["posicao"], json!([1.0, 3.0, 0.0]));
+
+    desfazer(&mut t);
+    let depois = objeto(&mut t, cubo.as_u64().unwrap());
+    assert!((depois["posicao"][0].as_f64().unwrap() - 1.4).abs() < 1e-3);
+
+    t.recusa(
+        "executar_extensao",
+        json!({ "arquivo": "scripts/outro.rhai", "acao": "alinhar" }),
+    );
 }

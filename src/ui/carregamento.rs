@@ -56,6 +56,7 @@ fn mostrar(
     mut commands: Commands,
     mut jogo: ResMut<Jogo>,
     config: Option<Res<ConfigDoProjeto>>,
+    traducoes: Option<Res<crate::idioma::Traducoes>>,
     servidor: Option<Res<AssetServer>>,
     fonte: Option<Res<FonteDaInterface>>,
     tempo: Res<Time<Real>>,
@@ -79,9 +80,13 @@ fn mostrar(
             for antiga in &telas {
                 commands.entity(antiga).despawn();
             }
+            let texto = traducoes
+                .as_deref()
+                .map_or_else(|| definida.texto.clone(), |t| t.resolver(&definida.texto));
             criar(
                 &mut commands,
                 definida,
+                &texto,
                 servidor.as_deref(),
                 fonte.as_deref(),
             );
@@ -121,6 +126,7 @@ fn mostrar(
 fn criar(
     commands: &mut Commands,
     definida: &Carregamento,
+    texto: &str,
     servidor: Option<&AssetServer>,
     fonte: Option<&FonteDaInterface>,
 ) {
@@ -149,7 +155,7 @@ fn criar(
     }
     if let Some(fonte) = fonte {
         tela.with_child((
-            Text::new(definida.texto.clone()),
+            Text::new(texto.to_string()),
             TextFont {
                 font: FontSource::Handle(fonte.0.clone()),
                 font_size: FontSize::Px(32.0),

@@ -100,12 +100,13 @@ struct Elemento<'a> {
     revelado: bool,
 }
 
-/// O que só quem desenha sabe: o foco, o mouse e as opções do jogador.
+/// O que só quem desenha sabe: o foco, o mouse, as opções e as traduções.
 #[derive(Default)]
 struct Contexto<'a> {
     menus: Option<&'a Menus>,
     /// `None` fora do Play: os controles mostram o que está na cena.
     opcoes: Option<&'a Opcoes>,
+    traducoes: Option<&'a crate::idioma::Traducoes>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -222,6 +223,7 @@ pub fn estado_do_controle(
     tipo: &Tipo,
     variaveis: Option<&rhai::Map>,
     opcoes_do_jogador: Option<&Opcoes>,
+    traducoes: Option<&crate::idioma::Traducoes>,
 ) -> Estado {
     let variavel = |nome: &str| variaveis.and_then(|v| v.get(nome));
     let mut e = Estado {
@@ -297,6 +299,22 @@ pub fn estado_do_controle(
                 .and_then(|o| lista.iter().position(|r| *r == (o.largura, o.altura)))
                 .unwrap_or(0);
             e.opcoes = lista.iter().map(|(l, a)| format!("{l} x {a}")).collect();
+        }
+        (Some(Opcao::Idioma), _) => {
+            let lista = traducoes
+                .map(crate::idioma::Traducoes::opcoes)
+                .unwrap_or_default();
+            if lista.is_empty() {
+                e.opcoes = vec!["—".into()];
+                e.escolhida = 0;
+            } else {
+                let atual = traducoes.map(|t| t.atual.as_str()).unwrap_or("");
+                e.escolhida = lista
+                    .iter()
+                    .position(|(codigo, _)| codigo == atual)
+                    .unwrap_or(0);
+                e.opcoes = lista.into_iter().map(|(_, nome)| nome).collect();
+            }
         }
         (Some(Opcao::Salvamento(espaco)), Some(o)) => e.ativo &= o.existe_salvamento(*espaco),
         _ => {}
@@ -389,7 +407,12 @@ fn controle_de<'a>(
     peca: impl FnOnce(&Estado, Option<String>) -> Peca,
 ) -> Conteudo {
     let variavel = |nome: &str| elemento.variaveis.and_then(|v| v.get(nome));
-    let estado = estado_do_controle(elemento.tipo, elemento.variaveis, contexto.opcoes);
+    let estado = estado_do_controle(
+        elemento.tipo,
+        elemento.variaveis,
+        contexto.opcoes,
+        contexto.traducoes,
+    );
     let e = elemento.entidade;
     let menus = contexto.menus;
     let apertado = menus.is_some_and(|m| m.apertado == Some(e) || m.capturando == Some(e));
@@ -450,6 +473,10 @@ fn conteudo_de(
     let variavel = |nome: &str| elemento.variaveis.and_then(|v| v.get(nome));
     let cor_do_script = variavel("cor").and_then(cor_de);
     let texto_do_script = || variavel("texto").map(|v| v.to_string());
+    let traduzir = |t: String| match contexto.traducoes {
+        Some(tr) => tr.resolver(&t),
+        None => t,
+    };
     Some(match elemento.tipo {
         Tipo::Imagem {
             arquivo,
@@ -474,7 +501,7 @@ fn conteudo_de(
             opacidade,
             ..
         } => Conteudo::Texto {
-            texto: texto_do_script().unwrap_or_else(|| texto.clone()),
+            texto: traduzir(texto_do_script().unwrap_or_else(|| texto.clone())),
             tamanho: (tamanho * fator).max(1.0),
             cor: com_opacidade(cor_do_script.unwrap_or(*cor), *opacidade),
         },
@@ -485,7 +512,7 @@ fn conteudo_de(
             aparencia,
             ..
         } => controle_de(elemento, *tamanho, aparencia, fator, contexto, |_, novo| {
-            let mut texto = novo.unwrap_or_else(|| texto.clone());
+            let mut texto = traduzir(novo.unwrap_or_else(|| texto.clone()));
             // Um botão de trocar tecla mostra a tecla atual.
             if let Some(Opcao::Tecla(acao)) = opcao {
                 let capturando = contexto
@@ -518,7 +545,7 @@ fn conteudo_de(
             ..
         } => controle_de(elemento, *tamanho, aparencia, fator, contexto, |e, novo| {
             Peca::Marcacao {
-                texto: novo.unwrap_or_else(|| texto.clone()),
+                texto: traduzir(novo.unwrap_or_else(|| texto.clone())),
                 marcada: e.marcada,
             }
         }),
@@ -526,7 +553,7 @@ fn conteudo_de(
             tamanho, aparencia, ..
         } => controle_de(elemento, *tamanho, aparencia, fator, contexto, |e, _| {
             Peca::Lista {
-                texto: e.opcoes.get(e.escolhida).cloned().unwrap_or_default(),
+                texto: traduzir(e.opcoes.get(e.escolhida).cloned().unwrap_or_default()),
             }
         }),
         Tipo::Grupo {
@@ -1233,6 +1260,7 @@ fn sincronizar(
     servidor: Res<AssetServer>,
     menus: Res<Menus>,
     opcoes: Res<Opcoes>,
+    traducoes: Option<Res<crate::idioma::Traducoes>>,
     selecionado: Option<Res<Selecionado>>,
     mut desenhados: ResMut<Desenhados>,
 ) {
@@ -1251,6 +1279,7 @@ fn sincronizar(
     let contexto = Contexto {
         menus: rodando.then_some(&*menus),
         opcoes: rodando.then_some(&*opcoes),
+        traducoes: traducoes.as_deref(),
     };
     let novos = camera.map_or_else(Vec::new, |(_, vista)| {
         let elementos: Vec<Elemento> = objetos

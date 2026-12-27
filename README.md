@@ -1,9 +1,9 @@
 # Chronos Engine
 
-Engine de jogos 3D em Rust, sobre o [Bevy](https://bevy.org), com editor, física
-e scripts em [Rhai](https://rhai.rs).
+Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
+física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.6.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.7.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -28,12 +28,20 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 ## O que tem
 
 - **Editor** com painéis encaixáveis, hierarquia, inspetor, ferramentas de mover,
-  girar e escalar, prefabs, materiais, modelos `.glb`/`.gltf`, desfazer e temas
-  claro e escuro.
+  girar e escalar, prefabs (inclusive aninhados), materiais, modelos
+  `.glb`/`.gltf`/`.obj`, imagens (`.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.hdr`),
+  áudio (`.ogg`, `.wav`, `.mp3`, `.flac`), desfazer, temas claro e escuro,
+  medidor de desempenho (`Janela > Desempenho`) e extensões em Rhai (`assets/extensoes/`).
+- **Tradução (idiomas)**: arquivos em `assets/idiomas/*.ron`, painel
+  `Janela > Traduções` com prévia ao vivo, chaves `@chave` na interface, seletor
+  de idioma para o jogador (`Opcao::Idioma`) e funções `traduzir()`/`idioma()` nos scripts.
 - **Visual**: céu, neblina, sombras, pós-processamento, materiais com texturas e
   shaders.
 - **Mundo**: terreno esculpido e pintado, vegetação e prefabs com pincel, fases
   carregadas aos poucos e luz indireta pré-calculada.
+- **Jogos 2D**: projetos 2D e 3D (no editor e no Hub), câmera ortográfica e
+  vista 2D com grade e alças no plano, sprites em camadas, animação por folha de
+  imagens, mapa de blocos (tilemap) pintado no editor e física 2D no plano.
 - **Play dentro do editor**, com pausa, quadro a quadro e velocidade do tempo.
   Dá para ver e mudar os objetos durante o jogo; o Parar desfaz.
 - **Scripts em Rhai**, com eventos, timers, scripts globais e troca de cena.
@@ -55,7 +63,7 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Build do jogo** em um executável com os `assets/`.
 - **Chronos Hub** para organizar projetos e versões do editor.
 
-O que ainda falta (2D, web, rede e mais) está no
+O que ainda falta (exportar entre sistemas, web, rede e mais) está no
 [roteiro](docs/novas_features.md).
 
 ## Demonstrações
@@ -69,6 +77,7 @@ cargo run -- --projeto testes/agentes
 | Projeto | Mostra |
 |---|---|
 | `testes/eventos` | um gatilho que abre uma porta, sem script |
+| `testes/2d` | câmera ortográfica, sprites em camadas, animação por folha, tilemap e física 2D, sem script |
 | `testes/animador` | mistura, camada, investida e escudo na mão |
 | `testes/brilho` | partículas e bloom |
 | `testes/mundo` | terreno, vegetação, trecho e luz pré-calculada, sem script |

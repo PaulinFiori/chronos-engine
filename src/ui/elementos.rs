@@ -63,6 +63,8 @@ pub enum Opcao {
     Sincronizacao,
     /// Lista: o tamanho da janela.
     Resolucao,
+    /// Lista: o idioma do jogo (arquivos em `assets/idiomas/`).
+    Idioma,
     /// Botão: troca a tecla ou o botão da ação.
     Tecla(String),
     /// Botão: só fica ativo se o espaço de salvamento existir (0 é o atual).
@@ -79,6 +81,7 @@ impl Opcao {
             Self::TelaCheia => "Tela cheia",
             Self::Sincronizacao => "Sincronização vertical",
             Self::Resolucao => "Resolução",
+            Self::Idioma => "Idioma",
             Self::Tecla(_) => "Trocar tecla",
             Self::Salvamento(_) => "Só com salvamento",
         }

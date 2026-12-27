@@ -54,6 +54,38 @@ impl Passo<'_> {
         (posicao, true)
     }
 
+    /// Movimento 2D sem gravidade (jogos de vista de cima): anda em X e Y e
+    /// escorrega em qualquer parede do plano XY.
+    pub fn mover_livre_2d(&mut self, inicio: Vec3, movimento: Vec3) -> Vec3 {
+        let movimento = Vec3::new(movimento.x, movimento.y, 0.0);
+        if movimento == Vec3::ZERO {
+            return inicio;
+        }
+        let tocados = &mut self.tocados;
+        let mut pos = self
+            .fisica
+            .move_and_slide(
+                self.forma,
+                inicio,
+                Quat::IDENTITY,
+                movimento / self.dt,
+                Duration::from_secs_f32(self.dt),
+                &MoveAndSlideConfig::default(),
+                self.filtro,
+                |toque| {
+                    let n = **toque.normal;
+                    tocados.push((toque.entity, n));
+                    if let Ok(no_plano) = Dir3::new(Vec3::new(n.x, n.y, 0.0)) {
+                        *toque.normal = no_plano;
+                    }
+                    MoveAndSlideHitResponse::Accept
+                },
+            )
+            .position;
+        pos.z = inicio.z;
+        pos
+    }
+
     fn pode_pisar(&self, normal: Vec3) -> bool {
         normal.y >= self.personagem.inclinacao_maxima.to_radians().cos()
     }

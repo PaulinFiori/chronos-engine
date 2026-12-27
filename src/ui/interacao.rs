@@ -119,6 +119,7 @@ fn encaixar(e: &Estado, valor: f32) -> f32 {
 struct Mudancas<'a> {
     mundo: &'a mut Mundo,
     opcoes: &'a mut Opcoes,
+    traducoes: Option<&'a crate::idioma::Traducoes>,
     config: &'a ConfigDoProjeto,
     scripts: &'a Scripts,
 }
@@ -162,15 +163,27 @@ impl Mudancas<'_> {
             return;
         }
         let nova = (item.estado.escolhida as isize + passo).rem_euclid(total) as usize;
-        if matches!(
-            item.tipo,
+        match &item.tipo {
             Tipo::Lista {
                 opcao: Some(Opcao::Resolucao),
                 ..
+            } => {
+                if let Some(&(l, a)) = self.opcoes.resolucoes().get(nova) {
+                    self.opcoes.ajustar(Ajuste::Resolucao(l, a), self.config);
+                }
             }
-        ) && let Some(&(l, a)) = self.opcoes.resolucoes().get(nova)
-        {
-            self.opcoes.ajustar(Ajuste::Resolucao(l, a), self.config);
+            Tipo::Lista {
+                opcao: Some(Opcao::Idioma),
+                ..
+            } => {
+                if let Some((codigo, _)) = self
+                    .traducoes
+                    .and_then(|t| t.opcoes().into_iter().nth(nova))
+                {
+                    self.opcoes.ajustar(Ajuste::Idioma(codigo), self.config);
+                }
+            }
+            _ => {}
         }
         self.mudou(item.caixa.entidade, "escolhida", (nova as i64).into());
     }
@@ -240,6 +253,7 @@ fn usar(
     scripts: Res<Scripts>,
     mut mundo: ResMut<Mundo>,
     mut opcoes: ResMut<Opcoes>,
+    traducoes: Option<Res<crate::idioma::Traducoes>>,
     mut do_jogo: Option<ResMut<Entradas>>,
     mut quadro: Local<u32>,
 ) {
@@ -290,6 +304,7 @@ fn usar(
                     tipo,
                     mundo.estados.get(&caixa.entidade).map(|e| &e.variaveis),
                     Some(&opcoes),
+                    traducoes.as_deref(),
                 ),
                 tipo: tipo.clone(),
             })
@@ -344,6 +359,7 @@ fn usar(
     let mut mudancas = Mudancas {
         mundo: &mut mundo,
         opcoes: &mut opcoes,
+        traducoes: traducoes.as_deref(),
         config,
         scripts: &scripts,
     };

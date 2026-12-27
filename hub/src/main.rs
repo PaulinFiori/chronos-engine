@@ -52,6 +52,7 @@ enum Janela {
         nome: String,
         onde: String,
         versao: String,
+        modo_2d: bool,
     },
     AdicionarProjeto(String),
     AdicionarEditor(String),
@@ -576,6 +577,7 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                         nome: String::new(),
                         onde: "~/Jogos".into(),
                         versao: hub.lista.padrao.clone(),
+                        modo_2d: false,
                     };
                 }
                 let adicionar = egui::Button::new("Adicionar do disco...")
@@ -678,6 +680,13 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                                             egui::RichText::new(&resumo.nome)
                                                 .font(tema::fonte_forte(14.5))
                                                 .color(tema::paleta().titulo),
+                                        );
+                                        let modo = if resumo.modo_2d { "2D" } else { "3D" };
+                                        tema::selo(
+                                            ui,
+                                            modo,
+                                            tema::paleta().selecao,
+                                            tema::paleta().destaque,
                                         );
                                         let quando =
                                             dados::ha_quanto_tempo(projeto.aberto, agora());
@@ -963,7 +972,12 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
         .show(ctx, |ui| {
             ui.set_width(440.0);
             let botao = match &mut janela {
-                Janela::Novo { nome, onde, versao } => {
+                Janela::Novo {
+                    nome,
+                    onde,
+                    versao,
+                    modo_2d,
+                } => {
                     ui.label(
                         egui::RichText::new("Novo projeto")
                             .font(tema::fonte_forte(16.0))
@@ -979,6 +993,16 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                         egui::RichText::new("Criar dentro da pasta").color(tema::paleta().fraco),
                     );
                     campo_de_caminho(ui, onde, "~/Jogos", &[("Escolher...", Alvo::Pasta)]);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Tipo").color(tema::paleta().fraco));
+                        tema::segmentos(
+                            ui,
+                            modo_2d,
+                            &[(false, "3D"), (true, "2D")],
+                            tema::paleta().destaque,
+                        );
+                    });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Editor").color(tema::paleta().fraco));
@@ -1091,9 +1115,14 @@ fn campo_de_caminho(ui: &mut egui::Ui, texto: &mut String, dica: &str, alvos: &[
 
 fn concluir(lista: &mut Lista, janela: &Janela) -> Result<(), String> {
     match janela {
-        Janela::Novo { nome, onde, versao } => {
+        Janela::Novo {
+            nome,
+            onde,
+            versao,
+            modo_2d,
+        } => {
             let editor = lista.editor(versao).ok_or("escolha um editor")?;
-            let pasta = dados::criar_projeto(editor, &dados::expandir(onde), nome)?;
+            let pasta = dados::criar_projeto(editor, &dados::expandir(onde), nome, *modo_2d)?;
             lista.adicionar_projeto(&pasta)?;
         }
         Janela::AdicionarProjeto(caminho) => {

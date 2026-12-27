@@ -27,7 +27,7 @@ cargo fmt --all                 # antes de terminar
 ```
 
 Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
-`--novo-projeto <pasta> [--nome X]` e `--instalar <pasta>` (copia o próprio
+`--novo-projeto <pasta> [--nome X] [--2d]` e `--instalar <pasta>` (copia o próprio
 executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release).
 
 ## Mapa do código
@@ -57,12 +57,14 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/visual/shader.rs` | Shaders do projeto: conferência, encaixe no PBR e exemplos |
 | `src/terreno.rs` | Terreno: relevo, pincéis, camadas, malha; `desenho.rs` mistura as texturas |
 | `src/vegetacao.rs` | Vegetação: espécies e mudas; `desenho.rs` desenha |
-| `src/guardados.rs` | Arquivos de terreno e vegetação na memória |
+| `src/sprite.rs` | Sprites 2D (`Tipo::Sprite`): camadas, folha de quadros, animação e variáveis no Play |
+| `src/mapa.rs` | Mapa de blocos 2D (`Tipo::MapaDeBlocos`): malha, balde de tinta, retângulos sólidos mesclados |
+| `src/guardados.rs` | Arquivos de terreno, vegetação e mapas de blocos na memória |
 | `src/trechos.rs` | Fases carregadas aos poucos (`Tipo::Trecho`) |
 | `src/luz.rs` | Luz pré-calculada: junta a cena, grava e aplica o atlas |
 | `src/luz/assar.rs` | O cálculo na CPU: raios, rebotes e atlas |
-| `src/editor/pincel.rs` | Pincéis do terreno, da vegetação e de prefabs |
-| `src/mcp/escrita/cenario.rs` | `editar_terreno`, `editar_vegetacao`, `calcular_luz` |
+| `src/editor/pincel.rs` | Pincéis do terreno, da vegetação, de prefabs e do mapa de blocos |
+| `src/mcp/escrita/cenario.rs` | `editar_terreno`, `editar_vegetacao`, `editar_mapa`, `calcular_luz` |
 | `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, desenho e bloom |
 | `src/particulas/forma.rs` | Formas de emissão |
 | `src/audio.rs` | `Audio` (Fonte de áudio), grupos, mixer, som 3D, transições e os sons do Play |
@@ -91,7 +93,9 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/fisica/malha.rs` | Triângulos de um Modelo 3D para o Mesh Collider |
 | `src/fisica/gerar.rs` | "Gerar colisores" de um modelo |
 | `src/fisica/testes.rs` | Simulação sem janela |
-| `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
+| `src/projeto.rs` | Arquivos de `assets/`: criar, listar, importar, excluir; `Material` |
+| `src/idioma.rs` | Traduções em `assets/idiomas/*.ron`: fallback, `@chave`, interpolação e recurso `Traducoes` |
+| `src/obj.rs` | Conversor nativo de Wavefront `.obj`/`.mtl` para `.glb` na importação |
 | `src/console.rs` | Mensagens da aba Console |
 | `src/mcp/mod.rs` | Servidor MCP: ligar, desligar, token e o sistema que atende |
 | `src/mcp/servidor.rs` | HTTP em `127.0.0.1`, proteção e threads |
@@ -132,7 +136,10 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/realce.rs` | Cores do código Rhai |
 | `src/editor/externo.rs` | Abre scripts no editor externo, como alternativa |
 | `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
-| `src/editor/prefab.rs` | Prefabs: criar, comparar cópias e propagar mudanças |
+| `src/editor/prefab.rs` | Prefabs (inclusive aninhados): criar, comparar cópias, propagar e impedir ciclos |
+| `src/editor/traducoes.rs` | Painel Traduções: tabela de idiomas, chaves e prévia ao vivo |
+| `src/editor/desempenho.rs` | Painel Desempenho: gráfico de quadros, FPS, scripts, contagens, memória e CSV |
+| `src/editor/extensoes.rs` | Extensões do editor em `assets/extensoes/*.rhai`, menu e execução com desfazer |
 | `src/editor/historico.rs` | Desfazer e refazer, da cena e dos arquivos mudados pela IA |
 | `src/editor/tema.rs` | Temas claro e escuro (`Paleta`), fontes, cartões e botões segmentados |
 | `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas no editor |
@@ -147,17 +154,23 @@ assets/cenas/*.ron        cenas (a inicial é principal.ron)
 assets/materiais/*.ron    cor, texturas, transparência, luz própria, shader
 assets/shaders/*.wgsl     shaders dos materiais (só a função `superficie`)
 assets/scripts/*.rhai     comportamento dos objetos
-assets/audios/*.ogg       sons das Fontes de áudio
-assets/imagens/*.png      imagens da interface, texturas e céu (também `.hdr`)
-assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
+assets/audios/*           sons das Fontes de áudio (`.ogg`, `.wav`, `.mp3`, `.flac`)
+assets/imagens/*          imagens da interface, texturas, sprites e céu (`.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.hdr`)
+assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro; suporta prefabs aninhados)
+assets/idiomas/*.ron      traduções por idioma (`nome` e mapa `textos`)
+assets/extensoes/*.rhai   extensões do editor (menu Extensões e MCP `executar_extensao`)
 assets/terrenos/*.ron     relevo e camadas de um Terreno
 assets/vegetacao/*.ron    espécies e mudas de uma Vegetação
+assets/mapas/*.ron        grade, paleta/folha e blocos de um Mapa de blocos 2D
 assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
-assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
-assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada,
+assets/modelos/           modelos `.glb`/`.gltf` (`.obj` é convertido para `.glb` ao importar)
+assets/projeto.ron        nome, cena inicial, modo_2d, idioma_padrao, gravidade, janela, mapa de entrada,
                           scripts globais, eventos declarados e versão do editor
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
+testes/2d                 câmera ortográfica, sprites em camadas, animação por folha,
+                          tilemap, física 2D e gatilho, sem script; as imagens saem
+                          de `ferramentas/sprites_de_teste.py`
 testes/animacao/          projeto de demonstração da animação (`cargo run --
                           --projeto testes/animacao`); o `boneco.glb` dele sai de
                           `ferramentas/boneco_de_teste.py`, no Blender
@@ -629,6 +642,10 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 ## Física
 
 - Um campo só na cena, `fisica: Some((...))`, com tudo do objeto.
+- Em projetos 2D (`modo_2d: true`) ou em `Sprite` e `MapaDeBlocos`, a física usa
+  o mesmo `avian3d` preso ao plano XY (`z = 0`, rotação só em Z), preservando o
+  `z` visual das camadas; o `MapaDeBlocos` mescla os blocos sólidos em retângulos.
+  Um `Personagem` sem gravidade em 2D desliza livremente em XY (jogos top-down).
 - Os corpos do Avian são entidades separadas, criadas no Play e descartadas no
   Parar. Nunca ponha componentes do Avian nos objetos da cena.
 - O Avian roda no schedule `PassoDaFisica`, chamado em `FixedUpdate`, então
@@ -729,7 +746,7 @@ Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
 `escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena`,
 `salvar_cena`, `configurar_projeto`, `editar_terreno`,
-`editar_vegetacao` e `calcular_luz` (este não entra no desfazer).
+`editar_vegetacao`, `editar_mapa` e `calcular_luz` (este não entra no desfazer).
 
 Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
 
@@ -1025,6 +1042,34 @@ descarregar_trecho("Vila");   // sai mesmo perto; vale até o Parar
 ```
 
 A altura do terreno num ponto sai do `raio()` para baixo.
+
+### Jogos 2D (sprites, mapas de blocos e câmera)
+
+Em um `Sprite` (duram até o Parar): `obj.espelhar_x`, `obj.espelhar_y`,
+`obj.quadro` (da folha, quando não há animação de folha tocando), `obj.camada`,
+`obj.ordem`, `obj.opacidade` (0 a 1) e `obj.cor` (`[r, g, b]`). As animações de
+folha de sprites usam o mesmo `animar()`, `reiniciar_animacao()` e
+`parar_animacao()`.
+
+```rhai
+let t = raio_2d(obj.x, obj.y, 1.0, 0.0, 10.0);   // () ou t.nome, t.distancia, t.x, t.y, t.nx, t.ny
+let b = bloco_em("Mapa", obj.x, obj.y - 1.0);    // 0 se vazio ou fora
+mudar_bloco("Mapa", obj.x, obj.y - 1.0, 0);      // temporário (volta no Parar); atualiza malha e colisor
+camera_2d(12.0);                                 // altura visível da câmera ortográfica (volta no Parar)
+```
+
+### Tradução e idiomas
+
+Arquivos em `assets/idiomas/<codigo>.ron` (`(nome: "Português", textos: { "chave": "Texto" })`). Na interface (`Texto`, `Botao`, `Marcacao`, `Lista` e texto da tela de carregamento), escrever `@chave` traduz automaticamente conforme o idioma ativo (com fallback para `idioma_padrao`). Uma `Lista` ligada à opção `Idioma` permite ao jogador trocar de idioma sem script.
+
+```rhai
+traduzir("menu.jogar");                          // devolve o texto no idioma atual (ou padrão, ou a chave)
+traduzir_com("hud.pontos", [150, 300]);          // substitui {0}, {1}, ... na tradução
+idioma("en");                                    // troca o idioma e grava nas opções do jogador
+jogo.idioma;                                     // código do idioma atual (ex.: "pt-BR")
+jogo.idiomas;                                    // lista de códigos disponíveis (ex.: ["en", "pt-BR"])
+jogo.fps;                                        // quadros por segundo atuais (medidor de desempenho)
+```
 
 ### Eventos
 

@@ -4,13 +4,16 @@
 use bevy_egui::egui;
 
 use super::{inspetor::secao, tema};
-use crate::animacao::{Animacao, Chave, Clipe, DoModelo, Marca, Previa, Propria, quadros_de};
+use crate::animacao::{
+    Animacao, Chave, Clipe, DoModelo, FolhaDeQuadros, Marca, Previa, Propria, quadros_de,
+};
 
 /// O nome que o painel Animador procura para se abrir.
 pub const PEDIU_ANIMADOR: &str = "pediu_animador";
 
 /// Devolve o componente como deve ficar, se algo mudou. `modelo` é `None` nos
 /// objetos sem modelo, e `Some(None)` enquanto o modelo carrega.
+#[allow(clippy::too_many_arguments)]
 pub fn desenhar(
     ui: &mut egui::Ui,
     entidade: bevy::prelude::Entity,
@@ -18,6 +21,7 @@ pub fn desenhar(
     modelo: Option<Option<&[DoModelo]>>,
     previa: &mut Previa,
     jogando: bool,
+    e_sprite: bool,
 ) -> Option<Animacao> {
     let mut animacao = atual.cloned().unwrap_or_default();
     let antes = animacao.clone();
@@ -60,6 +64,8 @@ pub fn desenhar(
             let escolhido = previa.clipe == clipe.nome;
             let marca = if animacao.proprias.contains_key(&clipe.nome) {
                 ", do editor"
+            } else if animacao.quadros.contains_key(&clipe.nome) {
+                ", folha"
             } else {
                 ""
             };
@@ -75,24 +81,41 @@ pub fn desenhar(
                 previa.tocando = false;
             }
         }
-        if ui
-            .button("+ Animação do editor")
-            .on_hover_text("Quadros-chave de posição, giro, escala e cor")
-            .clicked()
-        {
-            let nome = animacao.nome_livre(modelo, "animação");
-            let chave = |tempo: f32| Chave {
-                tempo,
-                suave: true,
-                ..Default::default()
-            };
-            let propria = Propria {
-                duracao: 1.0,
-                chaves: vec![chave(0.0), chave(1.0)],
-            };
-            animacao.proprias.insert(nome.clone(), propria);
-            previa.clipe = nome;
-        }
+        ui.horizontal(|ui| {
+            if (e_sprite || !animacao.quadros.is_empty())
+                && ui
+                    .button("+ Animação de folha")
+                    .on_hover_text("Percorre quadros da folha de sprites")
+                    .clicked()
+            {
+                let nome = animacao.nome_livre(modelo, "parado");
+                animacao
+                    .quadros
+                    .insert(nome.clone(), FolhaDeQuadros::default());
+                if animacao.inicial.is_none() {
+                    animacao.inicial = Some(nome.clone());
+                }
+                previa.clipe = nome;
+            }
+            if ui
+                .button("+ Animação do editor")
+                .on_hover_text("Quadros-chave de posição, giro, escala e cor")
+                .clicked()
+            {
+                let nome = animacao.nome_livre(modelo, "animação");
+                let chave = |tempo: f32| Chave {
+                    tempo,
+                    suave: true,
+                    ..Default::default()
+                };
+                let propria = Propria {
+                    duracao: 1.0,
+                    chaves: vec![chave(0.0), chave(1.0)],
+                };
+                animacao.proprias.insert(nome.clone(), propria);
+                previa.clipe = nome;
+            }
+        });
         let Some(clipe) = animacao
             .lista(modelo)
             .into_iter()
@@ -106,6 +129,7 @@ pub fn desenhar(
         ui.separator();
         let total = quadros_de(clipe.duracao) as u32;
         let propria = animacao.proprias.contains_key(&clipe.nome);
+        let de_folha = animacao.quadros.contains_key(&clipe.nome);
         if !jogando && !propria {
             ui.horizontal(|ui| {
                 let botao = if previa.tocando { "Pausar" } else { "Tocar" };
@@ -145,8 +169,65 @@ pub fn desenhar(
         if propria {
             quadros_chave(ui, &mut animacao, modelo, &clipe.nome, previa);
         }
+        if de_folha {
+            editar_folha(ui, &mut animacao, modelo, &clipe.nome, previa);
+        }
     });
     (animacao != antes).then_some(animacao)
+}
+
+/// Nome, faixa de quadros e ritmo de uma animação de folha de sprites.
+fn editar_folha(
+    ui: &mut egui::Ui,
+    animacao: &mut Animacao,
+    modelo: &[DoModelo],
+    nome: &str,
+    previa: &mut Previa,
+) {
+    ui.add_space(4.0);
+    ui.label(tema::titulo("Folha de sprites"));
+    let Some(mut folha) = animacao.quadros.get(nome).cloned() else {
+        return;
+    };
+    let mut novo_nome = nome.to_string();
+    let mut apagar = false;
+    ui.horizontal(|ui| {
+        ui.label("Nome");
+        ui.add(egui::TextEdit::singleline(&mut novo_nome).desired_width(110.0));
+        apagar = ui
+            .small_button("✖")
+            .on_hover_text("Remover a animação")
+            .clicked();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Do quadro");
+        ui.add(egui::DragValue::new(&mut folha.inicio).range(0..=1024));
+        ui.label("ao");
+        ui.add(egui::DragValue::new(&mut folha.fim).range(0..=1024));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Quadros/s");
+        ui.add(
+            egui::DragValue::new(&mut folha.fps)
+                .speed(0.2)
+                .range(0.5..=120.0),
+        );
+    });
+    if apagar {
+        animacao.quadros.remove(nome);
+        animacao.clipes.remove(nome);
+        previa.clipe.clear();
+        return;
+    }
+    animacao.quadros.insert(nome.to_string(), folha);
+    let novo_nome = novo_nome.trim();
+    if novo_nome != nome
+        && !novo_nome.is_empty()
+        && !animacao.estados(modelo).iter().any(|n| n == novo_nome)
+    {
+        animacao.renomear(nome, novo_nome);
+        previa.clipe = novo_nome.to_string();
+    }
 }
 
 /// Nome, duração e chaves de uma animação do editor.

@@ -46,8 +46,9 @@ pub fn abrir_pasta(pasta: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Projeto novo, com câmera, luz, chão e as pastas. Só numa pasta nova ou vazia.
-pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
+/// Projeto novo, com câmera, luz/chão (3D) ou câmera ortográfica (2D) e as pastas.
+/// Só numa pasta nova ou vazia.
+pub fn criar_projeto(pasta: &Path, nome: Option<&str>, modo_2d: bool) -> Result<(), String> {
     let erro = |e: std::io::Error| e.to_string();
     if fs::read_dir(pasta).is_ok_and(|mut itens| itens.next().is_some()) {
         return Err(format!("a pasta não está vazia: {}", pasta.display()));
@@ -64,6 +65,8 @@ pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
         "shaders",
         "terrenos",
         "vegetacao",
+        "mapas",
+        "idiomas",
     ] {
         fs::create_dir_all(assets.join(sub)).map_err(erro)?;
     }
@@ -74,10 +77,12 @@ pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
         .ok_or("dê um nome ao projeto")?;
     let config = ConfigDoProjeto {
         nome,
+        modo_2d,
         versao_do_editor: inicio::VERSAO.into(),
         ..default()
     };
-    fs::write(assets.join(&config.cena_inicial), CENA_NOVA).map_err(erro)?;
+    let cena = if modo_2d { CENA_NOVA_2D } else { CENA_NOVA };
+    fs::write(assets.join(&config.cena_inicial), cena).map_err(erro)?;
     fs::write(pasta.join(".gitignore"), "/build\n/.lixeira\n").map_err(erro)?;
     config.gravar(&Projeto { raiz: assets })
 }
@@ -95,6 +100,8 @@ pub enum Item {
     Shader,
     Terreno,
     Vegetacao,
+    Mapa,
+    Idioma,
 }
 
 impl Item {
@@ -111,15 +118,21 @@ impl Item {
             Self::Shader => "Shader",
             Self::Terreno => "Terreno",
             Self::Vegetacao => "Vegetação",
+            Self::Mapa => "Mapa de blocos",
+            Self::Idioma => "Idioma",
         }
     }
 
     fn extensao(self) -> Option<&'static str> {
         match self {
             Self::Pasta => None,
-            Self::Cena | Self::Material | Self::Prefab | Self::Terreno | Self::Vegetacao => {
-                Some("ron")
-            }
+            Self::Cena
+            | Self::Material
+            | Self::Prefab
+            | Self::Terreno
+            | Self::Vegetacao
+            | Self::Mapa
+            | Self::Idioma => Some("ron"),
             Self::Script => Some("rhai"),
             Self::Audio => Some("ogg"),
             Self::Modelo => Some("glb"),
@@ -138,7 +151,8 @@ impl Item {
             Self::Script => SCRIPT_NOVO,
             Self::Shader => SHADER_NOVO,
             // Nasce ao criar o objeto, e não por aqui.
-            Self::Terreno | Self::Vegetacao => "",
+            Self::Terreno | Self::Vegetacao | Self::Mapa => "",
+            Self::Idioma => "(\n    nome: \"Português\",\n    textos: {},\n)\n",
         }
     }
 
@@ -148,16 +162,18 @@ impl Item {
         if caminho.is_dir() {
             return Some(Self::Pasta);
         }
-        match caminho.extension()?.to_str()? {
+        match caminho.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "rhai" => Some(Self::Script),
-            "ogg" | "oga" => Some(Self::Audio),
-            "glb" | "gltf" => Some(Self::Modelo),
-            // `.hdr` só serve de panorama do céu.
-            "png" | "hdr" => Some(Self::Imagem),
+            "ogg" | "oga" | "wav" | "mp3" | "flac" => Some(Self::Audio),
+            "glb" | "gltf" | "obj" => Some(Self::Modelo),
+            // `.hdr` serve de panorama do céu; os demais em materiais, sprites e interface.
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr" => Some(Self::Imagem),
             "wgsl" => Some(Self::Shader),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
             "ron" if crate::terreno::Relevo::ler(caminho).is_ok() => Some(Self::Terreno),
             "ron" if crate::vegetacao::Plantio::ler(caminho).is_ok() => Some(Self::Vegetacao),
+            "ron" if crate::mapa::MapaDeBlocos::ler(caminho).is_ok() => Some(Self::Mapa),
+            "ron" if crate::idioma::Idioma::ler(caminho).is_ok() => Some(Self::Idioma),
             "ron" if e_prefab(caminho) => Some(Self::Prefab),
             "ron" => Some(Self::Cena),
             _ => None,
@@ -257,6 +273,23 @@ fn e_prefab(caminho: &Path) -> bool {
         !cena.objetos.is_empty() && cena.objetos.iter().all(|o| o.tipo != Tipo::Camera)
     })
 }
+
+const CENA_NOVA_2D: &str = "(
+    objetos: [
+        (
+            nome: \"Camera\",
+            posicao: (0.0, 0.0, 10.0),
+            tipo: Camera,
+            visual: Some((
+                ortografica: Some(10.0),
+                ceu: Some((
+                    fundo: Cor((28, 34, 48)),
+                )),
+            )),
+        ),
+    ],
+)
+";
 
 const CENA_NOVA: &str = "(
     objetos: [
@@ -502,6 +535,8 @@ impl Projeto {
         }
         let resultado = if item == Item::Pasta {
             fs::create_dir(&caminho)
+        } else if item == Item::Cena && ConfigDoProjeto::carregar(self).modo_2d {
+            fs::write(&caminho, CENA_NOVA_2D)
         } else {
             fs::write(&caminho, item.conteudo())
         };
@@ -524,9 +559,11 @@ impl Projeto {
             Some(Item::Modelo) => return self.importar_modelo(origem),
             Some(Item::Imagem) => "imagens",
             Some(Item::Shader) => "shaders",
+            Some(Item::Idioma) => "idiomas",
             _ => {
                 return Err(
-                    "a engine só usa arquivos .ron, .rhai, .wgsl, .ogg, .png, .hdr, .glb e .gltf"
+                    "formatos aceitos: .ron, .rhai, .wgsl, áudio (.ogg, .wav, .mp3, .flac), \
+                     imagem (.png, .jpg, .webp, .bmp, .tga, .hdr) e modelo (.glb, .gltf, .obj)"
                         .into(),
                 );
             }
@@ -543,8 +580,26 @@ impl Projeto {
     }
 
     /// O modelo e os arquivos que ele usa, em `modelos/`. Um sozinho fica
-    /// solto; com dependências, ganha uma pasta com o nome dele.
+    /// solto; com dependências, ganha uma pasta com o nome dele. `.obj` é
+    /// convertido para `.glb` ao importar.
     fn importar_modelo(&self, origem: &Path) -> Result<PathBuf, String> {
+        if origem
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
+        {
+            let glb = crate::obj::converter_para_glb(origem)?;
+            let pasta = self.raiz.join("modelos");
+            fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+            let stem = origem.file_stem().ok_or("sem nome")?;
+            let destino = pasta.join(format!("{}.glb", stem.to_string_lossy()));
+            if destino.exists() {
+                return Err(format!("já existe: {}", self.relativo(&destino)));
+            }
+            fs::write(&destino, glb).map_err(|e| e.to_string())?;
+            crate::vigia::anotar(&destino);
+            return Ok(destino);
+        }
         let usados = arquivos_do_modelo(origem)?;
         let nome = origem.file_name().ok_or("sem nome")?;
         let mut pasta = self.raiz.join("modelos");
@@ -611,16 +666,36 @@ mod testes {
     fn um_projeto_novo_abre_e_nao_sobrescreve() {
         let pasta = std::env::temp_dir().join(format!("chronos-novo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&pasta);
-        criar_projeto(&pasta, Some("Meu RPG")).unwrap();
+        criar_projeto(&pasta, Some("Meu RPG"), false).unwrap();
         let projeto = Projeto {
             raiz: pasta.join("assets"),
         };
         let config = ConfigDoProjeto::carregar(&projeto);
         assert_eq!(config.nome, "Meu RPG");
+        assert!(!config.modo_2d);
         assert_eq!(config.versao_do_editor, inicio::VERSAO);
         assert!(crate::cena::ler(&projeto.raiz.join(&config.cena_inicial)).is_ok());
-        assert!(criar_projeto(&pasta, None).is_err());
-        fs::remove_dir_all(pasta).unwrap();
+        assert!(criar_projeto(&pasta, None, false).is_err());
+        fs::remove_dir_all(&pasta).unwrap();
+
+        // Projeto 2D: grava modo_2d e cria cena com câmera ortográfica.
+        let pasta_2d = std::env::temp_dir().join(format!("chronos-novo-2d-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&pasta_2d);
+        criar_projeto(&pasta_2d, Some("Plataforma"), true).unwrap();
+        let proj_2d = Projeto {
+            raiz: pasta_2d.join("assets"),
+        };
+        let cfg_2d = ConfigDoProjeto::carregar(&proj_2d);
+        assert!(cfg_2d.modo_2d);
+        let cena_2d = crate::cena::ler(&proj_2d.raiz.join(&cfg_2d.cena_inicial)).unwrap();
+        assert_eq!(
+            cena_2d.objetos[0]
+                .visual
+                .as_ref()
+                .and_then(|v| v.ortografica),
+            Some(10.0)
+        );
+        fs::remove_dir_all(pasta_2d).unwrap();
     }
 
     #[test]
@@ -671,6 +746,37 @@ mod testes {
         let destino = projeto.excluir(&pasta).unwrap();
         assert!(!pasta.exists());
         assert!(destino.join("fase1.ron").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn importa_novos_formatos_de_imagem_audio_e_converte_obj() {
+        let base = std::env::temp_dir().join(format!("chronos-formatos-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let raiz = base.join("assets");
+        fs::create_dir_all(&raiz).unwrap();
+        let projeto = Projeto { raiz };
+
+        for (nome, esperado) in [
+            ("foto.jpg", "imagens/foto.jpg"),
+            ("sprite.WEBP", "imagens/sprite.WEBP"),
+            ("efeito.wav", "audios/efeito.wav"),
+            ("musica.mp3", "audios/musica.mp3"),
+            ("voz.flac", "audios/voz.flac"),
+        ] {
+            let origem = base.join(nome);
+            fs::write(&origem, b"dados").unwrap();
+            let destino = projeto.importar(&origem).unwrap();
+            assert_eq!(projeto.relativo(&destino), esperado);
+        }
+
+        let obj = base.join("piramide.obj");
+        fs::write(&obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let destino = projeto.importar(&obj).unwrap();
+        assert_eq!(projeto.relativo(&destino), "modelos/piramide.glb");
+        let bytes = fs::read(&destino).unwrap();
+        assert!(bytes.starts_with(b"glTF"));
+
         fs::remove_dir_all(base).unwrap();
     }
 }

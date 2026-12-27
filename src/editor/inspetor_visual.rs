@@ -3,7 +3,10 @@
 
 use bevy_egui::egui;
 
-use super::inspetor::{escolher, secao};
+use super::{
+    inspetor::{escolher, secao},
+    tema,
+};
 use crate::{
     cena::Tipo,
     luz::{Luz, PedidoDeLuz},
@@ -65,6 +68,33 @@ pub fn desenhar(
     let mut visual = atual.cloned().unwrap_or_default();
     match tipo {
         Tipo::Camera => {
+            secao(ui, "Projeção", |ui| {
+                let mut e_orto = visual.ortografica.is_some();
+                let antes = e_orto;
+                ui.horizontal(|ui| {
+                    ui.label("Tipo");
+                    tema::segmentos(
+                        ui,
+                        &mut e_orto,
+                        &[(false, "Perspectiva (3D)"), (true, "Ortográfica (2D)")],
+                        tema::paleta().destaque,
+                    );
+                });
+                if e_orto != antes {
+                    visual.ortografica = e_orto.then_some(10.0);
+                }
+                if let Some(altura) = &mut visual.ortografica {
+                    ui.horizontal(|ui| {
+                        ui.label("Altura da vista");
+                        ui.add(
+                            egui::DragValue::new(altura)
+                                .speed(0.1)
+                                .range(0.5..=200.0)
+                                .suffix(" u"),
+                        );
+                    });
+                }
+            });
             parte(ui, "Céu", &mut visual.ceu, |ui, c| ceu(ui, c, projeto));
             parte(ui, "Luz ambiente", &mut visual.ambiente, ambiente);
             parte(ui, "Neblina", &mut visual.neblina, neblina);

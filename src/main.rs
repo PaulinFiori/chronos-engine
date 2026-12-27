@@ -14,12 +14,15 @@ mod entrada;
 mod exportar;
 mod fisica;
 mod guardados;
+mod idioma;
 mod inicio;
 mod jogo;
 mod logica;
 mod luz;
+mod mapa;
 mod mcp;
 mod navegacao;
+mod obj;
 mod opcoes;
 mod parentesco;
 mod particulas;
@@ -27,6 +30,7 @@ mod projeto;
 mod registro;
 mod salvar;
 mod scripts;
+mod sprite;
 mod terreno;
 #[cfg(test)]
 mod testes_menus;
@@ -98,7 +102,11 @@ fn preparar() -> Result<bool, String> {
             return Ok(true);
         }
         Comando::Versao => println!("{}", inicio::VERSAO),
-        Comando::NovoProjeto { pasta, nome } => projeto::criar_projeto(&pasta, nome.as_deref())?,
+        Comando::NovoProjeto {
+            pasta,
+            nome,
+            modo_2d,
+        } => projeto::criar_projeto(&pasta, nome.as_deref(), modo_2d)?,
         Comando::Instalar(destino) => {
             let atual = std::env::current_exe().map_err(|e| e.to_string())?;
             let pasta = inicio::instalar(&atual, &destino)?;
@@ -159,7 +167,15 @@ fn rodar() {
             VisualPlugin,
         ))
         // O mundo: o Bevy aceita no máximo 15 plugins por vez.
-        .add_plugins((TerrenoPlugin, VegetacaoPlugin, TrechosPlugin, LuzPlugin));
+        .add_plugins((
+            TerrenoPlugin,
+            VegetacaoPlugin,
+            TrechosPlugin,
+            LuzPlugin,
+            sprite::SpritePlugin,
+            mapa::MapaPlugin,
+            idioma::IdiomaPlugin,
+        ));
     if e_jogo {
         app.add_systems(Update, (comecar_o_jogo, medir_a_vista, sair_do_jogo));
     } else {

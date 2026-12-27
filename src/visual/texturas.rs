@@ -11,9 +11,17 @@ use bevy::{
 };
 use image::imageops::FilterType;
 
-/// (arquivo, se é cor) → o que já foi carregado e de quando é o arquivo.
+/// (arquivo, modo) → o que já foi carregado e de quando é o arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Modo {
+    Cor,
+    Dados,
+    SpriteSuave,
+    SpritePixelado,
+}
+
 #[derive(Resource, Default)]
-pub struct Texturas(HashMap<(String, bool), (Option<SystemTime>, Handle<Image>)>);
+pub struct Texturas(HashMap<(String, Modo), (Option<SystemTime>, Handle<Image>)>);
 
 impl Texturas {
     /// `e_cor` distingue pintura (sRGB) de dados (normal, rugosidade).
@@ -24,12 +32,40 @@ impl Texturas {
         e_cor: bool,
         imagens: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
+        let modo = if e_cor { Modo::Cor } else { Modo::Dados };
+        self.carregar_com_modo(raiz, arquivo, modo, imagens)
+    }
+
+    /// Imagem 2D (sprite ou folha de blocos): sem mipmaps, borda presa e filtro
+    /// opcional sem borrado (pixel art).
+    pub fn carregar_sprite(
+        &mut self,
+        raiz: &Path,
+        arquivo: &str,
+        pixelado: bool,
+        imagens: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        let modo = if pixelado {
+            Modo::SpritePixelado
+        } else {
+            Modo::SpriteSuave
+        };
+        self.carregar_com_modo(raiz, arquivo, modo, imagens)
+    }
+
+    fn carregar_com_modo(
+        &mut self,
+        raiz: &Path,
+        arquivo: &str,
+        modo: Modo,
+        imagens: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
         if arquivo.is_empty() {
             return None;
         }
         let caminho = raiz.join(arquivo);
         let quando = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok();
-        let chave = (arquivo.to_string(), e_cor);
+        let chave = (arquivo.to_string(), modo);
         let antes = self.0.get(&chave);
         if let Some((de, imagem)) = antes
             && *de == quando
@@ -37,7 +73,13 @@ impl Texturas {
             return Some(imagem.clone());
         }
         let antes = antes.map(|(_, i)| i.clone());
-        match ler(&caminho, e_cor) {
+        let lida = match modo {
+            Modo::Cor => ler(&caminho, true),
+            Modo::Dados => ler(&caminho, false),
+            Modo::SpriteSuave => ler_sprite(&caminho, false),
+            Modo::SpritePixelado => ler_sprite(&caminho, true),
+        };
+        match lida {
             Ok(nova) => {
                 // No mesmo `Handle`, para quem já usa ver a imagem nova.
                 let handle = match antes {
@@ -54,6 +96,37 @@ impl Texturas {
             }
         }
     }
+}
+
+fn ler_sprite(caminho: &Path, pixelado: bool) -> Result<Image, String> {
+    let base = image::open(caminho).map_err(|e| e.to_string())?.to_rgba8();
+    let (largura, altura) = base.dimensions();
+    let tamanho = Extent3d {
+        width: largura,
+        height: altura,
+        depth_or_array_layers: 1,
+    };
+    let mut imagem = Image::new(
+        tamanho,
+        TextureDimension::D2,
+        base.into_raw(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    let filtro = if pixelado {
+        ImageFilterMode::Nearest
+    } else {
+        ImageFilterMode::Linear
+    };
+    imagem.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: filtro,
+        min_filter: filtro,
+        mipmap_filter: filtro,
+        ..default()
+    });
+    Ok(imagem)
 }
 
 fn ler(caminho: &Path, e_cor: bool) -> Result<Image, String> {

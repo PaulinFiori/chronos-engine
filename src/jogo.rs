@@ -20,6 +20,7 @@ use crate::{
     entrada::{Entradas, MouseAcumulado, juntar_mouse},
     fisica::{Mundo, alvos_do_raio},
     logica::Logica,
+    mapa::{Mapas, MapasNoPlay},
     opcoes::Opcoes,
     parentesco::Pai,
     particulas::Emissores,
@@ -361,6 +362,9 @@ struct Controles<'w, 's> {
     config: Option<Res<'w, ConfigDoProjeto>>,
     opcoes: Option<Res<'w, Opcoes>>,
     tipos: Query<'w, 's, &'static Tipo>,
+    mapas: Option<Res<'w, Mapas>>,
+    mapas_play: Option<Res<'w, MapasNoPlay>>,
+    traducoes: Option<Res<'w, crate::idioma::Traducoes>>,
 }
 
 impl Controles<'_, '_> {
@@ -389,11 +393,13 @@ fn simular(
     mut atores: Atores,
     mut passo: ResMut<Passo>,
     mut mundo: ResMut<Mundo>,
+    mut desempenho: Option<ResMut<crate::registro::Desempenho>>,
 ) {
     passo.0 = None;
     if !jogo.deve_avancar() {
         return;
     }
+    let inicio_scripts = std::time::Instant::now();
     jogo.quadros_pedidos = jogo.quadros_pedidos.saturating_sub(1);
     jogo.passos += 1;
     if std::mem::take(&mut jogo.comecou) {
@@ -488,6 +494,13 @@ fn simular(
     let espaco = scripts.progresso.read().map_or(1, |p| p.espaco);
     let opcoes = controles.opcoes.as_deref().map(mapa_das_opcoes);
     entrada.com_estado(parado, espaco, opcoes.unwrap_or_default());
+    if let Some(traducoes) = controles.traducoes.as_deref() {
+        entrada.com_idiomas(&traducoes.atual, &traducoes.codigos());
+        scripts.definir_traducoes(traducoes.mapa_efetivo());
+    } else {
+        entrada.com_idiomas("", &[]);
+    }
+    entrada.com_fps(desempenho.as_deref().map_or(0.0, |d| d.fps));
     controles.entradas.consumir();
     let quem_apertou = entrada.clone();
     // O jogador de cada objeto que emite, para o `ao_apertar` ser só do dele.
@@ -500,6 +513,28 @@ fn simular(
     scripts.definir_alvos(alvos_do_raio(&mundo, |e| {
         atores.get(e).ok().map(|ator| *ator.3)
     }));
+    let mut mapas_2d = HashMap::new();
+    for &(_, entidade) in &ordem {
+        let Ok((_, _, nome, transform, ..)) = atores.get(entidade) else {
+            continue;
+        };
+        if let Ok(Tipo::MapaDeBlocos { arquivo, .. }) = controles.tipos.get(entidade) {
+            if let Some((m, _)) = controles
+                .mapas_play
+                .as_ref()
+                .and_then(|p| p.alterados.get(&entidade))
+            {
+                mapas_2d.insert(nome.to_string(), (*transform, m.clone()));
+            } else if let Some((m, _)) = controles
+                .mapas
+                .as_ref()
+                .and_then(|ms| ms.obter(&projeto.raiz, arquivo))
+            {
+                mapas_2d.insert(nome.to_string(), (*transform, (*m).clone()));
+            }
+        }
+    }
+    scripts.definir_mapas(mapas_2d);
 
     // Os scripts globais vêm antes dos objetos.
     let globais = controles
@@ -681,6 +716,11 @@ fn simular(
     if let Some(escala) = scripts.pedido_de_escala() {
         jogo.escala_do_tempo = escala;
     }
+    if let Some(d) = desempenho.as_deref_mut()
+        && !d.pausado
+    {
+        d.scripts_ms = inicio_scripts.elapsed().as_secs_f32() * 1000.0;
+    }
 }
 
 /// O que as animações precisam no fim do quadro.
@@ -725,6 +765,8 @@ pub fn despachar(
         arquivo_da_cena,
         logicas,
         mut trechos,
+        mapas,
+        mut mapas_play,
     } = extras;
     if passo.0.is_none() {
         return;
@@ -795,6 +837,36 @@ pub fn despachar(
                 Pedido::Trecho(nome, dentro) => {
                     if let Some(trechos) = &mut trechos {
                         trechos.forcados.insert(nome, dentro);
+                    }
+                }
+                Pedido::MudarBloco { mapa, x, y, valor } => {
+                    if let Some(&entidade) = por_nome.get(&mapa)
+                        && let Ok(ator) = atores.get(entidade)
+                        && let Ok(Tipo::MapaDeBlocos { arquivo, .. }) = tipos.get(entidade)
+                        && let Some(no_play) = &mut mapas_play
+                    {
+                        let base = no_play
+                            .alterados
+                            .get(&entidade)
+                            .map(|(m, _)| m.clone())
+                            .or_else(|| {
+                                mapas
+                                    .as_ref()?
+                                    .obter(&projeto.raiz, arquivo)
+                                    .map(|(m, _)| (*m).clone())
+                            });
+                        if let Some(mut m) = base {
+                            let local = ator
+                                .3
+                                .compute_affine()
+                                .inverse()
+                                .transform_point3(Vec3::new(x, y, ator.3.translation.z));
+                            if let Some((cx, cy)) = m.celula_em(Vec2::new(local.x, local.y))
+                                && m.definir(cx, cy, valor)
+                            {
+                                no_play.atualizar(entidade, m);
+                            }
+                        }
                     }
                 }
                 Pedido::Pausar(pausar) => {
@@ -1290,14 +1362,52 @@ pub(crate) struct Extras<'w, 's> {
     config: Option<Res<'w, ConfigDoProjeto>>,
     arquivo_da_cena: Option<Res<'w, ArquivoDaCena>>,
     logicas: Query<'w, 's, &'static Logica>,
+    mapas: Option<Res<'w, Mapas>>,
+    mapas_play: Option<ResMut<'w, MapasNoPlay>>,
 }
 
-/// Os controles clicáveis começam com o valor da cena (ou da opção) no `obj`.
+/// Os controles clicáveis e sprites começam com o valor da cena (ou da opção) no `obj`.
 fn semear(tipo: &Tipo, opcoes: Option<&Opcoes>, estado: &mut DoObjeto) {
+    if let Tipo::Sprite {
+        espelhar_x,
+        espelhar_y,
+        quadro,
+        camada,
+        ordem,
+        opacidade,
+        ..
+    } = *tipo
+    {
+        estado
+            .variaveis
+            .entry("espelhar_x".into())
+            .or_insert(espelhar_x.into());
+        estado
+            .variaveis
+            .entry("espelhar_y".into())
+            .or_insert(espelhar_y.into());
+        estado
+            .variaveis
+            .entry("quadro".into())
+            .or_insert((quadro as i64).into());
+        estado
+            .variaveis
+            .entry("camada".into())
+            .or_insert((camada as i64).into());
+        estado
+            .variaveis
+            .entry("ordem".into())
+            .or_insert((ordem as i64).into());
+        estado
+            .variaveis
+            .entry("opacidade".into())
+            .or_insert(Dynamic::from_float(f64::from(opacidade)));
+        return;
+    }
     if !tipo.e_clicavel() {
         return;
     }
-    let atual = crate::ui::estado_do_controle(tipo, None, opcoes);
+    let atual = crate::ui::estado_do_controle(tipo, None, opcoes, None);
     let (chave, valor) = match tipo {
         Tipo::Barra { .. } => ("valor", Dynamic::from_float(f64::from(atual.valor))),
         Tipo::Marcacao { .. } => ("marcada", atual.marcada.into()),

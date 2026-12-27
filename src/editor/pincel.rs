@@ -16,6 +16,7 @@ use crate::{
     console::Console,
     guardados::Dados,
     luz::Luz,
+    mapa::{LADO_MAXIMO, MapaDeBlocos, Mapas},
     projeto::{Item, Projeto},
     terreno::{CAMADAS, Camada, Pincel as Relevar, RESOLUCOES, Relevo, Relevos},
     vegetacao::{Especie, Forma, Plantio, Plantios, Sorte},
@@ -34,6 +35,10 @@ pub enum Modo {
     Arrancar,
     /// Coloca cópias de um prefab como objetos de verdade.
     Prefab,
+    /// Pinta blocos num Mapa de blocos 2D.
+    PintarBloco,
+    ApagarBloco,
+    PreencherBloco,
 }
 
 impl Modo {
@@ -48,11 +53,19 @@ impl Modo {
         matches!(self, Self::Plantar | Self::Arrancar)
     }
 
+    fn do_mapa(self) -> bool {
+        matches!(
+            self,
+            Self::PintarBloco | Self::ApagarBloco | Self::PreencherBloco
+        )
+    }
+
     /// Se o modo pinta o objeto selecionado deste tipo.
     pub fn serve(self, tipo: &Tipo) -> bool {
         match tipo {
             Tipo::Terreno { .. } => self.do_terreno() || self == Self::Prefab,
             Tipo::Vegetacao { .. } => self.da_vegetacao() || self == Self::Prefab,
+            Tipo::MapaDeBlocos { .. } => self.do_mapa(),
             _ => false,
         }
     }
@@ -92,6 +105,10 @@ pub struct Pincel {
     /// Ajustes do "Gerar relevo".
     altura_dos_morros: f32,
     largura_dos_morros: f32,
+    /// Bloco escolhido na paleta do Mapa de blocos (começa em 1).
+    bloco: u16,
+    /// Mira de célula do Mapa de blocos: (centro no mundo, tamanho no mundo).
+    pub celula: Option<(Vec3, Vec2)>,
 }
 
 impl Pincel {
@@ -102,6 +119,7 @@ impl Pincel {
             Ok("pintar") => Modo::Pintar,
             Ok("plantar") => Modo::Plantar,
             Ok("objetos") => Modo::Prefab,
+            Ok("bloco") => Modo::PintarBloco,
             _ => Modo::Nenhum,
         }
     }
@@ -127,6 +145,8 @@ impl Default for Pincel {
             semente: 1,
             altura_dos_morros: 6.0,
             largura_dos_morros: 24.0,
+            bloco: 1,
+            celula: None,
         }
     }
 }
@@ -137,6 +157,7 @@ pub struct Pintura<'w> {
     pub pincel: ResMut<'w, Pincel>,
     pub relevos: Res<'w, Relevos>,
     pub plantios: Res<'w, Plantios>,
+    pub mapas: Res<'w, Mapas>,
     pub luz: ResMut<'w, Luz>,
 }
 
@@ -179,14 +200,37 @@ impl Pintura<'_> {
             .is_some_and(|o| self.pincel.modo.serve(o.4))
     }
 
-    /// Onde o mouse aponta: no terreno, ou num plano na altura do objeto.
+    /// Onde o mouse aponta: no mapa (plano XY), no terreno, ou num plano horizontal.
     pub fn apontar(
-        &self,
+        &mut self,
         objetos: &Objetos,
         principal: Entity,
         projeto: &Projeto,
         raio: Ray3d,
     ) -> Option<Vec3> {
+        self.pincel.celula = None;
+        if let Ok(item) = objetos.get(principal)
+            && let Tipo::MapaDeBlocos { arquivo, .. } = item.4
+        {
+            let normal = item.3.rotation * Vec3::Z;
+            let plano = InfinitePlane3d::new(normal);
+            let distancia = raio.intersect_plane(item.3.translation, plano)?;
+            let ponto = raio.get_point(distancia);
+            if let Some((mapa, _)) = self.mapas.obter(&projeto.raiz, arquivo) {
+                let local = mundo_para_local(item.3, ponto);
+                if let Some((cx, cy)) = mapa.celula_em(Vec2::new(local.x, local.y)) {
+                    let c = mapa.centro_da_celula(cx, cy);
+                    let centro_mundo = item.3.transform_point(Vec3::new(c.x, c.y, 0.0));
+                    let tam = Vec2::new(
+                        mapa.tamanho * item.3.scale.x.abs(),
+                        mapa.tamanho * item.3.scale.y.abs(),
+                    );
+                    self.pincel.celula = Some((centro_mundo, tam));
+                    return Some(ponto);
+                }
+            }
+            return None;
+        }
         if let Some((_, ponto)) = no_terreno(objetos, &self.relevos, projeto, raio) {
             return Some(ponto);
         }
@@ -307,6 +351,38 @@ impl Pintura<'_> {
                     self.marcar(arquivo);
                 }
             }
+            Tipo::MapaDeBlocos { arquivo, .. } => {
+                let Some((mapa, _)) = self.mapas.obter(&projeto.raiz, arquivo) else {
+                    return;
+                };
+                let local = mundo_para_local(transform, ponto);
+                let Some((cx, cy)) = mapa.celula_em(Vec2::new(local.x, local.y)) else {
+                    return;
+                };
+                let valor = match modo {
+                    Modo::PintarBloco if inverter => 0,
+                    Modo::ApagarBloco if inverter => self.pincel.bloco.max(1),
+                    Modo::ApagarBloco => 0,
+                    Modo::PintarBloco | Modo::PreencherBloco => self.pincel.bloco.max(1),
+                    _ => return,
+                };
+                let mut novo = (*mapa).clone();
+                let mudou = if modo == Modo::PreencherBloco {
+                    // Balde dispara uma vez por clique.
+                    if self.pincel.ultimo.is_some() {
+                        false
+                    } else {
+                        self.pincel.ultimo = Some(ponto);
+                        novo.preencher(cx, cy, valor) > 0
+                    }
+                } else {
+                    novo.definir(cx, cy, valor)
+                };
+                if mudou {
+                    self.mapas.definir(arquivo, novo);
+                    self.marcar(arquivo);
+                }
+            }
             _ => {}
         }
     }
@@ -336,8 +412,10 @@ impl Pintura<'_> {
         for arquivo in std::mem::take(&mut self.pincel.pendentes) {
             let gravado = if self.relevos.obter(&projeto.raiz, &arquivo).is_some() {
                 self.relevos.gravar(&projeto.raiz, &arquivo)
-            } else {
+            } else if self.plantios.obter(&projeto.raiz, &arquivo).is_some() {
                 self.plantios.gravar(&projeto.raiz, &arquivo)
+            } else {
+                self.mapas.gravar(&projeto.raiz, &arquivo)
             };
             match gravado {
                 Ok(Some((antes, depois))) => trocas.push(Troca {
@@ -378,6 +456,18 @@ impl Pintura<'_> {
                 self.vegetacao(ui, &mut novo, projeto);
                 if novo != *plantio {
                     self.plantios.definir(arquivo, novo);
+                    self.marcar(arquivo);
+                }
+            }
+            Tipo::MapaDeBlocos { arquivo, .. } => {
+                let Some((mapa, _)) = self.mapas.obter(&projeto.raiz, arquivo) else {
+                    ui.weak(format!("Não foi possível ler {arquivo}."));
+                    return;
+                };
+                let mut novo = (*mapa).clone();
+                self.mapa(ui, &mut novo, projeto);
+                if novo != *mapa {
+                    self.mapas.definir(arquivo, novo);
                     self.marcar(arquivo);
                 }
             }
@@ -596,6 +686,165 @@ impl Pintura<'_> {
             }
         });
     }
+
+    fn mapa(&mut self, ui: &mut egui::Ui, mapa: &mut MapaDeBlocos, projeto: &Projeto) {
+        secao(ui, "Pintar blocos", |ui| {
+            self.modos(
+                ui,
+                &[
+                    (Modo::PintarBloco, "Pintar"),
+                    (Modo::ApagarBloco, "Apagar"),
+                    (Modo::PreencherBloco, "Preencher"),
+                ],
+            );
+            if !self.pincel.modo.do_mapa() {
+                ui.weak("Escolha um modo e clique ou arraste na vista da cena.");
+            } else {
+                ui.weak("Clique/arraste pinta · Shift apaga · Esc sai.");
+            }
+            let total = mapa.total_de_tipos();
+            self.pincel.bloco = self.pincel.bloco.clamp(1, total);
+            ui.add_space(4.0);
+            ui.label("Bloco");
+            ui.horizontal_wrapped(|ui| {
+                let limite = total.min(32);
+                for id in 1..=limite {
+                    let escolhido = self.pincel.bloco == id;
+                    let (r, g, b) = mapa.cor_do_bloco(id);
+                    let botao = if mapa.imagem.is_empty() {
+                        let cor = egui::Color32::from_rgb(r, g, b);
+                        let texto = egui::RichText::new(format!("{id}")).color(
+                            if (r as u16 + g as u16 + b as u16) > 420 {
+                                egui::Color32::BLACK
+                            } else {
+                                egui::Color32::WHITE
+                            },
+                        );
+                        let mut b = egui::Button::new(texto)
+                            .fill(cor)
+                            .min_size(egui::vec2(26.0, 24.0));
+                        if escolhido {
+                            b = b.stroke(egui::Stroke::new(2.0, egui::Color32::WHITE));
+                        }
+                        ui.add(b)
+                    } else {
+                        ui.selectable_label(escolhido, format!("#{id}"))
+                    };
+                    if botao.clicked() {
+                        self.pincel.bloco = id;
+                        if !self.pincel.modo.do_mapa() {
+                            self.pincel.modo = Modo::PintarBloco;
+                        }
+                    }
+                }
+            });
+            if total > 32 {
+                ui.horizontal(|ui| {
+                    ui.label("Índice");
+                    ui.add(egui::DragValue::new(&mut self.pincel.bloco).range(1..=total));
+                });
+            }
+        });
+        secao(ui, "Grade e folha", |ui| {
+            let (mut l, mut a) = (mapa.largura, mapa.altura);
+            ui.horizontal(|ui| {
+                ui.label("Tamanho (blocos)");
+                ui.add(
+                    egui::DragValue::new(&mut l)
+                        .range(1..=LADO_MAXIMO)
+                        .prefix("L: "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut a)
+                        .range(1..=LADO_MAXIMO)
+                        .prefix("A: "),
+                );
+            });
+            if (l, a) != (mapa.largura, mapa.altura) {
+                mapa.redimensionar(l, a);
+            }
+            barra(ui, "Lado do bloco", &mut mapa.tamanho, 0.1..=10.0);
+            ui.horizontal(|ui| {
+                ui.label("Folha (imagem)");
+                let atual = (!mapa.imagem.is_empty()).then(|| mapa.imagem.clone());
+                let imagens = projeto.todos(Item::Imagem);
+                if let Some(nova) = escolher(ui, "folha_do_mapa", atual, imagens, false) {
+                    mapa.imagem = nova.unwrap_or_default();
+                }
+            });
+            if !mapa.imagem.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label("Divisão");
+                    ui.add(
+                        egui::DragValue::new(&mut mapa.folha.0)
+                            .range(1..=64)
+                            .prefix("C: "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut mapa.folha.1)
+                            .range(1..=64)
+                            .prefix("L: "),
+                    );
+                });
+                ui.checkbox(&mut mapa.pixelado, "Sem borrado (pixel art)");
+            } else {
+                ui.add_space(4.0);
+                ui.label("Paleta de cores");
+                let pode_remover = mapa.cores.len() > 1;
+                let mut remover = None;
+                for (i, c) in mapa.cores.iter_mut().enumerate() {
+                    ui.push_id(("cor_bloco", i), |ui| {
+                        ui.horizontal(|ui| {
+                            cor(ui, &format!("Bloco {}", i + 1), c);
+                            if pode_remover && ui.small_button("✖").clicked() {
+                                remover = Some(i);
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = remover {
+                    mapa.cores.remove(i);
+                }
+                if mapa.cores.len() < 32 && ui.button("+ Cor").clicked() {
+                    mapa.cores.push((160, 160, 175));
+                }
+            }
+            ui.separator();
+            let mut todos_solidos = mapa.solidos.is_empty();
+            if ui
+                .checkbox(&mut todos_solidos, "Todos os blocos são sólidos")
+                .changed()
+            {
+                if todos_solidos {
+                    mapa.solidos.clear();
+                } else {
+                    mapa.solidos = vec![1];
+                }
+            }
+            if !todos_solidos {
+                ui.weak("Marque quais blocos colidem:");
+                let limite = mapa.total_de_tipos().min(32);
+                ui.horizontal_wrapped(|ui| {
+                    for id in 1..=limite {
+                        let mut ativo = mapa.solidos.contains(&id);
+                        if ui.checkbox(&mut ativo, format!("{id}")).changed() {
+                            if ativo {
+                                if !mapa.solidos.contains(&id) {
+                                    mapa.solidos.push(id);
+                                    mapa.solidos.sort_unstable();
+                                }
+                            } else {
+                                mapa.solidos.retain(|&v| v != id);
+                            }
+                        }
+                    }
+                });
+            }
+            if ui.button("Limpar mapa").clicked() {
+                mapa.blocos.fill(0);
+            }
+        });
+    }
 }
 
 fn editar_especie(ui: &mut egui::Ui, e: &mut Especie, modelos: &[String], materiais: &[String]) {
@@ -655,6 +904,9 @@ pub fn criar_arquivos(mut objetos: Query<&mut Tipo, Changed<Tipo>>, projeto: Res
                 }
                 .texto(),
             ),
+            Tipo::MapaDeBlocos { arquivo, .. } if arquivo.is_empty() => {
+                ("mapas", "mapa", MapaDeBlocos::novo(16, 10).texto())
+            }
             _ => continue,
         };
         let novo = (1..)
@@ -668,7 +920,9 @@ pub fn criar_arquivos(mut objetos: Query<&mut Tipo, Changed<Tipo>>, projeto: Res
             .and_then(|c| crate::mcp::arquivos::gravar(&projeto.raiz.join(&novo), c.as_bytes()));
         match gravado {
             Ok(()) => match &mut *tipo {
-                Tipo::Terreno { arquivo } | Tipo::Vegetacao { arquivo } => *arquivo = novo,
+                Tipo::Terreno { arquivo }
+                | Tipo::Vegetacao { arquivo }
+                | Tipo::MapaDeBlocos { arquivo, .. } => *arquivo = novo,
                 _ => {}
             },
             Err(erro) => error!("{novo}: {erro}"),
@@ -676,8 +930,24 @@ pub fn criar_arquivos(mut objetos: Query<&mut Tipo, Changed<Tipo>>, projeto: Res
     }
 }
 
-/// O círculo do pincel sobre a vista.
+/// O círculo do pincel (terreno/vegetação) ou o quadrado da célula (mapa de blocos) sobre a vista.
 pub fn desenhar(mut gizmos: Gizmos<Frente>, pincel: Res<Pincel>) {
+    if pincel.modo.do_mapa() {
+        if let Some((centro, tam)) = pincel.celula {
+            let (mx, my) = (tam.x * 0.5, tam.y * 0.5);
+            let a = centro + Vec3::new(-mx, -my, 0.0);
+            let b = centro + Vec3::new(mx, -my, 0.0);
+            let c = centro + Vec3::new(mx, my, 0.0);
+            let d = centro + Vec3::new(-mx, my, 0.0);
+            let cor = if pincel.modo == Modo::ApagarBloco {
+                Color::srgb(0.95, 0.35, 0.35)
+            } else {
+                Color::srgb(1.0, 0.8, 0.2)
+            };
+            gizmos.linestrip([a, b, c, d, a], cor);
+        }
+        return;
+    }
     let Some(mira) = pincel.mira.filter(|_| pincel.modo != Modo::Nenhum) else {
         return;
     };

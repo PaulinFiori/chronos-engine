@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use bevy::{
     anti_alias::fxaa::Fxaa,
-    camera::ClearColorConfig,
+    camera::{ClearColorConfig, ScalingMode},
     core_pipeline::prepass::{DepthPrepass, NormalPrepass},
     light::{
         DirectionalLightShadowMap, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox,
@@ -40,6 +40,9 @@ const CEU: f32 = 1000.0;
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Visual {
+    /// Só na câmera: projeção ortográfica e altura visível no mundo (2D).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ortografica: Option<f32>,
     /// Só na câmera. Sem ele, o fundo cinza de sempre.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ceu: Option<Ceu>,
@@ -345,13 +348,16 @@ impl Visual {
 
     /// Recusa valores fora da faixa e campos que o objeto não usa.
     pub fn conferir(&self, tipo: &Tipo) -> Result<(), String> {
-        let da_camera = self.ceu.is_some()
+        let da_camera = self.ortografica.is_some()
+            || self.ceu.is_some()
             || self.ambiente.is_some()
             || self.neblina.is_some()
             || self.pos.is_some()
             || self.qualidade.is_some();
         if da_camera && *tipo != Tipo::Camera {
-            return Err("ceu, ambiente, neblina, pos e qualidade são da Camera".into());
+            return Err(
+                "ortografica, ceu, ambiente, neblina, pos e qualidade são da Camera".into(),
+            );
         }
         if self.sombra.is_some() && !e_luz(tipo) {
             return Err("sombra é do Sol, da Luz pontual e do Holofote".into());
@@ -363,6 +369,9 @@ impl Visual {
                 Err(format!("{nome} precisa ficar entre {minimo} e {maximo}"))
             }
         };
+        if let Some(altura) = self.ortografica {
+            dentro("ortografica", altura, 0.1, 10_000.0)?;
+        }
         if let Some(c) = &self.ceu {
             dentro("ceu.brilho", c.brilho, 0.0, 100.0)?;
             dentro("ceu.giro", c.giro, -360.0, 360.0)?;
@@ -422,6 +431,7 @@ pub enum Ajuste {
     Saturacao(f32),
     BrilhoDoCeu(f32),
     GiroDoCeu(f32),
+    Ortografica(f32),
 }
 
 impl Ajuste {
@@ -460,6 +470,9 @@ impl Ajuste {
                     c.giro = faixa(g, -360.0, 360.0);
                 }
             }
+            Self::Ortografica(altura) => {
+                v.ortografica = Some(faixa(altura, 0.1, 10_000.0));
+            }
         }
     }
 }
@@ -485,11 +498,23 @@ fn data_do_fundo(fundo: &Fundo, projeto: &Projeto) -> Option<SystemTime> {
         .ok()
 }
 
+/// Projeção ortográfica usada em câmeras 2D (altura visível constante, sem distorcer).
+pub fn projecao_ortografica(altura: f32) -> Projection {
+    Projection::Orthographic(OrthographicProjection {
+        near: -1000.0,
+        far: 1000.0,
+        scaling_mode: ScalingMode::FixedVertical {
+            viewport_height: altura.max(0.1),
+        },
+        ..OrthographicProjection::default_3d()
+    })
+}
+
 /// Leva o `visual` da câmera da cena para todas as câmeras 3D.
 fn aplicar_nas_cameras(
     mut commands: Commands,
     da_cena: Query<(&Tipo, Option<&Visual>), With<NaCena>>,
-    cameras: Query<Entity, With<Camera3d>>,
+    cameras: Query<(Entity, Has<NaCena>), With<Camera3d>>,
     novas: Query<(), Added<Camera3d>>,
     mut todas: Query<&mut Camera, With<Camera3d>>,
     jogo: Option<Res<Jogo>>,
@@ -550,7 +575,8 @@ fn aplicar_nas_cameras(
     }
 
     let pos = querido.pos.clone().unwrap_or_default();
-    for entidade in &cameras {
+    let cor_solida_orto = querido.ortografica.is_some() && matches!(fundo, Some(Fundo::Cor(_)));
+    for (entidade, e_da_cena) in &cameras {
         if let Ok(mut camera) = todas.get_mut(entidade) {
             camera.clear_color = match fundo {
                 Some(Fundo::Cor(c)) => ClearColorConfig::Custom(cor(*c)),
@@ -558,8 +584,14 @@ fn aplicar_nas_cameras(
             };
         }
         let mut alvo = commands.entity(entidade);
+        if e_da_cena {
+            match querido.ortografica {
+                Some(altura) => alvo.insert(projecao_ortografica(altura)),
+                None => alvo.insert(Projection::Perspective(PerspectiveProjection::default())),
+            };
+        }
         match (&querido.ceu, &aplicado.ceu) {
-            (Some(c), Some((.., imagem))) => {
+            (Some(c), Some((.., imagem))) if !cor_solida_orto => {
                 let rotacao = Quat::from_rotation_y(c.giro.to_radians());
                 alvo.insert(Skybox {
                     image: Some(imagem.clone()),

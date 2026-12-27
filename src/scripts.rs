@@ -289,11 +289,22 @@ impl Entrada {
             .map_or(0.0, |v| v as f32)
     }
 
-    /// `jogo.pausado`, `jogo.espaco` e `jogo.opcoes`.
+    /// `jogo.pausado`, `jogo.espaco`, `jogo.opcoes`, `jogo.idioma` e `jogo.idiomas`.
     pub fn com_estado(&mut self, pausado: bool, espaco: u32, opcoes: Map) {
         self.mapa.insert("pausado".into(), pausado.into());
         self.mapa.insert("espaco".into(), i64::from(espaco).into());
         self.mapa.insert("opcoes".into(), opcoes.into());
+    }
+
+    pub fn com_idiomas(&mut self, atual: &str, disponiveis: &[String]) {
+        self.mapa.insert("idioma".into(), atual.to_string().into());
+        let lista: Array = disponiveis.iter().cloned().map(Dynamic::from).collect();
+        self.mapa.insert("idiomas".into(), lista.into());
+    }
+
+    pub fn com_fps(&mut self, fps: f32) {
+        self.mapa
+            .insert("fps".into(), Dynamic::from_float(f64::from(fps)));
     }
 
     pub fn com_variaveis(&mut self, nome: &str, variaveis: &Map) {
@@ -436,6 +447,13 @@ pub enum Pedido {
     Visual(crate::visual::Ajuste),
     /// Força um Trecho a entrar ou sair.
     Trecho(String, bool),
+    /// Muda um bloco num Mapa de blocos durante o Play (temporário, volta no Parar).
+    MudarBloco {
+        mapa: String,
+        x: f32,
+        y: f32,
+        valor: u16,
+    },
     Ligar(String, Ligacao),
     Desligar(String, Ligacao),
     /// Chama `funcao` em todos do grupo.
@@ -524,6 +542,10 @@ struct Anfitriao {
     mensagens: Vec<String>,
     /// O cenário onde o `caminho()` procura, durante o Play.
     mapa: Option<Arc<Mapa>>,
+    /// Mapas de blocos 2D (nome -> (Transform, dados)), para `bloco_em()`.
+    mapas_2d: HashMap<String, (Transform, crate::mapa::MapaDeBlocos)>,
+    /// Traduções efetivas do idioma atual (com fallback para o padrão).
+    traducoes: std::collections::BTreeMap<String, String>,
     /// O último caminho que cada objeto pediu, para o editor desenhar.
     caminhos: HashMap<Entity, Vec<Vec3>>,
     /// `animar()` e companhia, de quem chamou.
@@ -603,6 +625,17 @@ impl Default for Scripts {
                 let direcao = Vec3::new(dx as f32, dy as f32, dz as f32);
                 lidos.read().map_or(Dynamic::UNIT, |alvos| {
                     lancar_raio(&alvos, origem, direcao, alcance as f32)
+                })
+            },
+        );
+        let lidos_2d = alvos.clone();
+        motor.register_fn(
+            "raio_2d",
+            move |x: Dynamic, y: Dynamic, dx: Dynamic, dy: Dynamic, alcance: Dynamic| {
+                let origem = Vec3::new(real(&x) as f32, real(&y) as f32, 0.0);
+                let direcao = Vec3::new(real(&dx) as f32, real(&dy) as f32, 0.0);
+                lidos_2d.read().map_or(Dynamic::UNIT, |alvos| {
+                    lancar_raio(&alvos, origem, direcao, real(&alcance) as f32)
                 })
             },
         );
@@ -1074,6 +1107,44 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
         &mut h,
         Visual::GiroDoCeu(n(&v))
     ));
+    registrar!("camera_2d", |h, altura: Dynamic| no_visual(
+        &mut h,
+        Visual::Ortografica(n(&altura))
+    ));
+    registrar!("bloco_em", |h, nome: &str, x: Dynamic, y: Dynamic| {
+        let Some((transform, mapa)) = h.mapas_2d.get(nome) else {
+            return 0i64;
+        };
+        let local = transform
+            .compute_affine()
+            .inverse()
+            .transform_point3(Vec3::new(n(&x), n(&y), transform.translation.z));
+        mapa.celula_em(Vec2::new(local.x, local.y))
+            .map_or(0i64, |(cx, cy)| i64::from(mapa.obter(cx, cy)))
+    });
+    registrar!("mudar_bloco", |h,
+                               nome: &str,
+                               x: Dynamic,
+                               y: Dynamic,
+                               valor: i64| {
+        let (px, py) = (n(&x), n(&y));
+        let val = valor.clamp(0, i64::from(u16::MAX)) as u16;
+        if let Some((transform, mapa)) = h.mapas_2d.get_mut(nome) {
+            let local = transform
+                .compute_affine()
+                .inverse()
+                .transform_point3(Vec3::new(px, py, transform.translation.z));
+            if let Some((cx, cy)) = mapa.celula_em(Vec2::new(local.x, local.y)) {
+                mapa.definir(cx, cy, val);
+            }
+        }
+        h.pedidos.push(Pedido::MudarBloco {
+            mapa: nome.into(),
+            x: px,
+            y: py,
+            valor: val,
+        });
+    });
     let mensagens = anfitriao.clone();
     motor.on_print(move |texto| {
         if let Ok(mut h) = mensagens.write() {
@@ -1152,7 +1223,28 @@ fn registrar_jogo(
     pedido!("resolucao", |l: i64, a: i64| Pedido::Ajuste(
         Ajuste::Resolucao(espaco(l), espaco(a))
     ));
+    pedido!("idioma", |codigo: &str| Pedido::Ajuste(Ajuste::Idioma(
+        codigo.to_string()
+    )));
     pedido!("restaurar_opcoes", || Pedido::Ajuste(Ajuste::Restaurar));
+
+    let trad = anfitriao.clone();
+    motor.register_fn("traduzir", move |chave: &str| -> String {
+        trad.read()
+            .ok()
+            .and_then(|h| h.traducoes.get(chave).cloned())
+            .unwrap_or_else(|| chave.to_string())
+    });
+    let trad = anfitriao.clone();
+    motor.register_fn("traduzir_com", move |chave: &str, args: Array| -> String {
+        let base = trad
+            .read()
+            .ok()
+            .and_then(|h| h.traducoes.get(chave).cloned())
+            .unwrap_or_else(|| chave.to_string());
+        let valores: Vec<String> = args.iter().map(|v| v.to_string()).collect();
+        crate::idioma::interpolar(&base, &valores)
+    });
 
     let com = progresso.clone();
     motor.register_fn("salvar_valor", move |chave: &str, valor: Dynamic| {
@@ -1206,6 +1298,7 @@ pub fn mapa_das_opcoes(o: &Opcoes) -> Map {
     mapa.insert("sincronizacao".into(), o.sincronizacao.into());
     mapa.insert("largura".into(), i64::from(o.largura).into());
     mapa.insert("altura".into(), i64::from(o.altura).into());
+    mapa.insert("idioma".into(), o.idioma.clone().into());
     mapa
 }
 
@@ -1628,6 +1721,18 @@ impl Scripts {
     pub fn definir_alvos(&self, novos: Vec<Alvo>) {
         if let Ok(mut alvos) = self.alvos.write() {
             *alvos = novos;
+        }
+    }
+
+    pub fn definir_mapas(&self, novos: HashMap<String, (Transform, crate::mapa::MapaDeBlocos)>) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.mapas_2d = novos;
+        }
+    }
+
+    pub fn definir_traducoes(&self, mapa: std::collections::BTreeMap<String, String>) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.traducoes = mapa;
         }
     }
 

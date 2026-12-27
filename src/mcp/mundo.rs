@@ -242,6 +242,34 @@ fn estado(world: &mut World) -> Value {
             "objetos_mudados_desde_o_calculo": luz.velhos,
         });
     }
+    if let Some(d) = world.get_resource::<crate::registro::Desempenho>() {
+        saida["desempenho"] = json!({
+            "fps": d.fps,
+            "quadro_ms": d.ultimo_ms,
+            "media_ms": d.media_ms,
+            "pior_ms": d.pior_ms,
+            "scripts_ms": d.scripts_ms,
+            "objetos": d.objetos,
+            "entidades": d.entidades,
+            "malhas": d.malhas,
+            "materiais": d.materiais,
+            "imagens": d.imagens,
+            "memoria_mb": d.memoria_mb,
+        });
+    }
+    let exts = crate::editor::extensoes::listar(&world.resource::<Projeto>().raiz);
+    if !exts.is_empty() {
+        saida["extensoes"] = json!(exts
+            .into_iter()
+            .map(|e| json!({
+                "arquivo": e.arquivo,
+                "nome": e.nome,
+                "descricao": e.descricao,
+                "acoes": e.acoes.into_iter().map(|a| json!({ "id": a.id, "titulo": a.titulo })).collect::<Vec<_>>(),
+                "erro": e.erro,
+            }))
+            .collect::<Vec<_>>());
+    }
     saida
 }
 

@@ -83,7 +83,9 @@ pub fn executar(world: &mut World, nome: &str, argumentos: &Value) -> Result<Val
         "configurar_projeto" => configurar_projeto(world, argumentos),
         "editar_terreno" => cenario::editar_terreno(world, argumentos),
         "editar_vegetacao" => cenario::editar_vegetacao(world, argumentos),
+        "editar_mapa" => cenario::editar_mapa(world, argumentos),
         "calcular_luz" => cenario::calcular_luz(world, argumentos),
+        "executar_extensao" => executar_extensao(world, argumentos),
         _ => Err(format!("ferramenta desconhecida: {nome}")),
     }
 }
@@ -235,6 +237,24 @@ fn conferir_tipo(projeto: &Projeto, tipo: &Tipo) -> Result<(), String> {
         }
         Tipo::Vegetacao { arquivo } if !arquivo.is_empty() => {
             existente(projeto, arquivo, Item::Vegetacao).map(drop)
+        }
+        Tipo::MapaDeBlocos { arquivo, .. } if !arquivo.is_empty() => {
+            existente(projeto, arquivo, Item::Mapa).map(drop)
+        }
+        Tipo::Sprite {
+            arquivo,
+            tamanho: (w, h),
+            folha: (c, l),
+            ..
+        } => {
+            positivos(&[*w, *h], "Sprite")?;
+            if *c == 0 || *l == 0 {
+                return Err("Sprite: folha precisa ter pelo menos 1 coluna e 1 linha".into());
+            }
+            match arquivo.is_empty() {
+                true => Ok(()),
+                false => existente(projeto, arquivo, Item::Imagem).map(drop),
+            }
         }
         Tipo::Trecho { cena, raio, .. } => {
             positivos(&[*raio], "Trecho")?;
@@ -631,8 +651,11 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     }
     let logica = componente::<Logica>(argumentos, "logica")?;
     let animacao = componente::<Animacao>(argumentos, "animacao")?;
-    if matches!(animacao, Some(Some(_))) && !matches!(objeto.tipo, Tipo::Modelo { .. }) {
-        return Err("só um Modelo 3D tem animações".into());
+    if let Some(Some(anim)) = &animacao
+        && !matches!(objeto.tipo, Tipo::Modelo { .. } | Tipo::Sprite { .. })
+        && anim.proprias.is_empty()
+    {
+        return Err("só Modelo 3D, Sprite ou animações próprias do editor têm animações".into());
     }
     let particulas = componente::<Particulas>(argumentos, "particulas")?;
     let visual = componente::<Visual>(argumentos, "visual")?;
@@ -796,6 +819,7 @@ fn mesmo_arquivo(a: &Path, b: &Path) -> bool {
 enum Conteudo {
     Projeto,
     Material,
+    Idioma,
     Cena,
     Prefab,
     Script,
@@ -807,6 +831,10 @@ fn classificar(caminho: &str, conteudo: &str) -> Result<Conteudo, String> {
     if caminho == ARQUIVO_DO_PROJETO {
         ron::from_str::<ConfigDoProjeto>(conteudo).map_err(|e| e.to_string())?;
         return Ok(Conteudo::Projeto);
+    }
+    if caminho.starts_with("idiomas/") {
+        crate::idioma::Idioma::interpretar(conteudo)?;
+        return Ok(Conteudo::Idioma);
     }
     if ron::from_str::<Material>(conteudo).is_ok() {
         return Ok(Conteudo::Material);
@@ -834,24 +862,53 @@ fn classificar(caminho: &str, conteudo: &str) -> Result<Conteudo, String> {
 }
 
 fn conferir_prefab(caminho: &str, cena: &Cena) -> Result<(), String> {
-    let ligado = |o: &cena::Objeto, parte: Option<u32>| {
-        o.prefab
-            .as_ref()
-            .is_some_and(|p| p.arquivo == caminho && parte.is_none_or(|n| p.parte == n))
-    };
-    let raiz = cena.objetos.first().is_some_and(|o| ligado(o, Some(0)));
+    let raiz = cena
+        .objetos
+        .first()
+        .and_then(|o| o.prefab.as_ref())
+        .is_some_and(|p| p.arquivo == caminho && p.parte == 0);
     let mut partes = BTreeSet::new();
     let resto = cena.objetos.iter().enumerate().all(|(i, o)| {
-        ligado(o, None)
-            && (i == 0 || o.pai.is_some())
-            && o.prefab.as_ref().is_some_and(|p| partes.insert(p.parte))
+        let Some(p) = &o.prefab else {
+            return false;
+        };
+        if i == 0 {
+            return partes.insert(p.parte);
+        }
+        let Some(pai_idx) = o.pai else {
+            return false;
+        };
+        if p.arquivo == caminho {
+            partes.insert(p.parte)
+        } else if p.parte == 0 {
+            // Raiz de um prefab aninhado: se pendurada diretamente neste prefab,
+            // ocupa a parte `no_pai` dele.
+            let pai_e_deste = cena
+                .objetos
+                .get(pai_idx as usize)
+                .and_then(|pai| pai.prefab.as_ref())
+                .is_some_and(|pp| pp.arquivo == caminho);
+            if pai_e_deste {
+                p.no_pai.is_some_and(|np| partes.insert(np))
+            } else {
+                true
+            }
+        } else {
+            // Parte interna de um prefab aninhado: precisa existir a raiz dele na cena.
+            cena.objetos.iter().any(|r| {
+                r.prefab
+                    .as_ref()
+                    .is_some_and(|rp| rp.arquivo == p.arquivo && rp.parte == 0)
+            })
+        }
     });
     if raiz && resto {
         Ok(())
     } else {
         Err(format!(
             "sem câmera, só vale como prefab: a raiz primeiro, os outros dentro dela, e cada \
-             objeto com prefab: Some((arquivo: \"{caminho}\", parte: N)), a raiz na parte 0"
+             objeto com prefab: Some((arquivo: \"{caminho}\", parte: N)), a raiz na parte 0 \
+             (ou um prefab aninhado com parte: 0 e no_pai: Some(N))"
         ))
     }
 }
@@ -868,6 +925,7 @@ fn validar(caminho: &str, conteudo: &str, antigo: Option<&[u8]>) -> Result<Conte
         Some("cenas") => Some(Conteudo::Cena),
         Some("materiais") => Some(Conteudo::Material),
         Some("prefabs") => Some(Conteudo::Prefab),
+        Some("idiomas") => Some(Conteudo::Idioma),
         _ => None,
     };
     // Um arquivo que já existe e é válido continua sendo o que era.
@@ -963,7 +1021,14 @@ fn gravar_arquivo(
     }
     let mut na_aberta = None;
     let mut cenas = Vec::new();
-    // Um prefab que muda leva as cópias junto, como o "Alterar todas".
+    // Valida que um prefab gravado não cria ciclo (A contém B que contém A).
+    if tipo == Conteudo::Prefab
+        && let Ok((modelo_novo, _)) = prefab::de_cena(&cena::interpretar(conteudo)?)
+    {
+        prefab::validar_sem_ciclo(&projeto, &caminho, &modelo_novo)?;
+    }
+    // Um prefab que muda leva as cópias junto, como o "Alterar todas",
+    // tanto nas cenas quanto em outros prefabs que o contenham aninhado.
     let modelo_antigo = (tipo == Conteudo::Prefab && !criado)
         .then(|| prefab::ler(&projeto.raiz.join(&caminho)).ok())
         .flatten();
@@ -976,11 +1041,14 @@ fn gravar_arquivo(
         if lista != atual.0 {
             na_aberta = Some(Instantaneo(lista));
         }
-        for outra in prefab::outras_cenas(&projeto, &aberta) {
+        let destinos = prefab::outras_cenas(&projeto, &aberta)
+            .into_iter()
+            .chain(prefab::outros_prefabs(&projeto, &caminho));
+        for outra in destinos {
             let nome = projeto.relativo(&outra);
             let lida = arquivos::destino(&projeto.raiz, &nome).and_then(|destino| {
                 let bytes = fs::read(&destino).map_err(|e| e.to_string())?;
-                Ok((bytes, cena::ler(&destino)?))
+                Ok((bytes, cena::ler_objetos(&destino)?))
             });
             let (bytes, outra) = match lida {
                 Ok(lida) => lida,
@@ -1142,6 +1210,12 @@ fn conferir_config(projeto: &Projeto, c: &ConfigDoProjeto) -> Result<(), String>
     if Grupo::TODOS.into_iter().any(fora) {
         return Err("os volumes do mixer vão de 0 a 1".into());
     }
+    if !c.idioma_padrao.is_empty() {
+        let caminho = format!("idiomas/{}.ron", c.idioma_padrao);
+        if !projeto.raiz.join(&caminho).is_file() {
+            return Err(format!("o idioma padrão {caminho} não existe"));
+        }
+    }
     Ok(())
 }
 
@@ -1213,4 +1287,49 @@ fn salvar_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, Stri
         );
     }
     Ok(saida)
+}
+
+fn executar_extensao(world: &mut World, argumentos: &Argumentos) -> Result<Value, String> {
+    so_estes(argumentos, &["arquivo", "acao", "ids"])?;
+    let projeto = world.resource::<Projeto>().clone();
+    let arquivo = arquivos::normalizar(texto(argumentos, "arquivo")?)?;
+    if !arquivo.starts_with("extensoes/") || !arquivo.ends_with(".rhai") {
+        return Err("extensões ficam em extensoes/*.rhai".into());
+    }
+    let _ = arquivos::destino(&projeto.raiz, &arquivo)?;
+    let acao = texto(argumentos, "acao")?;
+    let ids: Vec<u32> = match argumentos.get("ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(lista)) => lista
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| "\"ids\" precisa ser uma lista de inteiros".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err("\"ids\" precisa ser uma lista de inteiros".into()),
+    };
+    let (atual, _) = retrato(world)?;
+    let mut lista = atual.0.clone();
+    let res = crate::editor::extensoes::executar(&projeto.raiz, &arquivo, acao, &mut lista, &ids)?;
+    if res.mudou {
+        world
+            .run_system_once_with(
+                |In(cena): In<Instantaneo>, mut commands: Commands, objetos: DadosDaCena| {
+                    cena::restaurar(&mut commands, &objetos, &cena);
+                },
+                Instantaneo(lista),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    concluir(
+        world,
+        Vec::new(),
+        format!("executou extensão {arquivo} ({acao})"),
+    )?;
+    Ok(json!({
+        "mudou": res.mudou,
+        "mensagens": res.mensagens,
+    }))
 }

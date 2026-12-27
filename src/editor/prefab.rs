@@ -68,6 +68,27 @@ fn ramo(lista: &Lista, raiz: u32, parar: impl Fn(&Objeto) -> bool) -> Vec<u32> {
     numeros
 }
 
+/// `raiz`, seus descendentes diretos e as raízes de prefabs aninhados dentro
+/// dela (sem entrar nos filhos internos desses prefabs aninhados).
+fn ramo_da_instancia(lista: &Lista, raiz: u32) -> Vec<u32> {
+    let mut numeros = vec![raiz];
+    let mut i = 0;
+    while i < numeros.len() {
+        let pai = numeros[i];
+        if pai != raiz && objeto_de(lista, pai).is_some_and(e_raiz) {
+            i += 1;
+            continue;
+        }
+        for (numero, objeto) in lista {
+            if objeto.pai == Some(pai) && objeto.tipo != Tipo::Camera && !numeros.contains(numero) {
+                numeros.push(*numero);
+            }
+        }
+        i += 1;
+    }
+    numeros
+}
+
 pub fn instancias(lista: &Lista) -> Vec<Instancia> {
     lista
         .iter()
@@ -75,10 +96,23 @@ pub fn instancias(lista: &Lista) -> Vec<Instancia> {
         .filter_map(|(numero, o)| {
             Some(Instancia {
                 arquivo: o.prefab.as_ref()?.arquivo.clone(),
-                numeros: ramo(lista, *numero, e_raiz),
+                numeros: ramo_da_instancia(lista, *numero),
             })
         })
         .collect()
+}
+
+/// Profundidade na árvore de pais (usada para perguntar dos prefabs internos antes dos externos).
+fn profundidade_na_arvore(lista: &Lista, mut numero: u32) -> usize {
+    let mut prof = 0;
+    for _ in 0..lista.len() {
+        let Some(pai) = objeto_de(lista, numero).and_then(|o| o.pai) else {
+            break;
+        };
+        numero = pai;
+        prof += 1;
+    }
+    prof
 }
 
 /// Uma parte do prefab, com o `Transform` medido a partir da raiz.
@@ -100,6 +134,8 @@ pub struct Parte {
     visual: Option<Visual>,
     no_osso: Option<NoOsso>,
     navegacao: Option<Nav>,
+    /// Quando esta parte é a raiz de um prefab aninhado: arquivo e modelo dele.
+    aninhado: Option<(String, Modelo)>,
 }
 
 /// As partes, pelo número. A raiz é a 0.
@@ -121,18 +157,35 @@ fn partes(lista: &Lista, instancia: &Instancia, mut proximo: u32) -> Vec<(u32, u
         .iter()
         .filter_map(|&numero| {
             let objeto = objeto_de(lista, numero)?;
-            let parte = objeto
-                .prefab
-                .as_ref()
-                .filter(|p| p.arquivo == instancia.arquivo)
-                .map(|p| p.parte)
-                .filter(|p| usadas.insert(*p))
-                .unwrap_or_else(|| {
-                    while !usadas.insert(proximo) {
-                        proximo += 1;
-                    }
-                    proximo
-                });
+            let parte = if numero == instancia.raiz() {
+                usadas.insert(0);
+                0
+            } else if e_raiz(objeto) {
+                objeto
+                    .prefab
+                    .as_ref()
+                    .and_then(|p| p.no_pai)
+                    .filter(|p| usadas.insert(*p))
+                    .unwrap_or_else(|| {
+                        while !usadas.insert(proximo) {
+                            proximo += 1;
+                        }
+                        proximo
+                    })
+            } else {
+                objeto
+                    .prefab
+                    .as_ref()
+                    .filter(|p| p.arquivo == instancia.arquivo)
+                    .map(|p| p.parte)
+                    .filter(|p| usadas.insert(*p))
+                    .unwrap_or_else(|| {
+                        while !usadas.insert(proximo) {
+                            proximo += 1;
+                        }
+                        proximo
+                    })
+            };
             Some((numero, parte))
         })
         .collect()
@@ -143,10 +196,19 @@ fn depois_de(lista: &Lista, instancia: &Instancia) -> u32 {
     instancia
         .numeros
         .iter()
-        .filter_map(|&n| objeto_de(lista, n)?.prefab.as_ref())
-        .map(|p| p.parte + 1)
+        .filter_map(|&n| {
+            let o = objeto_de(lista, n)?;
+            let p = o.prefab.as_ref()?;
+            if n != instancia.raiz() && e_raiz(o) {
+                p.no_pai.map(|v| v + 1)
+            } else if p.arquivo == instancia.arquivo {
+                Some(p.parte + 1)
+            } else {
+                None
+            }
+        })
         .max()
-        .unwrap_or(0)
+        .unwrap_or(1)
 }
 
 /// A cópia como está na cena.
@@ -188,6 +250,17 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                 .pai
                 .filter(|_| numero != instancia.raiz())
                 .and_then(|p| de_numero.get(&p).copied());
+            let aninhado = if numero != instancia.raiz() && e_raiz(objeto) {
+                objeto.prefab.as_ref().map(|p| {
+                    let sub_inst = Instancia {
+                        arquivo: p.arquivo.clone(),
+                        numeros: ramo_da_instancia(lista, numero),
+                    };
+                    (p.arquivo.clone(), modelo(lista, &sub_inst, 0))
+                })
+            } else {
+                None
+            };
             let dados = Parte {
                 pai: parte_do_pai,
                 nome: objeto.nome.clone(),
@@ -203,6 +276,7 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                 visual: objeto.visual.clone(),
                 no_osso: objeto.no_osso.clone(),
                 navegacao: objeto.navegacao.clone(),
+                aninhado,
             };
             Some((parte, dados))
         })
@@ -234,6 +308,14 @@ fn mesmo_giro(a: Quat, b: Quat) -> bool {
     a.dot(b).abs() > 1.0 - 1e-6
 }
 
+fn mesmo_aninhado(a: &Option<(String, Modelo)>, b: &Option<(String, Modelo)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((arq_a, mod_a)), Some((arq_b, mod_b))) => arq_a == arq_b && !diferem(mod_a, mod_b),
+        _ => false,
+    }
+}
+
 /// Se há o que propagar. Nomes não contam: as cópias ganham números.
 pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
     a.len() != b.len()
@@ -254,6 +336,7 @@ pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
                     || x.visual != y.visual
                     || x.no_osso != y.no_osso
                     || x.navegacao != y.navegacao
+                    || !mesmo_aninhado(&x.aninhado, &y.aninhado)
             })
         })
 }
@@ -296,6 +379,13 @@ pub fn mesclar(antigo: &Modelo, novo: &Modelo, copia: &Modelo) -> Modelo {
             manter!(visual, |a, b| a == b);
             manter!(no_osso, |a, b| a == b);
             manter!(navegacao, |a, b| a == b);
+            junta.aninhado = match (&antes.aninhado, &novo.aninhado, &minha.aninhado) {
+                (Some((aa, ma)), Some((an, mn)), Some((am, mm))) if aa == an && an == am => {
+                    Some((an.clone(), mesclar(ma, mn, mm)))
+                }
+                _ if !mesmo_aninhado(&minha.aninhado, &antes.aninhado) => minha.aninhado.clone(),
+                _ => novo.aninhado.clone(),
+            };
         }
         saida.insert(parte, junta);
     }
@@ -332,13 +422,20 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
     let Some(raiz) = objeto_de(lista, instancia.raiz()).map(transform_de) else {
         return;
     };
+    let no_pai_da_raiz = objeto_de(lista, instancia.raiz()).and_then(|o| o.prefab.as_ref()?.no_pai);
     let mut numero_de: HashMap<u32, u32> = atuais.iter().map(|&(n, p)| (p, n)).collect();
-    // Os que saem levam consigo só o que é da cópia; o resto sobe para a raiz.
-    let saem: HashSet<u32> = atuais
-        .iter()
-        .filter(|(_, p)| !modelo.contains_key(p))
-        .map(|&(n, _)| n)
-        .collect();
+    // Os que saem levam consigo só o que é da cópia; um prefab aninhado que sai
+    // leva toda a sua sub-árvore.
+    let mut saem: HashSet<u32> = HashSet::new();
+    for &(n, p) in &atuais {
+        if !modelo.contains_key(&p) {
+            if n != instancia.raiz() && objeto_de(lista, n).is_some_and(e_raiz) {
+                saem.extend(ramo(lista, n, |_| false));
+            } else {
+                saem.insert(n);
+            }
+        }
+    }
     lista.retain(|(n, _)| !saem.contains(n));
     for (_, objeto) in lista.iter_mut() {
         if objeto.pai.is_some_and(|p| saem.contains(&p)) {
@@ -380,6 +477,8 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
         .keys()
         .filter_map(|p| Some((*p, objeto_de(lista, *numero_de.get(p)?)?.nome.clone())))
         .collect();
+    let mut mover_filhos: Vec<(u32, Transform, Transform)> = Vec::new();
+    let mut aplicar_aninhados: Vec<(u32, String, Modelo, Modelo)> = Vec::new();
     for (numero, objeto) in lista.iter_mut() {
         let Some((&parte, dados)) = modelo
             .iter()
@@ -398,11 +497,10 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
             novo.translation = atual.translation;
             novo.rotation = atual.rotation;
         }
+        let moveu = !mesma_posicao(atual.translation, novo.translation)
+            || !mesmo_giro(atual.rotation, novo.rotation);
         // Sem mudança de verdade, o arquivo fica como estava.
-        if !mesma_posicao(atual.translation, novo.translation)
-            || !mesmo_giro(atual.rotation, novo.rotation)
-            || !mesma_posicao(atual.scale, novo.scale)
-        {
+        if moveu || !mesma_posicao(atual.scale, novo.scale) {
             posicionar(objeto, &novo);
         }
         if !e_a_raiz {
@@ -431,10 +529,53 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
                 ligacao.alvo = nome.clone();
             }
         }
-        objeto.prefab = conhecidas.contains_key(&parte).then(|| DoPrefab {
-            arquivo: instancia.arquivo.clone(),
-            parte,
-        });
+        if let Some((sub_arq, sub_mod)) = &dados.aninhado
+            && !e_a_raiz
+        {
+            let era_existente = atuais.iter().any(|&(n, _)| n == *numero);
+            if era_existente && moveu {
+                mover_filhos.push((*numero, atual, novo));
+            }
+            objeto.prefab = Some(DoPrefab {
+                arquivo: sub_arq.clone(),
+                parte: 0,
+                no_pai: conhecidas.contains_key(&parte).then_some(parte),
+            });
+            let sub_conhecidas = conhecidas
+                .get(&parte)
+                .and_then(|p| p.aninhado.as_ref().map(|(_, m)| m.clone()))
+                .unwrap_or_else(|| sub_mod.clone());
+            aplicar_aninhados.push((*numero, sub_arq.clone(), sub_mod.clone(), sub_conhecidas));
+        } else {
+            objeto.prefab = conhecidas.contains_key(&parte).then(|| DoPrefab {
+                arquivo: instancia.arquivo.clone(),
+                parte,
+                no_pai: if e_a_raiz { no_pai_da_raiz } else { None },
+            });
+        }
+    }
+    for (sub_raiz, antes, depois) in mover_filhos {
+        let filhos = ramo(lista, sub_raiz, |_| false);
+        let inv = antes.rotation.inverse();
+        for n in filhos.into_iter().skip(1) {
+            if let Some((_, obj)) = lista.iter_mut().find(|i| i.0 == n) {
+                let t = transform_de(obj);
+                let novo = Transform {
+                    translation: depois.translation
+                        + depois.rotation * (inv * (t.translation - antes.translation)),
+                    rotation: depois.rotation * (inv * t.rotation),
+                    scale: t.scale,
+                };
+                posicionar(obj, &novo);
+            }
+        }
+    }
+    for (sub_raiz, sub_arq, sub_mod, sub_conhecidas) in aplicar_aninhados {
+        let sub_inst = Instancia {
+            arquivo: sub_arq,
+            numeros: ramo_da_instancia(lista, sub_raiz),
+        };
+        aplicar(lista, &sub_inst, &sub_mod, &sub_conhecidas);
     }
 }
 
@@ -472,6 +613,7 @@ fn em_cena(arquivo: &str, modelo: &Modelo, raiz: &Transform) -> Result<Cena, Str
         prefab: Some(DoPrefab {
             arquivo: arquivo.to_string(),
             parte: 0,
+            no_pai: None,
         }),
     };
     let mut raiz_na_lista = base;
@@ -524,14 +666,35 @@ pub fn preparar(
         .find(|c| !c.exists())
         .ok_or("sem nome livre")?;
     let arquivo = projeto.relativo(&caminho);
-    // Cópias de outros prefabs que estejam dentro passam a ser partes deste.
-    let numeros = ramo(lista, raiz, |_| false);
+    // Cópias de outros prefabs dentro de `raiz` permanecem ligadas aos seus
+    // próprios arquivos como prefabs aninhados (`no_pai: Some(parte)`).
+    let numeros = ramo_da_instancia(lista, raiz);
     let ligacoes: Vec<(u32, DoPrefab)> = numeros
         .iter()
-        .zip(0..)
+        .zip(0u32..)
         .map(|(&n, parte)| {
-            let arquivo = arquivo.clone();
-            (n, DoPrefab { arquivo, parte })
+            if n != raiz
+                && let Some(sub) = objeto_de(lista, n).and_then(|o| o.prefab.as_ref())
+                && sub.parte == 0
+            {
+                (
+                    n,
+                    DoPrefab {
+                        arquivo: sub.arquivo.clone(),
+                        parte: 0,
+                        no_pai: Some(parte),
+                    },
+                )
+            } else {
+                (
+                    n,
+                    DoPrefab {
+                        arquivo: arquivo.clone(),
+                        parte,
+                        no_pai: None,
+                    },
+                )
+            }
         })
         .collect();
     let mut ligada = lista.clone();
@@ -545,7 +708,9 @@ pub fn preparar(
         numeros,
     };
     let posicao = transform_de(objeto);
-    let cena = em_cena(&arquivo, &modelo(&ligada, &instancia, 0), &posicao)?;
+    let modelo_novo = modelo(&ligada, &instancia, 0);
+    validar_sem_ciclo(projeto, &arquivo, &modelo_novo)?;
+    let cena = em_cena(&arquivo, &modelo_novo, &posicao)?;
     Ok((arquivo, ligacoes, cena))
 }
 
@@ -574,7 +739,7 @@ pub fn alteradas(
 ) -> Vec<(u32, String)> {
     let salvo = salvo.map(lista_de).unwrap_or_default();
     let anteriores = instancias(&salvo);
-    instancias(atual)
+    let mut resultado: Vec<(u32, String)> = instancias(atual)
         .into_iter()
         .filter(|i| {
             let Ok((prefab, _)) = ler(&projeto.raiz.join(&i.arquivo)) else {
@@ -601,7 +766,53 @@ pub fn alteradas(
                 .is_none_or(|a| diferem(&modelo(&salvo, a, proximo), &agora))
         })
         .map(|i| (i.raiz(), i.arquivo))
+        .collect();
+    // Prefabs mais internos primeiro: propagar o filho já atualiza o pai.
+    resultado.sort_by(|a, b| {
+        profundidade_na_arvore(atual, b.0).cmp(&profundidade_na_arvore(atual, a.0))
+    });
+    resultado
+}
+
+/// Os outros prefabs do projeto, menos `proprio` (caminho relativo a `assets/`).
+pub fn outros_prefabs(projeto: &Projeto, proprio: &str) -> Vec<std::path::PathBuf> {
+    projeto
+        .todos(Item::Prefab)
+        .into_iter()
+        .filter(|p| p != proprio)
+        .map(|p| projeto.raiz.join(p))
         .collect()
+}
+
+fn coletar_aninhados(modelo: &Modelo, saida: &mut Vec<String>) {
+    for parte in modelo.values() {
+        if let Some((arq, sub)) = &parte.aninhado {
+            saida.push(arq.clone());
+            coletar_aninhados(sub, saida);
+        }
+    }
+}
+
+/// Garante que `arquivo` (com o conteúdo `modelo`) não referencia a si mesmo,
+/// direta ou indiretamente através de outros prefabs no projeto.
+pub fn validar_sem_ciclo(projeto: &Projeto, arquivo: &str, modelo: &Modelo) -> Result<(), String> {
+    let mut fila = Vec::new();
+    coletar_aninhados(modelo, &mut fila);
+    let mut vistos = HashSet::new();
+    while let Some(atual) = fila.pop() {
+        if atual == arquivo {
+            return Err(format!(
+                "ciclo de prefabs: {arquivo} não pode conter a si mesmo"
+            ));
+        }
+        if !vistos.insert(atual.clone()) {
+            continue;
+        }
+        if let Ok((sub, _)) = ler(&projeto.raiz.join(&atual)) {
+            coletar_aninhados(&sub, &mut fila);
+        }
+    }
+    Ok(())
 }
 
 /// Se a cópia `raiz` ainda difere do prefab (outra resposta pode ter igualado).
@@ -677,19 +888,35 @@ pub fn propagar(
             dados.nome = antes.nome.clone();
         }
     }
+    validar_sem_ciclo(projeto, arquivo, &novo)?;
     gravar(&caminho, arquivo, &novo, &posicao)?;
-    // Na origem, só as ligações: partes novas passam a ser do prefab.
+    // Na origem, só as ligações: partes novas passam a ser do prefab (e sub-prefabs ganham `no_pai`).
     for (numero, parte) in partes(lista, &origem, proximo) {
         if let Some((_, objeto)) = lista.iter_mut().find(|i| i.0 == numero) {
-            objeto.prefab = Some(DoPrefab {
-                arquivo: arquivo.to_string(),
-                parte,
-            });
+            if numero != origem.raiz() && e_raiz(objeto) {
+                if let Some(p) = &mut objeto.prefab {
+                    p.no_pai = Some(parte);
+                }
+            } else {
+                let no_pai = if numero == origem.raiz() {
+                    objeto.prefab.as_ref().and_then(|p| p.no_pai)
+                } else {
+                    None
+                };
+                objeto.prefab = Some(DoPrefab {
+                    arquivo: arquivo.to_string(),
+                    parte,
+                    no_pai,
+                });
+            }
         }
     }
     atualizar(lista, arquivo, &antigo, &novo, Some(raiz));
-    for outra in outras_cenas(projeto, aberta) {
-        let Ok(cena) = cena::ler(&outra) else {
+    let destinos = outras_cenas(projeto, aberta)
+        .into_iter()
+        .chain(outros_prefabs(projeto, arquivo));
+    for outra in destinos {
+        let Ok(cena) = cena::ler_objetos(&outra) else {
             continue;
         };
         let mut objetos = lista_de(&cena);
@@ -808,6 +1035,82 @@ mod testes {
         lista.retain(|i| i.1.nome != "Luz");
         propagar(&projeto, &aberta, &mut lista, 0, &arquivo).unwrap();
         assert!(!lista.iter().any(|i| i.1.nome == "Luz 2"));
+        std::fs::remove_dir_all(projeto.raiz).unwrap();
+    }
+
+    #[test]
+    fn prefab_dentro_de_prefab_propaga_filho_e_pai_e_recusa_ciclo() {
+        let projeto = projeto("prefab-aninhado");
+        // 1. Cria prefab filho: Canhao com Cano dentro.
+        let mut lista = vec![
+            (0, objeto("Canhao", None, 1.0)),
+            (1, objeto("Cano", Some(0), 2.0)),
+        ];
+        let (arq_canhao, lig_canhao) = criar(&projeto, &lista, 0).unwrap();
+        for (n, l) in lig_canhao {
+            lista.iter_mut().find(|i| i.0 == n).unwrap().1.prefab = Some(l);
+        }
+
+        // 2. Cria Nave contendo Canhao como filho, e transforma Nave em prefab.
+        lista.push((2, objeto("Nave", None, 0.0)));
+        lista.push((3, objeto("Casco", Some(2), 0.5)));
+        lista[0].1.pai = Some(2);
+        let (arq_nave, lig_nave) = criar(&projeto, &lista, 2).unwrap();
+        for (n, l) in lig_nave {
+            lista.iter_mut().find(|i| i.0 == n).unwrap().1.prefab = Some(l);
+        }
+        // Canhao mantém ligação com Canhao.ron e ganha `no_pai: Some(...)` dentro de Nave.
+        let pref_canhao = lista[0].1.prefab.as_ref().unwrap();
+        assert_eq!(pref_canhao.arquivo, arq_canhao);
+        assert_eq!(pref_canhao.parte, 0);
+        assert!(pref_canhao.no_pai.is_some());
+        assert_eq!(lista[1].1.prefab.as_ref().unwrap().arquivo, arq_canhao);
+
+        // 3. Instancia uma segunda cópia da Nave em x = 20.
+        let cena_nave = cena::ler_objetos(&projeto.raiz.join(&arq_nave)).unwrap();
+        let base = 10u32;
+        for (i, mut o) in cena_nave.objetos.into_iter().enumerate() {
+            o.pai = o.pai.map(|p| base + p);
+            o.posicao.0 += 20.0;
+            o.nome += " 2";
+            lista.push((base + i as u32, o));
+        }
+
+        // 4. Muda o Cano dentro da primeira Nave e propaga Canhao.ron:
+        //    deve atualizar o Cano na segunda Nave E o arquivo Nave.ron!
+        lista[1].1.escala = (2.0, 2.0, 2.0);
+        let aberta = projeto.raiz.join("cenas/aberta.ron");
+        propagar(&projeto, &aberta, &mut lista, 0, &arq_canhao).unwrap();
+        let achar =
+            |lista: &Lista, nome: &str| lista.iter().find(|i| i.1.nome == nome).unwrap().1.clone();
+        assert_eq!(achar(&lista, "Cano 2").escala, (2.0, 2.0, 2.0));
+        let nave_no_disco = cena::ler_objetos(&projeto.raiz.join(&arq_nave)).unwrap();
+        let cano_no_disco = nave_no_disco
+            .objetos
+            .iter()
+            .find(|o| o.nome == "Cano")
+            .unwrap();
+        assert_eq!(cano_no_disco.escala, (2.0, 2.0, 2.0));
+
+        // 5. Move o Canhao dentro da primeira Nave (e seu Cano junto) e propaga Nave.ron:
+        //    o Canhao 2 e o Cano 2 na segunda Nave devem acompanhar e continuar ligados a Canhao.ron!
+        lista[0].1.posicao.0 += 3.0;
+        lista[1].1.posicao.0 += 3.0;
+        propagar(&projeto, &aberta, &mut lista, 2, &arq_nave).unwrap();
+        assert!((achar(&lista, "Canhao 2").posicao.0 - 24.0).abs() < 1e-2);
+        assert!((achar(&lista, "Cano 2").posicao.0 - 25.0).abs() < 1e-2);
+        assert_eq!(
+            achar(&lista, "Canhao 2").prefab.as_ref().unwrap().arquivo,
+            arq_canhao
+        );
+
+        // 6. Ciclo: tentar enfiar Nave dentro de Canhao e propagar Canhao.ron é recusado!
+        let mut ciclo = lista.clone();
+        let num_nave2 = ciclo.iter().find(|i| i.1.nome == "Nave 2").unwrap().0;
+        ciclo.iter_mut().find(|i| i.0 == num_nave2).unwrap().1.pai = Some(0);
+        let err = propagar(&projeto, &aberta, &mut ciclo, 0, &arq_canhao).unwrap_err();
+        assert!(err.contains("ciclo"), "{err}");
+
         std::fs::remove_dir_all(projeto.raiz).unwrap();
     }
 }

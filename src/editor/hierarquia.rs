@@ -40,6 +40,8 @@ pub enum Acao {
     Colar(Vec<Copiado>),
     /// Um modelo importado, no ponto em que foi solto.
     Modelo(String, Vec3, Option<GerarColisor>),
+    /// Um sprite criado ao arrastar uma imagem para a vista ou Hierarquia.
+    Sprite(String, Vec3),
     /// Uma cópia nova de um prefab, deslocada do lugar gravado.
     Instanciar(Vec<Copiado>, Vec3),
     /// Põe os primeiros dentro do segundo; sem segundo, volta para a raiz da cena.
@@ -488,7 +490,7 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
             contorno(-7.0, -5.0, 14.0, 10.0, 1.0);
             contorno(-4.0, -2.0, 8.0, 4.0, 0.0);
         }
-        Tipo::Imagem { .. } => {
+        Tipo::Imagem { .. } | Tipo::Sprite { .. } => {
             contorno(-7.0, -6.0, 14.0, 12.0, 1.0);
             linha(vec![
                 p(-5.0, 4.0),
@@ -497,6 +499,11 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
                 p(3.0, 0.0),
                 p(5.0, 4.0),
             ]);
+        }
+        Tipo::MapaDeBlocos { .. } => {
+            contorno(-7.0, -7.0, 14.0, 14.0, 1.0);
+            linha(vec![p(-7.0, 0.0), p(7.0, 0.0)]);
+            linha(vec![p(0.0, -7.0), p(0.0, 7.0)]);
         }
         Tipo::Texto { .. } => {
             linha(vec![p(-5.0, -6.0), p(5.0, -6.0)]);
@@ -509,9 +516,33 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
     }
 }
 
-pub fn modelos() -> [(&'static str, Tipo); 19] {
+pub fn modelos() -> [(&'static str, Tipo); 21] {
     let cinza = (180, 180, 180);
     [
+        (
+            "Sprite",
+            Tipo::Sprite {
+                arquivo: String::new(),
+                cor: (255, 255, 255),
+                opacidade: 1.0,
+                tamanho: (1.0, 1.0),
+                camada: 0,
+                ordem: 0,
+                espelhar_x: false,
+                espelhar_y: false,
+                pixelado: false,
+                folha: (1, 1),
+                quadro: 0,
+            },
+        ),
+        (
+            "Mapa de blocos",
+            Tipo::MapaDeBlocos {
+                arquivo: String::new(),
+                camada: -1,
+                ordem: 0,
+            },
+        ),
         (
             "Caixa",
             Tipo::Caixa {
@@ -690,7 +721,10 @@ pub fn executar(
             }
             // Como na Unity, as formas já nascem com colisor.
             // Terreno e vegetação nascem na origem do chão, e já colidem.
-            let de_dados = matches!(tipo, Tipo::Terreno { .. } | Tipo::Vegetacao { .. });
+            let de_dados = matches!(
+                tipo,
+                Tipo::Terreno { .. } | Tipo::Vegetacao { .. } | Tipo::MapaDeBlocos { .. }
+            );
             if de_dados {
                 posicao = Transform::default();
             }
@@ -762,6 +796,26 @@ pub fn executar(
             if let Some(colisor) = colisor {
                 novo.insert(PedeColisor(colisor));
             }
+            selecionado.so(novo.id());
+        }
+        Acao::Sprite(arquivo, onde) => {
+            let base = Path::new(&arquivo).file_stem().unwrap_or_default();
+            let nome = nome_livre(objetos, &HashSet::new(), &base.to_string_lossy());
+            let posicao = Transform::from_translation(onde);
+            let tipo = Tipo::Sprite {
+                arquivo,
+                cor: (255, 255, 255),
+                opacidade: 1.0,
+                tamanho: (1.0, 1.0),
+                camada: 0,
+                ordem: 0,
+                espelhar_x: false,
+                espelhar_y: false,
+                pixelado: false,
+                folha: (1, 1),
+                quadro: 0,
+            };
+            let novo = commands.spawn((ordem, Name::new(nome), posicao, tipo));
             selecionado.so(novo.id());
         }
         Acao::Instanciar(copiados, deslocamento) => {
@@ -939,6 +993,16 @@ fn soltar_partes(copiados: &mut [Copiado]) {
     for (copiado, com_raiz) in copiados.iter_mut().zip(com_raiz) {
         if !com_raiz {
             copiado.prefab = None;
+        }
+    }
+    // Se uma raiz de prefab aninhado foi copiada sem o pai, deixa de ser aninhada.
+    let presentes: HashSet<u32> = copiados.iter().map(|c| c.numero).collect();
+    for copiado in copiados.iter_mut() {
+        if let Some(p) = &mut copiado.prefab
+            && p.no_pai.is_some()
+            && copiado.pai.is_none_or(|pai| !presentes.contains(&pai))
+        {
+            p.no_pai = None;
         }
     }
 }

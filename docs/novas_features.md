@@ -295,16 +295,21 @@ dois, sem fechar o editor.
 Fazer também jogos 2D, além dos 3D, com o mesmo editor, os mesmos scripts e o
 mesmo build. Vem **depois do MCP**.
 
+**Situação (27/12/2026):** feito. A física 2D usa o `avian3d` preso ao plano XY
+(`z = 0`, rotação em Z), preservando o `z` visual das camadas e mesclando os
+blocos sólidos do tilemap em retângulos. Demonstração sem script em `testes/2d`.
+
 ### O que precisa ser feito
 
-- [ ] Escolher 2D ou 3D ao criar o projeto; os projetos atuais continuam 3D.
-- [ ] Câmera ortográfica e vista 2D no editor, com grade e alças no plano.
-- [ ] Sprites, com ordem de desenho (camadas).
-- [ ] Animação de sprites a partir de uma folha de imagens.
-- [ ] Mapa de blocos (tilemap).
-- [ ] Física 2D: corpos, colisores, gatilhos e personagem.
-- [x] Texto e interface do jogo na tela (Canvas, Imagem e Texto; falta botão).
-- [ ] Scripts: o necessário para sprites e física no plano.
+- [x] Escolher 2D ou 3D ao criar o projeto; os projetos atuais continuam 3D.
+- [x] Câmera ortográfica e vista 2D no editor, com grade e alças no plano.
+- [x] Sprites, com ordem de desenho (camadas).
+- [x] Animação de sprites a partir de uma folha de imagens.
+- [x] Mapa de blocos (tilemap).
+- [x] Física 2D: corpos, colisores, gatilhos e personagem.
+- [x] Texto e interface do jogo na tela (Canvas, Imagem, Texto e controles de menu).
+- [x] Scripts: o necessário para sprites e física no plano (`raio_2d`, `bloco_em`,
+      `mudar_bloco`, `camera_2d` e campos de sprite em `obj`).
 
 ### Pontos de atenção
 
@@ -447,15 +452,27 @@ móveis, denoiser e cálculo na GPU.
 
 Os detalhes estão na seção 6.
 
-- [ ] Sprites, tilemaps, física e animação 2D.
+- [x] Sprites, tilemaps, física e animação 2D.
+
+Ficou de fora: colisores poligonais arbitrários e plataformas só de subida
+(one-way) no tilemap; iluminação 2D (luzes e sombras 2D); camadas múltiplas num
+mesmo arquivo de tilemap (use um objeto `MapaDeBlocos` por camada) e auto-tiling;
+navegação 2D própria.
 
 ### Fase 6: produção
 
-- [ ] Prefab dentro de prefab.
-- [ ] Tradução do jogo para outros idiomas.
-- [ ] Medidor de desempenho.
-- [ ] Importação de mais formatos.
-- [ ] Extensões do editor.
+- [x] Prefab dentro de prefab.
+- [x] Tradução do jogo para outros idiomas.
+- [x] Medidor de desempenho.
+- [x] Importação de mais formatos.
+- [x] Extensões do editor.
+
+Ficou de fora: pluralização/ICU e fontes por idioma/RTL nas traduções; breakdown
+por sistema/GPU no medidor de desempenho (mede quadro total, tempo dos scripts,
+contagens e memória RSS); importação de `.fbx`/`.dae`/animações em `.obj` (`.obj`
+converte malha, UVs, normais e cores difusas do `.mtl` para `.glb`); extensões
+com painéis egui próprios ou bibliotecas nativas (extensões são scripts Rhai em
+`assets/extensoes/*.rhai` com ações no menu e execução via MCP).
 
 ### Fase 7: plataformas e rede
 

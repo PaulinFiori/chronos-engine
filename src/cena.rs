@@ -96,12 +96,16 @@ pub struct Objeto {
 }
 
 /// De que prefab o objeto veio. A raiz de uma cópia é a `parte` 0; os de
-/// dentro pertencem à raiz mais próxima acima deles.
+/// dentro pertencem à raiz mais próxima acima deles. Quando uma raiz de prefab
+/// está aninhada dentro de outro prefab, `no_pai` guarda o número de parte dela
+/// no prefab pai.
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct DoPrefab {
     /// Relativo a `assets/`.
     pub arquivo: String,
     pub parte: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_pai: Option<u32>,
 }
 
 /// O antigo campo `papel`, que virou um script.
@@ -184,6 +188,46 @@ pub enum Tipo {
     /// Um modelo 3D importado (`.glb` ou `.gltf`), relativo a `assets/`.
     Modelo {
         arquivo: String,
+    },
+    /// Uma imagem 2D no mundo (plano XY), com camada de desenho e folha de quadros.
+    Sprite {
+        /// Relativo a `assets/`; vazio é um retângulo na cor.
+        #[serde(default)]
+        arquivo: String,
+        #[serde(default = "branco")]
+        cor: (u8, u8, u8),
+        #[serde(default = "inteiro")]
+        opacidade: f32,
+        /// Largura e altura em unidades do mundo.
+        #[serde(default = "um_por_um")]
+        tamanho: (f32, f32),
+        /// Camada de desenho (números maiores ficam na frente).
+        #[serde(default)]
+        camada: i32,
+        /// Ordem dentro da mesma camada (números maiores ficam na frente).
+        #[serde(default)]
+        ordem: i32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        espelhar_x: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        espelhar_y: bool,
+        /// Filtro sem borrado (pixel art).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pixelado: bool,
+        /// Folha de sprites (colunas, linhas); (1, 1) é a imagem inteira.
+        #[serde(default = "folha_padrao", skip_serializing_if = "e_folha_padrao")]
+        folha: (u32, u32),
+        /// Quadro atual da folha (começando em 0).
+        #[serde(default, skip_serializing_if = "e_zero_u32")]
+        quadro: u32,
+    },
+    /// Mapa de blocos 2D (tilemap), pintado no editor e guardado em `mapas/`.
+    MapaDeBlocos {
+        arquivo: String,
+        #[serde(default)]
+        camada: i32,
+        #[serde(default)]
+        ordem: i32,
     },
     /// Raiz da interface do jogo, na resolução em que ela é desenhada. O que
     /// está dentro escala junto com a janela.
@@ -307,6 +351,26 @@ pub enum Tipo {
 
 fn inteiro() -> f32 {
     1.0
+}
+
+fn branco() -> (u8, u8, u8) {
+    (255, 255, 255)
+}
+
+fn um_por_um() -> (f32, f32) {
+    (1.0, 1.0)
+}
+
+fn folha_padrao() -> (u32, u32) {
+    (1, 1)
+}
+
+fn e_folha_padrao(f: &(u32, u32)) -> bool {
+    *f == (1, 1)
+}
+
+fn e_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl Tipo {
@@ -1101,10 +1165,12 @@ fn aplicar_tipo(
                 .build(),
             )),
             Tipo::Camera => entidade.insert(Camera3d::default()),
-            // A malha vem de `terreno.rs`, e a interface, de `ui.rs`.
+            // A malha vem de `terreno.rs`, `sprite.rs`, `mapa.rs` e a interface, de `ui.rs`.
             Tipo::Terreno { .. }
             | Tipo::Vegetacao { .. }
             | Tipo::Trecho { .. }
+            | Tipo::Sprite { .. }
+            | Tipo::MapaDeBlocos { .. }
             | Tipo::Vazio
             | Tipo::Canvas { .. }
             | Tipo::Imagem { .. }
@@ -1511,6 +1577,7 @@ mod testes {
             DoPrefab {
                 arquivo: "prefabs/foco.ron".into(),
                 parte: 0,
+                no_pai: None,
             },
         ));
 

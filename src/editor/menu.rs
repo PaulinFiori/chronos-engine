@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub enum Pedido {
+    NovoProjeto,
     NovaCena,
     AbrirCena,
     Salvar,
@@ -50,6 +51,9 @@ pub enum Pedido {
     Particulas(Particulas),
     ColisoresNoPlay(bool),
     AreaNavegavel(bool),
+    ExecutarExtensao(String, String),
+    NovaExtensao,
+    RecarregarExtensoes,
 }
 
 /// O que decide quais itens estão ligados.
@@ -78,6 +82,10 @@ pub struct Contexto<'a> {
     pub mcp_ativo: bool,
     /// E pode alterar o projeto.
     pub mcp_altera: bool,
+    /// Projeto configurado em modo 2D.
+    pub modo_2d: bool,
+    /// Extensões carregadas de `assets/extensoes/*.rhai`.
+    pub extensoes: &'a [super::extensoes::Extensao],
 }
 
 pub fn moldura() -> egui::Frame {
@@ -119,6 +127,8 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
     };
     egui::MenuBar::new().ui(ui, |ui| {
         menu(ui, "Arquivo", &mut |ui| {
+            item(ui, editando, "Novo projeto...", "", Pedido::NovoProjeto, s);
+            ui.separator();
             item(ui, editando, "Nova cena...", "", Pedido::NovaCena, s);
             item(ui, editando, "Abrir cena...", "", Pedido::AbrirCena, s);
             ui.separator();
@@ -208,7 +218,7 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                 Some((tipo, fisica)) => {
                     ui.menu_button("Física", |ui| {
                         let mut nova = fisica.clone();
-                        inspetor_fisica::menu(ui, &mut nova, tipo);
+                        inspetor_fisica::menu(ui, &mut nova, tipo, c.modo_2d);
                         if nova != *fisica {
                             *s = Some(Pedido::Fisica(nova));
                         }
@@ -270,6 +280,54 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                     ui.close();
                 }
             }
+        });
+        menu(ui, "Extensões", &mut |ui| {
+            if c.extensoes.is_empty() {
+                ui.weak("Nenhuma extensão em assets/extensoes/.");
+            }
+            for ext in c.extensoes {
+                if let Some(erro) = &ext.erro {
+                    indisponivel(ui, &format!("{} (erro)", ext.nome), erro);
+                    continue;
+                }
+                if ext.acoes.is_empty() {
+                    indisponivel(ui, &ext.nome, "Sem ações em extensao()");
+                    continue;
+                }
+                ui.menu_button(&ext.nome, |ui| {
+                    if !ext.descricao.is_empty() {
+                        ui.weak(&ext.descricao);
+                        ui.separator();
+                    }
+                    for acao in &ext.acoes {
+                        item(
+                            ui,
+                            editando,
+                            &acao.titulo,
+                            "",
+                            Pedido::ExecutarExtensao(ext.arquivo.clone(), acao.id.clone()),
+                            s,
+                        );
+                    }
+                });
+            }
+            ui.separator();
+            item(
+                ui,
+                editando,
+                "+ Nova extensão (exemplo)",
+                "",
+                Pedido::NovaExtensao,
+                s,
+            );
+            item(
+                ui,
+                true,
+                "Recarregar extensões",
+                "",
+                Pedido::RecarregarExtensoes,
+                s,
+            );
         });
         menu(ui, "Ajuda", &mut |ui| {
             item(ui, true, "Documentação", "", Pedido::Documentacao, s);

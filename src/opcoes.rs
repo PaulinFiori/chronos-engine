@@ -30,6 +30,9 @@ pub struct Escolhas {
     pub tela_cheia: Option<bool>,
     pub sincronizacao: Option<bool>,
     pub resolucao: Option<(u32, u32)>,
+    /// Código do idioma escolhido pelo jogador (ex.: "en", "pt-BR").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idioma: Option<String>,
     /// Entradas trocadas, por ação.
     pub teclas: BTreeMap<String, Vec<String>>,
 }
@@ -42,6 +45,7 @@ pub enum Ajuste {
     TelaCheia(bool),
     Sincronizacao(bool),
     Resolucao(u32, u32),
+    Idioma(String),
     /// A entrada nova de uma ação.
     Tecla(String, String),
     Restaurar,
@@ -56,6 +60,7 @@ pub struct Opcoes {
     pub sincronizacao: bool,
     pub largura: u32,
     pub altura: u32,
+    pub idioma: String,
     /// O mapa de entrada como está valendo.
     pub acoes: Vec<Acao>,
     /// A resolução que o projeto pede.
@@ -77,6 +82,7 @@ impl Default for Opcoes {
             sincronizacao: true,
             largura: 1280,
             altura: 720,
+            idioma: String::new(),
             acoes: Vec::new(),
             do_projeto: (1280, 720),
             marca: Marca::default(),
@@ -129,6 +135,10 @@ impl Opcoes {
         self.tela_cheia = e.tela_cheia.unwrap_or(config.tela_cheia);
         self.sincronizacao = e.sincronizacao.unwrap_or(true);
         (self.largura, self.altura) = e.resolucao.unwrap_or(self.do_projeto);
+        self.idioma = e
+            .idioma
+            .clone()
+            .unwrap_or_else(|| config.idioma_padrao.clone());
         self.acoes = config.acoes.clone();
         for acao in &mut self.acoes {
             if let Some(entradas) = e.teclas.get(&acao.nome) {
@@ -175,6 +185,10 @@ impl Opcoes {
             Ajuste::Sincronizacao(v) => self.escolhas.sincronizacao = Some(v),
             Ajuste::Resolucao(l, a) => {
                 self.escolhas.resolucao = Some((l.clamp(320, 16_384), a.clamp(200, 16_384)))
+            }
+            Ajuste::Idioma(codigo) => {
+                let limpo = codigo.trim();
+                self.escolhas.idioma = (!limpo.is_empty()).then(|| limpo.to_string());
             }
             Ajuste::Tecla(acao, entrada) => {
                 let Some(atual) = self.acoes.iter().find(|a| a.nome == acao) else {

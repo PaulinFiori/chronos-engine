@@ -1271,3 +1271,213 @@ fn o_terreno_e_os_troncos_seguram_os_corpos() {
         posicao(&app, tronco)
     );
 }
+
+#[test]
+fn fisica_2d_colide_com_tilemap_e_mantem_camadas_visuais() {
+    use crate::{
+        guardados::Dados,
+        mapa::{MapaDeBlocos, Mapas, MapasNoPlay},
+    };
+
+    let mut app = app("fisica_2d");
+    app.init_resource::<Mapas>()
+        .init_resource::<MapasNoPlay>()
+        .insert_resource(ConfigDoProjeto {
+            modo_2d: true,
+            ..default()
+        });
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    // Mapa 10x6 centrado na origem: linha 0 vai de y = -3 até y = -2.
+    let mut mapa = MapaDeBlocos::novo(10, 6);
+    mapa.retangulo(0, 0, 10, 1, 1);
+    // Parede à direita em x = 9 (local x = 4..5).
+    mapa.retangulo(9, 1, 1, 4, 2);
+    std::fs::write(raiz.join("fase.ron"), mapa.texto().unwrap()).unwrap();
+    let tipo_mapa = Tipo::MapaDeBlocos {
+        arquivo: "fase.ron".into(),
+        camada: -1,
+        ordem: 0,
+    };
+    objeto(
+        &mut app,
+        "Fase",
+        Vec3::ZERO,
+        tipo_mapa.clone(),
+        com_colisor(&tipo_mapa, None),
+    );
+    let sprite = Tipo::Sprite {
+        arquivo: String::new(),
+        cor: (255, 255, 255),
+        opacidade: 1.0,
+        tamanho: (1.0, 1.0),
+        camada: 2,
+        ordem: 0,
+        espelhar_x: false,
+        espelhar_y: false,
+        pixelado: false,
+        folha: (1, 1),
+        quadro: 0,
+    };
+    // Caixa dinâmica com Z visual = 3.5 cai sobre o tilemap (y = -2) e mantém Z = 3.5!
+    let caixa = objeto(
+        &mut app,
+        "Caixa2D",
+        Vec3::new(0.0, 2.0, 3.5),
+        sprite.clone(),
+        com_colisor(&sprite, Some(Corpo::default())),
+    );
+    // Gatilho em Z visual = -2.0 na frente do jogador (que tem Z visual = 1.0).
+    let mut col_gatilho = Colisor::ajustado(
+        Forma::Caixa {
+            tamanho: (1.0, 1.0, 1.0),
+        },
+        &sprite,
+    );
+    col_gatilho.gatilho = true;
+    let moeda = objeto(
+        &mut app,
+        "Moeda",
+        Vec3::new(2.0, -1.2, -2.0),
+        sprite.clone(),
+        Fisica {
+            colisores: vec![col_gatilho],
+            ..default()
+        },
+    );
+    // Personagem 2D (plataforma) anda para a direita, pega a moeda e para na parede.
+    let heroi = objeto(
+        &mut app,
+        "Heroi",
+        Vec3::new(0.0, -1.0, 1.0),
+        sprite,
+        Fisica {
+            personagem: Some(Personagem {
+                raio: 0.4,
+                altura: 1.0,
+                ..default()
+            }),
+            ..default()
+        },
+    );
+    script(
+        &mut app,
+        heroi,
+        "heroi.rhai",
+        "fn ao_iniciar(obj) { obj.pegou = 0; obj }
+         fn atualizar(obj, dt) { obj.x += 5.0 * dt; obj }
+         fn ao_entrar_gatilho(obj, outro) { if outro == \"Moeda\" { obj.pegou += 1; } obj }",
+    );
+    let _ = moeda;
+    jogar(&mut app, 120);
+    sem_erros(&app);
+    // Caixa parou em cima do chão (y = -2 + 0.5 = -1.5) e manteve Z = 3.5.
+    let p_caixa = posicao(&app, caixa);
+    assert!((p_caixa.y - (-1.5)).abs() < 0.15, "{p_caixa}");
+    assert!((p_caixa.z - 3.5).abs() < 1e-4, "{p_caixa}");
+    // Herói pegou a moeda mesmo com Z visual diferente, e não atravessou a parede em x = 4.0.
+    let p_heroi = posicao(&app, heroi);
+    assert_eq!(valor(&app, heroi, "pegou"), 1);
+    assert!(p_heroi.x < 3.7, "{p_heroi}");
+    assert!((p_heroi.z - 1.0).abs() < 1e-4, "{p_heroi}");
+}
+
+#[test]
+fn scripts_2d_usam_raio_2d_blocos_camera_e_top_down() {
+    use crate::{
+        guardados::Dados,
+        mapa::{MapaDeBlocos, Mapas, MapasNoPlay},
+        visual::{Ajuste, VisualNoPlay},
+    };
+
+    let mut app = app("scripts_2d");
+    app.init_resource::<Mapas>()
+        .init_resource::<MapasNoPlay>()
+        .init_resource::<VisualNoPlay>()
+        .insert_resource(ConfigDoProjeto {
+            modo_2d: true,
+            ..default()
+        });
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    // Mapa 6x6 centrado: (3, 3) tem centro em (0.5, 0.5).
+    let mut mapa = MapaDeBlocos::novo(6, 6);
+    mapa.definir(4, 3, 2); // parede em x = 1..2, y = 0..1
+    std::fs::write(raiz.join("mundo.ron"), mapa.texto().unwrap()).unwrap();
+    let tipo_mapa = Tipo::MapaDeBlocos {
+        arquivo: "mundo.ron".into(),
+        camada: -1,
+        ordem: 0,
+    };
+    objeto(
+        &mut app,
+        "Mundo",
+        Vec3::ZERO,
+        tipo_mapa.clone(),
+        com_colisor(&tipo_mapa, None),
+    );
+    let sprite = Tipo::Sprite {
+        arquivo: String::new(),
+        cor: (255, 255, 255),
+        opacidade: 1.0,
+        tamanho: (1.0, 1.0),
+        camada: 0,
+        ordem: 0,
+        espelhar_x: false,
+        espelhar_y: false,
+        pixelado: false,
+        folha: (4, 1),
+        quadro: 0,
+    };
+    // Personagem top-down 2D (sem gravidade): anda em XY e testa raio_2d, bloco_em, mudar_bloco e camera_2d.
+    let agente = objeto(
+        &mut app,
+        "Agente",
+        Vec3::new(-1.0, 0.5, 0.0),
+        sprite,
+        Fisica {
+            personagem: Some(Personagem {
+                raio: 0.35,
+                altura: 0.7,
+                gravidade: false,
+                ..default()
+            }),
+            ..default()
+        },
+    );
+    script(
+        &mut app,
+        agente,
+        "topdown.rhai",
+        "fn ao_iniciar(obj) {
+            obj.antes = bloco_em(\"Mundo\", 1.5, 0.5);
+            camera_2d(14.0);
+            obj.espelhar_x = true;
+            obj.viu_parede = 0;
+            obj
+        }
+        fn atualizar(obj, dt) {
+            let t = raio_2d(obj.x, obj.y, 1.0, 0.0, 10.0);
+            if t != () && t.nome == \"Mundo\" {
+                obj.viu_parede = 1;
+                mudar_bloco(\"Mundo\", 1.5, 0.5, 0);
+            }
+            obj.depois = bloco_em(\"Mundo\", 1.5, 0.5);
+            obj.x += 4.0 * dt;
+            obj.y += 1.0 * dt;
+            obj
+        }",
+    );
+    jogar(&mut app, 45);
+    sem_erros(&app);
+    assert_eq!(valor(&app, agente, "antes"), 2);
+    assert_eq!(valor(&app, agente, "viu_parede"), 1);
+    assert_eq!(valor(&app, agente, "depois"), 0);
+    // Como a parede foi apagada durante o Play, o personagem atravessou x > 1.0 e subiu em Y!
+    let p = posicao(&app, agente);
+    assert!(p.x > 1.2 && p.y > 0.8, "{p}");
+    assert!(
+        app.world()
+            .resource::<VisualNoPlay>()
+            .ajustes
+            .contains(&Ajuste::Ortografica(14.0))
+    );
+}

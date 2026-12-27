@@ -39,6 +39,7 @@ struct Retrato {
 }
 
 /// `selecionados` tem o principal por último.
+#[allow(clippy::too_many_arguments)]
 pub fn desenhar(
     ui: &mut egui::Ui,
     commands: &mut Commands,
@@ -47,6 +48,7 @@ pub fn desenhar(
     angulos: &mut Angulos,
     projeto: &Projeto,
     clipes: &Clipes,
+    modo_2d: bool,
 ) -> Option<egui::Rect> {
     let retratos: Vec<Retrato> = selecionados
         .iter()
@@ -124,7 +126,7 @@ pub fn desenhar(
             editar_particulas(ui, commands, &retratos, projeto);
             editar_sombras(ui, commands, &retratos);
             editar_navegacao(ui, commands, &retratos, &nomes);
-            editar_fisicas(ui, commands, &retratos, &nomes);
+            editar_fisicas(ui, commands, &retratos, &nomes, modo_2d);
         });
     fonte
 }
@@ -243,6 +245,79 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
         (Esfera { raio: a, cor: b }, Esfera { raio: c, cor: d }, Esfera { raio, cor }) => {
             copiar(a, c, raio);
             copiar(b, d, cor);
+        }
+        (
+            Sprite {
+                arquivo: a1,
+                cor: a2,
+                opacidade: a3,
+                tamanho: a4,
+                camada: a5,
+                ordem: a6,
+                espelhar_x: a7,
+                espelhar_y: a8,
+                pixelado: a9,
+                folha: a10,
+                quadro: a11,
+            },
+            Sprite {
+                arquivo: b1,
+                cor: b2,
+                opacidade: b3,
+                tamanho: b4,
+                camada: b5,
+                ordem: b6,
+                espelhar_x: b7,
+                espelhar_y: b8,
+                pixelado: b9,
+                folha: b10,
+                quadro: b11,
+            },
+            Sprite {
+                arquivo,
+                cor,
+                opacidade,
+                tamanho,
+                camada,
+                ordem,
+                espelhar_x,
+                espelhar_y,
+                pixelado,
+                folha,
+                quadro,
+            },
+        ) => {
+            if a1 != b1 {
+                *arquivo = b1.clone();
+            }
+            copiar(a2, b2, cor);
+            copiar(a3, b3, opacidade);
+            copiar(&a4.0, &b4.0, &mut tamanho.0);
+            copiar(&a4.1, &b4.1, &mut tamanho.1);
+            copiar(a5, b5, camada);
+            copiar(a6, b6, ordem);
+            copiar(a7, b7, espelhar_x);
+            copiar(a8, b8, espelhar_y);
+            copiar(a9, b9, pixelado);
+            copiar(&a10.0, &b10.0, &mut folha.0);
+            copiar(&a10.1, &b10.1, &mut folha.1);
+            copiar(a11, b11, quadro);
+        }
+        (
+            MapaDeBlocos {
+                camada: a1,
+                ordem: a2,
+                ..
+            },
+            MapaDeBlocos {
+                camada: b1,
+                ordem: b2,
+                ..
+            },
+            MapaDeBlocos { camada, ordem, .. },
+        ) => {
+            copiar(a1, b1, camada);
+            copiar(a2, b2, ordem);
         }
         (Sol { lux: a }, Sol { lux: b }, Sol { lux }) => copiar(a, b, lux),
         (
@@ -561,6 +636,7 @@ fn editar_fisicas(
     commands: &mut Commands,
     retratos: &[Retrato],
     nomes: &[String],
+    modo_2d: bool,
 ) {
     let principal = &retratos[retratos.len() - 1];
     let iguais = retratos
@@ -585,6 +661,7 @@ fn editar_fisicas(
             navegacao: retratos.iter().all(|r| r.navegacao.is_some()),
             pode_prender: false,
         },
+        modo_2d,
     );
     for retrato in retratos {
         let mut entidade = commands.entity(retrato.entidade);

@@ -10,7 +10,7 @@ members = ["hub"]
 
 [dependencies]
 avian3d = "0.8"
-bevy = "0.20.1"
+bevy = { version = "0.20.1", features = ["jpeg", "webp", "bmp", "tga", "wav", "mp3", "flac"] }
 bevy_egui = "0.43.2"
 egui_dock = { version = "0.21", features = ["serde"] }
 rhai = { version = "1.27.0", features = ["sync", "debugging"] }
@@ -27,7 +27,7 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 tiny_http = "0.12"
 getrandom = "0.4"
 base64 = "0.23"
-image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr", "jpeg", "webp", "bmp", "tga"] }
 # Céu (cubo em meia precisão) e conferência dos shaders (o mesmo naga do Bevy).
 half = "2"
 naga = { version = "30", features = ["wgsl-in"] }

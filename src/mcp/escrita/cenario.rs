@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     guardados::{Dados, Guardados},
     luz::{Luz, PedidoDeLuz, Qualidade},
+    mapa::MapaDeBlocos,
     terreno::{Camada, Pincel, Relevo},
     vegetacao::{Especie, Plantio},
 };
@@ -370,6 +371,151 @@ pub(super) fn editar_vegetacao(
         });
         let mensagem = format!("vegetação {arquivo} mudada.");
         guardar(world, id, &arquivo, plantio, tipo, mensagem)?;
+    }
+    Ok(resposta)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Celula {
+    x: u32,
+    y: u32,
+    valor: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetanguloDeBlocos {
+    x: u32,
+    y: u32,
+    largura: u32,
+    altura: u32,
+    valor: u16,
+}
+
+pub(super) fn editar_mapa(world: &mut World, argumentos: &Argumentos) -> Result<Value, String> {
+    so_estes(
+        argumentos,
+        &[
+            "id",
+            "largura",
+            "altura",
+            "tamanho",
+            "imagem",
+            "folha",
+            "pixelado",
+            "cores",
+            "solidos",
+            "limpar",
+            "blocos",
+            "retangulos",
+            "preencher",
+        ],
+    )?;
+    let id = id(argumentos)?;
+    let cena = retrato(world)?.0;
+    let objeto = procurar(&cena, id)?;
+    let Tipo::MapaDeBlocos {
+        arquivo,
+        camada,
+        ordem,
+    } = &objeto.tipo
+    else {
+        return Err(format!("o objeto {id} não é um Mapa de blocos"));
+    };
+    let projeto = world.resource::<Projeto>().clone();
+    let novo_arquivo = arquivo.is_empty();
+    let arquivo = match novo_arquivo {
+        true => arquivo_novo(&projeto, "mapas", "mapa"),
+        false => arquivo.clone(),
+    };
+    let antes: MapaDeBlocos = match novo_arquivo {
+        true => MapaDeBlocos::novo(16, 10),
+        false => carregar(world, &arquivo)?,
+    };
+    let mut mapa = antes.clone();
+    let nova_l = match argumentos.get("largura") {
+        Some(v) => de_json(v, "largura")?,
+        None => mapa.largura,
+    };
+    let nova_a = match argumentos.get("altura") {
+        Some(v) => de_json(v, "altura")?,
+        None => mapa.altura,
+    };
+    if !(1..=crate::mapa::LADO_MAXIMO).contains(&nova_l)
+        || !(1..=crate::mapa::LADO_MAXIMO).contains(&nova_a)
+    {
+        return Err(format!(
+            "largura e altura vão de 1 a {}",
+            crate::mapa::LADO_MAXIMO
+        ));
+    }
+    mapa.redimensionar(nova_l, nova_a);
+    if let Some(v) = argumentos.get("tamanho") {
+        mapa.tamanho = de_json(v, "tamanho")?;
+    }
+    if let Some(v) = argumentos.get("imagem") {
+        let img: String = de_json(v, "imagem")?;
+        if !img.is_empty() {
+            existente(&projeto, &img, Item::Imagem)?;
+        }
+        mapa.imagem = img;
+    }
+    if let Some(v) = argumentos.get("folha") {
+        mapa.folha = de_json(v, "folha")?;
+    }
+    if let Some(v) = argumentos.get("pixelado") {
+        mapa.pixelado = de_json(v, "pixelado")?;
+    }
+    if let Some(v) = argumentos.get("cores") {
+        mapa.cores = de_json(v, "cores")?;
+    }
+    if let Some(v) = argumentos.get("solidos") {
+        mapa.solidos = de_json(v, "solidos")?;
+    }
+    mapa.conferir()?;
+    if argumentos.get("limpar").and_then(Value::as_bool) == Some(true) {
+        mapa.blocos.fill(0);
+    }
+    for r in lista::<RetanguloDeBlocos>(argumentos, "retangulos")? {
+        mapa.retangulo(r.x, r.y, r.largura, r.altura, r.valor);
+    }
+    for c in lista::<Celula>(argumentos, "blocos")? {
+        if c.x >= mapa.largura || c.y >= mapa.altura {
+            return Err(format!(
+                "célula ({}, {}) fora do mapa {}x{}",
+                c.x, c.y, mapa.largura, mapa.altura
+            ));
+        }
+        mapa.definir(c.x, c.y, c.valor);
+    }
+    for p in lista::<Celula>(argumentos, "preencher")? {
+        if p.x >= mapa.largura || p.y >= mapa.altura {
+            return Err(format!(
+                "célula ({}, {}) fora do mapa {}x{}",
+                p.x, p.y, mapa.largura, mapa.altura
+            ));
+        }
+        mapa.preencher(p.x, p.y, p.valor);
+    }
+    let preenchidos = mapa.blocos.iter().filter(|&&b| b > 0).count();
+    let retangulos_solidos = mapa.retangulos_solidos().len();
+    let resposta = json!({
+        "arquivo": arquivo,
+        "largura": mapa.largura,
+        "altura": mapa.altura,
+        "tamanho": mapa.tamanho,
+        "preenchidos": preenchidos,
+        "retangulos_solidos": retangulos_solidos,
+    });
+    if novo_arquivo || mapa != antes {
+        let tipo = novo_arquivo.then(|| Tipo::MapaDeBlocos {
+            arquivo: arquivo.clone(),
+            camada: *camada,
+            ordem: *ordem,
+        });
+        let mensagem = format!("mapa {arquivo} mudado.");
+        guardar(world, id, &arquivo, mapa, tipo, mensagem)?;
     }
     Ok(resposta)
 }

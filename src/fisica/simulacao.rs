@@ -18,6 +18,7 @@ use crate::{
     config::ConfigDoProjeto,
     console::Console,
     jogo::{FimDoPasso, Jogo, PassoDoJogo, chamar_nos_scripts},
+    mapa::{Mapas, MapasNoPlay},
     navegacao::Nav,
     parentesco::Pai,
     parentesco::seguir_pais,
@@ -47,6 +48,46 @@ struct Ligacao {
     de_osso: bool,
     /// O que o script ou o evento pediu; sem pedido vale o do colisor.
     ligado: Option<bool>,
+    /// Física presa ao plano XY (projetos 2D, Sprites e Mapas de blocos).
+    no_plano: bool,
+    /// Versão do MapaDeBlocos em `MapasNoPlay` usada ao montar este corpo.
+    versao_mapa: u64,
+}
+
+/// Extrai apenas o giro em volta de Z (para objetos no plano 2D).
+fn rotacao_z(rotacao: Quat) -> Quat {
+    let (_, _, z) = rotacao.to_euler(EulerRot::XYZ);
+    Quat::from_rotation_z(z)
+}
+
+#[derive(SystemParam)]
+struct DadosDeMapas<'w> {
+    mapas: Option<Res<'w, Mapas>>,
+    no_play: Option<Res<'w, MapasNoPlay>>,
+    projeto: Option<Res<'w, Projeto>>,
+}
+
+impl DadosDeMapas<'_> {
+    fn versao(&self, entidade: Entity) -> u64 {
+        self.no_play
+            .as_ref()
+            .and_then(|p| p.alterados.get(&entidade))
+            .map_or(0, |(_, v)| *v)
+    }
+
+    fn retangulos(&self, entidade: Entity, arquivo: &str) -> Option<Vec<(Vec2, Vec2)>> {
+        if let Some((mapa, _)) = self
+            .no_play
+            .as_ref()
+            .and_then(|p| p.alterados.get(&entidade))
+        {
+            return Some(mapa.retangulos_solidos());
+        }
+        let mapas = self.mapas.as_ref()?;
+        let projeto = self.projeto.as_ref()?;
+        let (mapa, _) = mapas.obter(&projeto.raiz, arquivo)?;
+        Some(mapa.retangulos_solidos())
+    }
 }
 
 /// O que a física sabe de cada objeto e os pedidos dos scripts.
@@ -148,15 +189,24 @@ fn criar_forma(
     tipo: &Tipo,
     dinamico: bool,
     modelo: Option<&Triangulos>,
+    no_plano: bool,
 ) -> Option<Collider> {
     let e = escala.abs();
-    let h = e.x.max(e.z);
+    let h = if no_plano { e.x } else { e.x.max(e.z) };
     let min = |v: f32| v.max(0.001);
     Some(match colisor.forma {
         Forma::Caixa { tamanho: (x, y, z) } => {
-            Collider::cuboid(min(x * e.x), min(y * e.y), min(z * e.z))
+            let prof = if no_plano { 1.0 } else { min(z * e.z) };
+            Collider::cuboid(min(x * e.x), min(y * e.y), prof)
         }
-        Forma::Esfera { raio } => Collider::sphere(min(raio * e.max_element())),
+        Forma::Esfera { raio } => {
+            let esc = if no_plano {
+                e.x.max(e.y)
+            } else {
+                e.max_element()
+            };
+            Collider::sphere(min(raio * esc))
+        }
         Forma::Capsula { raio, altura } => capsula(raio * h, altura * e.y),
         Forma::Cilindro { raio, altura } => Collider::cylinder(min(raio * h), min(altura * e.y)),
         Forma::Malha { convexa } if matches!(tipo, Tipo::Modelo { .. }) => {
@@ -175,12 +225,21 @@ fn criar_forma(
         // As formas primitivas já são convexas.
         Forma::Decomposta => {
             let convexa = Colisor::novo(Forma::Malha { convexa: true });
-            return criar_forma(&convexa, escala, tipo, dinamico, modelo);
+            return criar_forma(&convexa, escala, tipo, dinamico, modelo, no_plano);
         }
         Forma::Malha { convexa } => match da_malha(tipo, escala, convexa || dinamico) {
             Some(forma) => forma,
             // Um plano não tem volume para o casco convexo: vira uma placa.
-            None => return criar_forma(&Colisor::do_tipo(tipo), escala, tipo, dinamico, modelo),
+            None => {
+                return criar_forma(
+                    &Colisor::do_tipo(tipo),
+                    escala,
+                    tipo,
+                    dinamico,
+                    modelo,
+                    no_plano,
+                );
+            }
         },
     })
 }
@@ -240,6 +299,7 @@ type ParaMontar<'w, 's> = Query<
 >;
 
 /// Cria os corpos, colisores e juntas no começo do Play.
+#[allow(clippy::too_many_arguments)]
 fn montar(
     mut commands: Commands,
     mut jogo: ResMut<Jogo>,
@@ -249,12 +309,14 @@ fn montar(
     malhas: Malhas,
     mut console: ResMut<Console>,
     familia: Query<(&NaCena, Option<&Pai>, Has<Fisica>)>,
+    dados_de_mapas: DadosDeMapas,
 ) {
     if !jogo.rodando() {
         return;
     }
+    let projeto_2d = config.as_deref().is_some_and(|c| c.modo_2d);
     if !std::mem::replace(&mut mundo.ativo, true)
-        && let Some(config) = config
+        && let Some(config) = &config
     {
         commands.insert_resource(Gravity(Vec3::NEG_Y * config.gravidade));
     }
@@ -277,7 +339,7 @@ fn montar(
             !solta
         });
     }
-    let mut mantidas = desmontar_mudados(&mut commands, &mut mundo, &cena);
+    let mut mantidas = desmontar_mudados(&mut commands, &mut mundo, &cena, &dados_de_mapas);
     let montados: HashSet<Entity> = mundo.ligacoes.iter().map(|l| l.objeto).collect();
     if cena.iter().all(|item| montados.contains(&item.0)) {
         jogo.esperando_modelos = false;
@@ -341,6 +403,8 @@ fn montar(
         .filter(|item| !esperando.contains(&item.0))
     {
         let escala = transform.scale;
+        let no_plano =
+            projeto_2d || matches!(tipo, Tipo::Sprite { .. } | Tipo::MapaDeBlocos { .. });
         let tipo_do_corpo = match (fisica.personagem, fisica.corpo) {
             (Some(_), _) => TipoDeCorpo::Cinematico,
             (None, Some(corpo)) => corpo.tipo,
@@ -354,18 +418,52 @@ fn montar(
         let mut definidos = fisica.colisores.clone();
         if let Some(p) = fisica.personagem {
             // A cápsula do personagem usa as medidas dele, sem a escala.
+            let h_esc = if no_plano {
+                escala.x.abs()
+            } else {
+                escala.x.abs().max(escala.z.abs())
+            };
             definidos.push(Colisor::novo(Forma::Capsula {
-                raio: p.raio / escala.x.abs().max(escala.z.abs()).max(0.001),
+                raio: p.raio / h_esc.max(0.001),
                 altura: p.altura / escala.y.abs().max(0.001),
             }));
         }
-        let formas: Vec<(Colisor, Collider)> = definidos
-            .into_iter()
-            .filter_map(|c| {
-                let modelo = modelos.get(objeto);
-                Some((c, criar_forma(&c, escala, tipo, dinamico, modelo)?))
-            })
-            .collect();
+        let mut formas: Vec<(Colisor, Collider)> = Vec::new();
+        for c in definidos {
+            if let Tipo::MapaDeBlocos { arquivo, .. } = tipo
+                && matches!(c.forma, Forma::Malha { .. } | Forma::Decomposta)
+            {
+                if let Some(retangulos) = dados_de_mapas.retangulos(*objeto, arquivo) {
+                    let e = escala.abs();
+                    for (centro, tam) in retangulos {
+                        let mut parte = c;
+                        parte.centro = (c.centro.0 + centro.x, c.centro.1 + centro.y, 0.0);
+                        let forma = Collider::cuboid(
+                            (tam.x * e.x).max(0.001),
+                            (tam.y * e.y).max(0.001),
+                            1.0,
+                        );
+                        formas.push((parte, forma));
+                    }
+                }
+                continue;
+            }
+            let modelo = modelos.get(objeto);
+            if let Some(forma) = criar_forma(&c, escala, tipo, dinamico, modelo, no_plano) {
+                formas.push((c, forma));
+            }
+        }
+
+        let pos_fisica = if no_plano {
+            Vec3::new(transform.translation.x, transform.translation.y, 0.0)
+        } else {
+            transform.translation
+        };
+        let rot_fisica = if no_plano {
+            rotacao_z(transform.rotation)
+        } else {
+            transform.rotation
+        };
 
         let corpo = commands
             .spawn((
@@ -374,21 +472,29 @@ fn montar(
                     TipoDeCorpo::Cinematico => RigidBody::Kinematic,
                     TipoDeCorpo::Estatico => RigidBody::Static,
                 },
-                Transform::from_translation(transform.translation)
-                    .with_rotation(transform.rotation),
-                Position(transform.translation),
-                Rotation(transform.rotation),
+                Transform::from_translation(pos_fisica).with_rotation(rot_fisica),
+                Position(pos_fisica),
+                Rotation(rot_fisica),
             ))
             .id();
 
         if let Some(ajustes) = fisica.corpo.filter(|_| dinamico) {
-            ajustar_corpo(&mut commands, corpo, &ajustes);
+            ajustar_corpo(&mut commands, corpo, &ajustes, no_plano);
         }
         if let Some(forca) = fisica.forca {
-            commands.entity(corpo).insert((
-                ConstantForce(forca.forca.into()),
-                ConstantTorque(forca.torque.into()),
-            ));
+            let f = if no_plano {
+                Vec3::new(forca.forca.0, forca.forca.1, 0.0)
+            } else {
+                forca.forca.into()
+            };
+            let t = if no_plano {
+                Vec3::new(0.0, 0.0, forca.torque.2)
+            } else {
+                forca.torque.into()
+            };
+            commands
+                .entity(corpo)
+                .insert((ConstantForce(f), ConstantTorque(t)));
         }
 
         // A densidade distribui a massa do Rigidbody pelos colisores sólidos.
@@ -406,10 +512,15 @@ fn montar(
         let colisores = formas
             .into_iter()
             .map(|(c, forma)| {
+                let centro = if no_plano {
+                    Vec3::new(c.centro.0 * escala.x, c.centro.1 * escala.y, 0.0)
+                } else {
+                    Vec3::from(c.centro) * escala
+                };
                 let mut filho = commands.spawn((
                     ChildOf(corpo),
                     forma.clone(),
-                    Transform::from_translation(Vec3::from(c.centro) * escala),
+                    Transform::from_translation(centro),
                     ColliderDensity(if c.gatilho { 0.0 } else { densidade }),
                     Friction::new(c.atrito),
                     Restitution::new(c.elasticidade),
@@ -425,6 +536,12 @@ fn montar(
             })
             .collect();
 
+        let mut travar_posicao = fisica
+            .corpo
+            .map_or((false, false, false), |c| c.travar_posicao);
+        if no_plano {
+            travar_posicao.2 = true;
+        }
         mundo.ligacoes.push(Ligacao {
             objeto: *objeto,
             nome: nome.to_string(),
@@ -439,9 +556,9 @@ fn montar(
             ),
             de_osso: *no_osso,
             ligado: None,
-            travar_posicao: fisica
-                .corpo
-                .map_or((false, false, false), |c| c.travar_posicao),
+            no_plano,
+            versao_mapa: dados_de_mapas.versao(*objeto),
+            travar_posicao,
             ultima: **transform,
         });
         let velocidade = fisica.corpo.filter(|_| dinamico);
@@ -574,6 +691,7 @@ fn desmontar_mudados(
     commands: &mut Commands,
     mundo: &mut Mundo,
     cena: &ParaMontar,
+    dados_de_mapas: &DadosDeMapas,
 ) -> HashMap<Entity, Vec3> {
     let mut velhos: HashSet<Entity> = mundo
         .ligacoes
@@ -582,7 +700,10 @@ fn desmontar_mudados(
             cena.get(l.objeto)
                 .is_ok_and(|(_, _, _, transform, tipo, fisica, ..)| {
                     let (antes, escala, forma) = &l.origem;
-                    antes != fisica || *escala != transform.scale || forma != tipo
+                    antes != fisica
+                        || *escala != transform.scale
+                        || forma != tipo
+                        || l.versao_mapa != dados_de_mapas.versao(l.objeto)
                 })
         })
         .map(|l| l.corpo)
@@ -642,9 +763,14 @@ fn corpo_de(mundo: &Mundo, objeto: Entity) -> Option<Entity> {
         .map(|l| l.corpo)
 }
 
-fn ajustar_corpo(commands: &mut Commands, corpo: Entity, c: &Corpo) {
+fn ajustar_corpo(commands: &mut Commands, corpo: Entity, c: &Corpo, no_plano: bool) {
     let mut travas = LockedAxes::new();
-    let (p, r) = (c.travar_posicao, c.travar_rotacao);
+    let (mut p, mut r) = (c.travar_posicao, c.travar_rotacao);
+    if no_plano {
+        p.2 = true;
+        r.0 = true;
+        r.1 = true;
+    }
     if p.0 {
         travas = travas.lock_translation_x();
     }
@@ -669,10 +795,7 @@ fn ajustar_corpo(commands: &mut Commands, corpo: Entity, c: &Corpo) {
         LinearDamping(c.arrasto),
         AngularDamping(c.arrasto_angular),
         GravityScale(c.gravidade),
-        LinearVelocity(sem_eixos_travados(
-            c.velocidade_inicial.into(),
-            c.travar_posicao,
-        )),
+        LinearVelocity(sem_eixos_travados(c.velocidade_inicial.into(), p)),
     ));
     if c.deteccao_continua {
         entidade.insert(SweptCcd::default());
@@ -758,6 +881,7 @@ fn mover(
 
         if let Some(p) = ligacao.personagem {
             let dt = if p.ignora_camera_lenta { dt_real } else { dt };
+            let z_visual = objeto.translation.z;
             let tocando_chao = estado.no_chao;
             if pedido.velocidade_mudou && estado.velocidade.y > 0.0 {
                 estado.no_chao = false;
@@ -773,16 +897,25 @@ fn mover(
             // O que o script andou neste quadro, mais a velocidade.
             let andou = objeto.translation - ligacao.ultima.translation;
             let de_lado = if pedido.velocidade_mudou {
-                Vec3::new(estado.velocidade.x, 0.0, estado.velocidade.z) * dt
+                if ligacao.no_plano && !p.gravidade {
+                    Vec3::new(estado.velocidade.x, estado.velocidade.y, 0.0) * dt
+                } else if ligacao.no_plano {
+                    Vec3::new(estado.velocidade.x, 0.0, 0.0) * dt
+                } else {
+                    Vec3::new(estado.velocidade.x, 0.0, estado.velocidade.z) * dt
+                }
             } else {
                 Vec3::ZERO
             };
             let vertical = Vec3::Y * estado.velocidade.y * dt;
-            let inicio = if pedido.teleportar {
+            let mut inicio = if pedido.teleportar {
                 objeto.translation
             } else {
                 ligacao.ultima.translation
             };
+            if ligacao.no_plano {
+                inicio.z = 0.0;
+            }
             let andar = if pedido.teleportar {
                 Vec3::ZERO
             } else {
@@ -802,24 +935,45 @@ fn mover(
                     dt,
                     tocados: Vec::new(),
                 };
-                let (posicao, chao) = passo.mover(
-                    inicio,
-                    andar * Vec3::new(1.0, 0.0, 1.0),
-                    andar.y + vertical.y,
-                    apoiado && andar.y <= 0.0,
-                );
-                (posicao, chao, passo.tocados)
+                if ligacao.no_plano && !p.gravidade {
+                    let pos = passo.mover_livre_2d(inicio, andar);
+                    (pos, false, passo.tocados)
+                } else {
+                    let lado = if ligacao.no_plano {
+                        Vec3::new(andar.x, 0.0, 0.0)
+                    } else {
+                        andar * Vec3::new(1.0, 0.0, 1.0)
+                    };
+                    let (mut posicao, chao) = passo.mover(
+                        inicio,
+                        lado,
+                        andar.y + vertical.y,
+                        apoiado && andar.y <= 0.0,
+                    );
+                    if ligacao.no_plano {
+                        posicao.z = 0.0;
+                    }
+                    (posicao, chao, passo.tocados)
+                }
             };
             estado.no_chao = chao && estado.velocidade.y <= 0.0;
             if estado.no_chao && !tocando_chao {
                 estado.velocidade.y = 0.0;
             }
-            objeto.translation = posicao;
+            objeto.translation = if ligacao.no_plano {
+                Vec3::new(posicao.x, posicao.y, z_visual)
+            } else {
+                posicao
+            };
             ligacao.ultima = *objeto;
             let mut corpos = corpos.p1();
             let mut forcas = corpos.p1();
             for (colisor, normal) in empurrados {
-                let de_lado = Vec3::new(-normal.x, 0.0, -normal.z);
+                let de_lado = if ligacao.no_plano {
+                    Vec3::new(-normal.x, if p.gravidade { 0.0 } else { -normal.y }, 0.0)
+                } else {
+                    Vec3::new(-normal.x, 0.0, -normal.z)
+                };
                 let Some(alvo) = empurraveis.get(&colisor) else {
                     continue;
                 };
@@ -828,10 +982,20 @@ fn mover(
                 }
             }
             if let Ok((mut pos, mut rot, mut t)) = corpos.p0().get_mut(ligacao.corpo) {
-                pos.0 = objeto.translation;
-                rot.0 = objeto.rotation;
-                t.translation = objeto.translation;
-                t.rotation = objeto.rotation;
+                let pf = if ligacao.no_plano {
+                    Vec3::new(posicao.x, posicao.y, 0.0)
+                } else {
+                    objeto.translation
+                };
+                let rf = if ligacao.no_plano {
+                    rotacao_z(objeto.rotation)
+                } else {
+                    objeto.rotation
+                };
+                pos.0 = pf;
+                rot.0 = rf;
+                t.translation = pf;
+                t.rotation = rf;
             }
             continue;
         }
@@ -840,29 +1004,43 @@ fn mover(
         let moveu = objeto.translation != ligacao.ultima.translation;
         let girou = objeto.rotation != ligacao.ultima.rotation;
         let cinematico = ligacao.tipo == TipoDeCorpo::Cinematico;
+        let pos_alvo = if ligacao.no_plano {
+            Vec3::new(objeto.translation.x, objeto.translation.y, 0.0)
+        } else {
+            objeto.translation
+        };
+        let rot_alvo = if ligacao.no_plano {
+            rotacao_z(objeto.rotation)
+        } else {
+            objeto.rotation
+        };
         if let Ok((mut pos, mut rot, mut t)) = corpos.p0().get_mut(ligacao.corpo) {
             // O cinemático vai até lá com velocidade, para empurrar no caminho.
             if (moveu && (!cinematico || pedido.teleportar)) || girou {
                 if moveu && !cinematico || pedido.teleportar {
-                    pos.0 = objeto.translation;
-                    t.translation = objeto.translation;
+                    pos.0 = pos_alvo;
+                    t.translation = pos_alvo;
                 }
-                rot.0 = objeto.rotation;
-                t.rotation = objeto.rotation;
+                rot.0 = rot_alvo;
+                t.rotation = rot_alvo;
             }
         }
         if let Ok(mut forcas) = corpos.p1().get_mut(ligacao.corpo) {
             if cinematico {
-                let por_script = if moveu && !pedido.teleportar {
+                let mut por_script = if moveu && !pedido.teleportar {
                     (objeto.translation - ligacao.ultima.translation) / dt
                 } else {
                     Vec3::ZERO
                 };
-                let propria = if pedido.velocidade_mudou {
+                let mut propria = if pedido.velocidade_mudou {
                     estado.velocidade
                 } else {
                     Vec3::ZERO
                 };
+                if ligacao.no_plano {
+                    por_script.z = 0.0;
+                    propria.z = 0.0;
+                }
                 *forcas.linear_velocity_mut() = por_script + propria;
             } else if ligacao.tipo == TipoDeCorpo::Dinamico {
                 if pedido.velocidade_mudou {
@@ -870,13 +1048,28 @@ fn mover(
                         sem_eixos_travados(estado.velocidade, ligacao.travar_posicao);
                 }
                 if pedido.forca != Vec3::ZERO {
-                    forcas.apply_force(pedido.forca);
+                    let f = if ligacao.no_plano {
+                        pedido.forca.with_z(0.0)
+                    } else {
+                        pedido.forca
+                    };
+                    forcas.apply_force(f);
                 }
                 if pedido.torque != Vec3::ZERO {
-                    forcas.apply_torque(pedido.torque);
+                    let t = if ligacao.no_plano {
+                        Vec3::new(0.0, 0.0, pedido.torque.z)
+                    } else {
+                        pedido.torque
+                    };
+                    forcas.apply_torque(t);
                 }
                 if pedido.impulso != Vec3::ZERO {
-                    forcas.apply_linear_impulse(pedido.impulso);
+                    let i = if ligacao.no_plano {
+                        pedido.impulso.with_z(0.0)
+                    } else {
+                        pedido.impulso
+                    };
+                    forcas.apply_linear_impulse(i);
                 }
             }
         }
@@ -918,14 +1111,27 @@ fn devolver(
             let mut novo = *objeto;
             if ligacao.tipo != TipoDeCorpo::Estatico {
                 // Evita reescrever a rotação por diferença de arredondamento.
-                novo.translation = posicao.0;
-                if novo.rotation.angle_between(rotacao.0) > 1e-4 {
-                    novo.rotation = rotacao.0;
+                novo.translation = if ligacao.no_plano {
+                    Vec3::new(posicao.0.x, posicao.0.y, objeto.translation.z)
+                } else {
+                    posicao.0
+                };
+                let rot_alvo = if ligacao.no_plano {
+                    rotacao_z(rotacao.0)
+                } else {
+                    rotacao.0
+                };
+                if novo.rotation.angle_between(rot_alvo) > 1e-4 {
+                    novo.rotation = rot_alvo;
                 }
             }
             objeto.set_if_neq(novo);
             if let Some(estado) = mundo.estados.get_mut(&ligacao.objeto) {
-                estado.velocidade = velocidade.map_or(Vec3::ZERO, |v| v.0);
+                let mut v = velocidade.map_or(Vec3::ZERO, |v| v.0);
+                if ligacao.no_plano {
+                    v.z = 0.0;
+                }
+                estado.velocidade = v;
             }
         }
         ligacao.ultima = *objeto;
@@ -1109,11 +1315,20 @@ pub fn alvos_do_raio(mundo: &Mundo, cena: impl Fn(Entity) -> Option<Transform>) 
             if c.gatilho || !ligacao.ativo(c) {
                 continue;
             }
+            let (base, rot, centro) = if ligacao.no_plano {
+                (
+                    t.translation.with_z(0.0),
+                    rotacao_z(t.rotation),
+                    Vec3::new(c.centro.0 * t.scale.x, c.centro.1 * t.scale.y, 0.0),
+                )
+            } else {
+                (t.translation, t.rotation, Vec3::from(c.centro) * t.scale)
+            };
             alvos.push(Alvo {
                 nome: ligacao.nome.clone(),
                 forma: forma.clone(),
-                posicao: t.translation + t.rotation * (Vec3::from(c.centro) * t.scale),
-                rotacao: t.rotation,
+                posicao: base + rot * centro,
+                rotacao: rot,
             });
         }
     }

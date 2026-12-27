@@ -46,10 +46,19 @@ pub struct CameraDoEditor {
     giro: f32,
     inclinacao: f32,
     distancia: f32,
+    pub modo_2d: bool,
+    pub altura_2d: f32,
 }
 
 impl CameraDoEditor {
-    fn transform(&self) -> Transform {
+    pub fn altura_2d(&self) -> Option<f32> {
+        self.modo_2d.then_some(self.altura_2d)
+    }
+
+    pub fn transform(&self) -> Transform {
+        if self.modo_2d {
+            return Transform::from_xyz(self.alvo.x, self.alvo.y, 100.0);
+        }
         let rotacao = Quat::from_euler(EulerRot::YXZ, self.giro, self.inclinacao, 0.0);
         Transform {
             translation: self.alvo + rotacao * Vec3::new(0.0, 0.0, self.distancia),
@@ -59,17 +68,28 @@ impl CameraDoEditor {
     }
 }
 
-pub fn criar_camera(mut commands: Commands, mut gizmos: ResMut<GizmoConfigStore>) {
+pub fn criar_camera(
+    mut commands: Commands,
+    mut gizmos: ResMut<GizmoConfigStore>,
+    config: Res<ConfigDoProjeto>,
+) {
     gizmos.config_mut::<Frente>().0.depth_bias = -1.0;
     gizmos.config_mut::<Frente>().0.line.width = 4.0;
+    let modo_2d = config.modo_2d;
     let camera = CameraDoEditor {
-        alvo: Vec3::new(0.0, 0.8, 0.0),
+        alvo: if modo_2d {
+            Vec3::ZERO
+        } else {
+            Vec3::new(0.0, 0.8, 0.0)
+        },
         giro: 0.5,
         inclinacao: -0.45,
         distancia: 11.0,
+        modo_2d,
+        altura_2d: 12.0,
     };
     let fundo = Color::srgb_u8(32, 35, 42);
-    commands.spawn((
+    let mut entidade = commands.spawn((
         Camera3d::default(),
         Camera {
             clear_color: ClearColorConfig::Custom(fundo),
@@ -78,6 +98,9 @@ pub fn criar_camera(mut commands: Commands, mut gizmos: ResMut<GizmoConfigStore>
         camera.transform(),
         camera,
     ));
+    if modo_2d {
+        entidade.insert(crate::visual::projecao_ortografica(12.0));
+    }
 }
 
 /// Liga só a câmera da aba aberta e a encaixa na área central.
@@ -85,7 +108,7 @@ pub fn ajustar_cameras(
     aba: Res<Aba>,
     area: Res<AreaDaVista>,
     janela: Single<&Window>,
-    mut cameras: Query<(&mut Camera, &mut Projection, Has<CameraDoEditor>), With<Camera3d>>,
+    mut cameras: Query<(&mut Camera, &mut Projection, Option<&CameraDoEditor>), With<Camera3d>>,
 ) {
     let escala = janela.scale_factor();
     let tamanho = janela.physical_size();
@@ -99,9 +122,27 @@ pub fn ajustar_cameras(
             ..default()
         })
     });
-    for (mut camera, mut projecao, do_editor) in &mut cameras {
+    for (mut camera, mut projecao, editor) in &mut cameras {
+        let do_editor = editor.is_some();
         // Com o painel da vista escondido, nenhuma câmera desenha.
         camera.is_active = area.0.is_some() && do_editor == (*aba == Aba::Cena);
+        if let Some(editor) = editor {
+            if editor.modo_2d {
+                let altura = editor.altura_2d.max(0.5);
+                match &mut *projecao {
+                    Projection::Orthographic(o) => {
+                        o.scaling_mode = bevy::camera::ScalingMode::FixedVertical {
+                            viewport_height: altura,
+                        };
+                        o.near = -1000.0;
+                        o.far = 1000.0;
+                    }
+                    _ => *projecao = crate::visual::projecao_ortografica(altura),
+                }
+            } else if !matches!(*projecao, Projection::Perspective(_)) {
+                *projecao = Projection::Perspective(PerspectiveProjection::default());
+            }
+        }
         if let Some(viewport) = &viewport {
             camera.viewport = Some(viewport.clone());
             // Em área estreita, abre o ângulo vertical para não cortar os lados.
@@ -127,6 +168,9 @@ fn caixa(tipo: &Tipo, limites: Option<&Limites>) -> Option<(Vec3, Vec3)> {
             tamanho: (x, y, z), ..
         } => Vec3::new(x, y, z) / 2.0,
         Tipo::Esfera { raio, .. } => Vec3::splat(raio),
+        Tipo::Sprite {
+            tamanho: (w, h), ..
+        } => Vec3::new(w / 2.0, h / 2.0, 0.02),
         Tipo::Modelo { .. } => return limites.map(|l| (l.centro, l.meia)),
         _ => return None,
     };
@@ -187,22 +231,40 @@ pub fn usar_mouse(
     let ponto = |p: egui::Pos2| Vec2::new(p.x, p.y) * escala;
     let raio = |p: egui::Pos2| camera.viewport_to_world(global, ponto(p)).ok();
 
-    // Câmera: botão direito gira, botão do meio desliza, rolagem aproxima.
+    // Câmera: em 2D direito ou meio desliza e rolagem aproxima; em 3D direito gira.
     let delta = resposta.drag_delta();
-    if resposta.dragged_by(egui::PointerButton::Secondary) {
-        let giro = 0.008 * preferencias.sensibilidade;
-        controle.giro -= delta.x * giro;
-        controle.inclinacao = (controle.inclinacao - delta.y * giro).clamp(-FRAC_PI_2, FRAC_PI_2);
-    }
-    if resposta.dragged_by(egui::PointerButton::Middle) {
-        let passo = controle.distancia * 0.0015;
-        let rotacao = controle.transform().rotation;
-        controle.alvo += rotacao * Vec3::new(-delta.x, delta.y, 0.0) * passo;
-    }
-    if resposta.hovered() {
-        let rolagem = ui.input(|i| i.smooth_scroll_delta().y);
-        controle.distancia =
-            (controle.distancia * (-rolagem * 0.003 * preferencias.zoom).exp()).clamp(2.0, 80.0);
+    if controle.modo_2d {
+        if resposta.dragged_by(egui::PointerButton::Secondary)
+            || resposta.dragged_by(egui::PointerButton::Middle)
+        {
+            let passo = controle.altura_2d / resposta.rect.height().max(1.0);
+            controle.alvo.x -= delta.x * passo;
+            controle.alvo.y += delta.y * passo;
+        }
+        if resposta.hovered() {
+            let rolagem = ui.input(|i| i.smooth_scroll_delta().y);
+            controle.altura_2d = (controle.altura_2d
+                * (-rolagem * 0.003 * preferencias.zoom).exp())
+            .clamp(1.0, 200.0);
+        }
+    } else {
+        if resposta.dragged_by(egui::PointerButton::Secondary) {
+            let giro = 0.008 * preferencias.sensibilidade;
+            controle.giro -= delta.x * giro;
+            controle.inclinacao =
+                (controle.inclinacao - delta.y * giro).clamp(-FRAC_PI_2, FRAC_PI_2);
+        }
+        if resposta.dragged_by(egui::PointerButton::Middle) {
+            let passo = controle.distancia * 0.0015;
+            let rotacao = controle.transform().rotation;
+            controle.alvo += rotacao * Vec3::new(-delta.x, delta.y, 0.0) * passo;
+        }
+        if resposta.hovered() {
+            let rolagem = ui.input(|i| i.smooth_scroll_delta().y);
+            controle.distancia = (controle.distancia
+                * (-rolagem * 0.003 * preferencias.zoom).exp())
+            .clamp(2.0, 80.0);
+        }
     }
     *transform_da_camera = controle.transform();
 
@@ -210,6 +272,7 @@ pub fn usar_mouse(
     let principal = selecionado.principal();
     let pintando = editavel && pintura.ativo(objetos, principal);
     pintura.pincel.mira = None;
+    pintura.pincel.celula = None;
     if let (true, Some(principal)) = (pintando, principal) {
         let mira = resposta
             .hover_pos()
@@ -254,6 +317,7 @@ pub fn usar_mouse(
                 principal,
                 &alvos,
                 ponto(p),
+                controle.altura_2d(),
             );
         }
     }
@@ -284,8 +348,10 @@ pub fn usar_mouse(
         }
     }
 
-    // Por cima da vista, então ganha o clique e o arrasto ali.
-    if let Some(lado) = orientacao::desenhar(ui, resposta.rect, controle.transform().rotation) {
+    // Por cima da vista 3D, então ganha o clique e o arrasto ali.
+    if !controle.modo_2d
+        && let Some(lado) = orientacao::desenhar(ui, resposta.rect, controle.transform().rotation)
+    {
         (controle.giro, controle.inclinacao) = orientacao::angulos_da_vista(lado);
         *transform_da_camera = controle.transform();
     }
@@ -333,8 +399,16 @@ pub fn usar_mouse(
         }
         if arrastar::zona(ui, resposta.rect) {
             let ponto = mouse.and_then(raio).map(|r| {
-                pincel::no_terreno(objetos, &pintura.relevos, projeto, r)
-                    .map_or_else(|| onde_cai(objetos, limites, r, controle.alvo), |t| t.1)
+                if controle.modo_2d {
+                    let t = r
+                        .intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Z))
+                        .unwrap_or(100.0);
+                    let p = r.get_point(t);
+                    Vec3::new(p.x, p.y, 0.0)
+                } else {
+                    pincel::no_terreno(objetos, &pintura.relevos, projeto, r)
+                        .map_or_else(|| onde_cai(objetos, limites, r, controle.alvo), |t| t.1)
+                }
             });
             solto = Some(Solto {
                 item,
@@ -354,7 +428,8 @@ pub fn usar_mouse(
             .or_else(|| no_raio(objetos, limites, raio(p)?))
             .or_else(|| {
                 pincel::no_terreno(objetos, &pintura.relevos, projeto, raio(p)?).map(|t| t.0)
-            });
+            })
+            .or_else(|| no_mapa(objetos, &pintura.mapas, projeto, raio(p)?));
         let teclas = ui.input(|i| i.modifiers);
         match achado {
             Some(e) if teclas.command => selecionado.alternar(e),
@@ -400,13 +475,42 @@ fn onde_cai(objetos: &Objetos, limites: &Query<&Limites>, raio: Ray3d, mira: Vec
     raio.get_point(distancia)
 }
 
+/// O mapa de blocos cujo retângulo contém o ponto onde o raio cruza o plano dele.
+fn no_mapa(
+    objetos: &Objetos,
+    mapas: &crate::mapa::Mapas,
+    projeto: &Projeto,
+    raio: Ray3d,
+) -> Option<Entity> {
+    objetos
+        .iter()
+        .filter_map(|item| {
+            let Tipo::MapaDeBlocos { arquivo, .. } = item.4 else {
+                return None;
+            };
+            let (mapa, _) = mapas.obter(&projeto.raiz, arquivo)?;
+            let normal = item.3.rotation * Vec3::Z;
+            let t = raio.intersect_plane(item.3.translation, InfinitePlane3d::new(normal))?;
+            let ponto = raio.get_point(t);
+            let local = item.3.compute_affine().inverse().transform_point3(ponto);
+            mapa.celula_em(Vec2::new(local.x, local.y))?;
+            Some((item.0, t))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(e, _)| e)
+}
+
 /// O objeto mais perto que o raio atinge. Os sem caixa têm ícone.
 pub fn no_raio(objetos: &Objetos, limites: &Query<&Limites>, raio: Ray3d) -> Option<Entity> {
     objetos
         .iter()
         .filter_map(|item| {
             let caixa = caixa(item.4, limites.get(item.0).ok())?;
-            atingir(raio, item.3, caixa).map(|d| (item.0, d))
+            let mut transform = *item.3;
+            if let Tipo::Sprite { camada, ordem, .. } = *item.4 {
+                transform.translation.z += crate::sprite::profundidade(camada, ordem, item.1.0);
+            }
+            atingir(raio, &transform, caixa).map(|d| (item.0, d))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(entidade, _)| entidade)
@@ -417,6 +521,16 @@ pub fn focar(controle: &mut CameraDoEditor, alvo: Vec3) {
     controle.alvo = alvo;
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Guias2d<'w, 's> {
+    visuais: Query<'w, 's, &'static crate::visual::Visual>,
+    config: Res<'w, ConfigDoProjeto>,
+    mapas: Res<'w, crate::mapa::Mapas>,
+    mapas_play: Res<'w, crate::mapa::MapasNoPlay>,
+    projeto: Res<'w, Projeto>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn desenhar_guias(
     mut grade: Gizmos,
     mut frente: Gizmos<Frente>,
@@ -424,13 +538,14 @@ pub fn desenhar_guias(
     jogo: Res<Jogo>,
     ferramenta: Res<Ferramenta>,
     selecionado: Res<Selecionado>,
-    camera: Single<&Transform, With<CameraDoEditor>>,
+    camera: Single<(&Transform, &CameraDoEditor)>,
     objetos: Query<(Entity, &Transform, &Tipo), With<NaCena>>,
     preferencias: Res<Preferencias>,
     fisicas: Query<&Fisica>,
     limites: Query<&Limites>,
     malhas: Malhas,
     pincel: Res<pincel::Pincel>,
+    guias2d: Guias2d,
 ) {
     let de_malha = |c: &Colisor| matches!(c.forma, Forma::Malha { .. } | Forma::Decomposta);
     // O colisor de malha de um modelo aparece pelos triângulos dele. Muito
@@ -461,6 +576,44 @@ pub fn desenhar_guias(
             }
         }
     };
+    let (camera_transform, controle) = *camera;
+    let em_2d_do = |tipo: &Tipo| {
+        controle.modo_2d
+            || guias2d.config.modo_2d
+            || matches!(tipo, Tipo::Sprite { .. } | Tipo::MapaDeBlocos { .. })
+    };
+    let desenhar_colisores_do_mapa =
+        |gizmos: &mut Gizmos<Frente>, entidade: Entity, transform: &Transform, arquivo: &str| {
+            let mapa_play = jogo
+                .rodando()
+                .then(|| guias2d.mapas_play.alterados.get(&entidade).map(|(m, _)| m))
+                .flatten();
+            let mapa_arq = if mapa_play.is_none() {
+                guias2d
+                    .mapas
+                    .obter(&guias2d.projeto.raiz, arquivo)
+                    .map(|(m, _)| m)
+            } else {
+                None
+            };
+            let Some(mapa) = mapa_play.or(mapa_arq.as_deref()) else {
+                return;
+            };
+            let p = |x, y| transform.transform_point(Vec3::new(x, y, 0.0));
+            for (c, tam) in mapa.retangulos_solidos() {
+                let (mx, my) = (tam.x * 0.5, tam.y * 0.5);
+                gizmos.linestrip(
+                    [
+                        p(c.x - mx, c.y - my),
+                        p(c.x + mx, c.y - my),
+                        p(c.x + mx, c.y + my),
+                        p(c.x - mx, c.y + my),
+                        p(c.x - mx, c.y - my),
+                    ],
+                    VERDE_DO_COLISOR,
+                );
+            }
+        };
     // No Play os colisores de todos aparecem nas duas abas, se pedido.
     let todos = jogo.rodando() && preferencias.colisores_no_play;
     if todos {
@@ -468,8 +621,12 @@ pub fn desenhar_guias(
             let Ok(fisica) = fisicas.get(entidade) else {
                 continue;
             };
-            desenhar_colisores(&mut frente, transform, fisica);
-            if fisica.colisores.iter().any(de_malha) {
+            desenhar_colisores(&mut frente, transform, fisica, em_2d_do(tipo));
+            if let Tipo::MapaDeBlocos { arquivo, .. } = tipo
+                && !fisica.colisores.is_empty()
+            {
+                desenhar_colisores_do_mapa(&mut frente, entidade, transform, arquivo);
+            } else if fisica.colisores.iter().any(de_malha) {
                 desenhar_malha(&mut frente, entidade, transform, tipo, fisica);
             }
         }
@@ -478,13 +635,102 @@ pub fn desenhar_guias(
         return;
     }
     let cinza = Color::srgba(0.62, 0.66, 0.76, 0.14);
-    for i in (-10..=10).filter(|_| preferencias.grade) {
-        let i = i as f32;
-        grade.line(Vec3::new(i, 0.01, -10.0), Vec3::new(i, 0.01, 10.0), cinza);
-        grade.line(Vec3::new(-10.0, 0.01, i), Vec3::new(10.0, 0.01, i), cinza);
+    if preferencias.grade {
+        if controle.modo_2d {
+            // Grade 2D no plano XY, atrás dos sprites.
+            let passo = if controle.altura_2d > 60.0 {
+                5.0
+            } else if controle.altura_2d > 25.0 {
+                2.0
+            } else {
+                1.0
+            };
+            let alcance = (controle.altura_2d * 1.5).max(16.0);
+            let cx = (controle.alvo.x / passo).floor() * passo;
+            let cy = (controle.alvo.y / passo).floor() * passo;
+            let n = (alcance / passo).ceil() as i32;
+            let z = -50.0;
+            let (x0, x1) = (cx - n as f32 * passo, cx + n as f32 * passo);
+            let (y0, y1) = (cy - n as f32 * passo, cy + n as f32 * passo);
+            for i in -n..=n {
+                let x = cx + i as f32 * passo;
+                let y = cy + i as f32 * passo;
+                let cor_x = if x.abs() < 1e-4 {
+                    Color::srgba(0.45, 0.8, 0.4, 0.4)
+                } else {
+                    cinza
+                };
+                let cor_y = if y.abs() < 1e-4 {
+                    Color::srgba(0.92, 0.35, 0.35, 0.4)
+                } else {
+                    cinza
+                };
+                grade.line(Vec3::new(x, y0, z), Vec3::new(x, y1, z), cor_x);
+                grade.line(Vec3::new(x0, y, z), Vec3::new(x1, y, z), cor_y);
+            }
+        } else {
+            for i in -10..=10 {
+                let i = i as f32;
+                grade.line(Vec3::new(i, 0.01, -10.0), Vec3::new(i, 0.01, 10.0), cinza);
+                grade.line(Vec3::new(-10.0, 0.01, i), Vec3::new(10.0, 0.01, i), cinza);
+            }
+        }
     }
     for (entidade, transform, tipo) in &objetos {
         let marcado = selecionado.contem(entidade);
+        // Na vista 2D, mostra o enquadramento da câmera ortográfica da cena.
+        if controle.modo_2d
+            && *tipo == Tipo::Camera
+            && let Some(altura) = guias2d
+                .visuais
+                .get(entidade)
+                .ok()
+                .and_then(|v| v.ortografica)
+        {
+            let proporcao =
+                guias2d.config.largura.max(1) as f32 / guias2d.config.altura.max(1) as f32;
+            let meia_x = altura * proporcao * 0.5;
+            let meia_y = altura * 0.5;
+            let c = Vec3::new(transform.translation.x, transform.translation.y, 0.0);
+            let cor_cam = if marcado {
+                Color::srgb(1.0, 0.6, 0.1)
+            } else {
+                Color::srgba(0.85, 0.88, 0.95, 0.55)
+            };
+            let a = c + Vec3::new(-meia_x, -meia_y, 0.0);
+            let b = c + Vec3::new(meia_x, -meia_y, 0.0);
+            let d = c + Vec3::new(meia_x, meia_y, 0.0);
+            let e = c + Vec3::new(-meia_x, meia_y, 0.0);
+            frente.linestrip([a, b, d, e, a], cor_cam);
+        }
+        if let Tipo::MapaDeBlocos { arquivo, .. } = tipo
+            && let Some((mapa, _)) = guias2d.mapas.obter(&guias2d.projeto.raiz, arquivo)
+        {
+            let meia = mapa.tamanho_total() * 0.5;
+            let p = |x, y| transform.transform_point(Vec3::new(x, y, 0.0));
+            let borda = if marcado {
+                Color::srgb(1.0, 0.6, 0.1)
+            } else if controle.modo_2d {
+                Color::srgba(0.6, 0.7, 0.85, 0.25)
+            } else {
+                Color::NONE
+            };
+            if borda != Color::NONE {
+                frente.linestrip(
+                    [
+                        p(-meia.x, -meia.y),
+                        p(meia.x, -meia.y),
+                        p(meia.x, meia.y),
+                        p(-meia.x, meia.y),
+                        p(-meia.x, -meia.y),
+                    ],
+                    borda,
+                );
+            }
+            if marcado && !todos && fisicas.get(entidade).is_ok_and(|f| !f.colisores.is_empty()) {
+                desenhar_colisores_do_mapa(&mut frente, entidade, transform, arquivo);
+            }
+        }
         // O alcance de um trecho aparece sempre, mais forte se selecionado.
         if let Tipo::Trecho { raio, .. } = tipo {
             let deitado = Quat::from_rotation_x(FRAC_PI_2);
@@ -493,7 +739,7 @@ pub fn desenhar_guias(
             frente.circle(onde, *raio, cor).resolution(96);
         }
         if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado && !todos) {
-            desenhar_colisores(&mut frente, transform, fisica);
+            desenhar_colisores(&mut frente, transform, fisica, em_2d_do(tipo));
             // Nas formas simples o contorno da seleção já mostra a malha.
             if matches!(tipo, Tipo::Modelo { .. }) && fisica.colisores.iter().any(de_malha) {
                 desenhar_malha(&mut frente, entidade, transform, tipo, fisica);
@@ -516,7 +762,13 @@ pub fn desenhar_guias(
             && !tipo.e_interface()
             && !pincel.modo.serve(tipo)
         {
-            alcas::desenhar(&mut frente, *ferramenta, camera.translation, transform);
+            alcas::desenhar(
+                &mut frente,
+                *ferramenta,
+                camera_transform.translation,
+                transform,
+                controle.altura_2d(),
+            );
         }
     }
 }
@@ -653,8 +905,13 @@ pub fn desenhar_ligacoes(
 
 const VERDE_DO_COLISOR: Color = Color::srgb(0.35, 0.95, 0.45);
 
-/// Contorno verde dos colisores, como na Unity.
-fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica: &Fisica) {
+/// Contorno verde dos colisores, como na Unity. Em 2D desenha formas limpas no plano XY.
+fn desenhar_colisores(
+    gizmos: &mut Gizmos<Frente>,
+    transform: &Transform,
+    fisica: &Fisica,
+    em_2d: bool,
+) {
     let verde = VERDE_DO_COLISOR;
     let escala = transform.scale.abs();
     let horizontal = escala.x.max(escala.z);
@@ -664,12 +921,61 @@ fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica
             transform.rotation,
         )
     };
+    let capsula_2d = |gizmos: &mut Gizmos<Frente>, onde: Isometry3d, raio: f32, altura: f32| {
+        let metade = ((altura - 2.0 * raio).max(0.0)) * 0.5;
+        let pt =
+            |x: f32, y: f32| Vec3::from(onde.translation) + onde.rotation * Vec3::new(x, y, 0.0);
+        let passos = 16;
+        let mut pontos = Vec::with_capacity((passos + 1) * 2 + 1);
+        for i in 0..=passos {
+            let a = std::f32::consts::PI * (i as f32 / passos as f32);
+            pontos.push(pt(a.cos() * raio, metade + a.sin() * raio));
+        }
+        for i in 0..=passos {
+            let a = std::f32::consts::PI + std::f32::consts::PI * (i as f32 / passos as f32);
+            pontos.push(pt(a.cos() * raio, -metade + a.sin() * raio));
+        }
+        if let Some(&primeiro) = pontos.first() {
+            pontos.push(primeiro);
+        }
+        gizmos.linestrip(pontos, verde);
+    };
     let capsula = |raio: f32, altura: f32| {
         let raio = raio * horizontal;
         Capsule3d::new(raio, (altura * escala.y - 2.0 * raio).max(0.0))
     };
     for colisor in &fisica.colisores {
         let onde = em(colisor.centro.into());
+        if em_2d {
+            match colisor.forma {
+                Forma::Caixa { tamanho: (x, y, _) } => {
+                    let (mx, my) = (x * escala.x * 0.5, y * escala.y * 0.5);
+                    let pt = |px: f32, py: f32| {
+                        Vec3::from(onde.translation) + onde.rotation * Vec3::new(px, py, 0.0)
+                    };
+                    gizmos.linestrip(
+                        [
+                            pt(-mx, -my),
+                            pt(mx, -my),
+                            pt(mx, my),
+                            pt(-mx, my),
+                            pt(-mx, -my),
+                        ],
+                        verde,
+                    );
+                }
+                Forma::Esfera { raio } => {
+                    gizmos
+                        .circle(onde, raio * escala.x.max(escala.y), verde)
+                        .resolution(48);
+                }
+                Forma::Capsula { raio, altura } | Forma::Cilindro { raio, altura } => {
+                    capsula_2d(gizmos, onde, raio * escala.x, altura * escala.y);
+                }
+                Forma::Malha { .. } | Forma::Decomposta => {}
+            }
+            continue;
+        }
         match colisor.forma {
             Forma::Caixa { tamanho: (x, y, z) } => {
                 gizmos.primitive_3d(&Cuboid::from_size(Vec3::new(x, y, z) * escala), onde, verde);
@@ -690,11 +996,21 @@ fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica
     }
     // A cápsula do personagem usa as medidas dele, sem a escala.
     if let Some(p) = fisica.personagem {
-        let forma = Capsule3d::new(p.raio, (p.altura - 2.0 * p.raio).max(0.0));
-        gizmos.primitive_3d(&forma, em(Vec3::ZERO), verde);
+        if em_2d {
+            capsula_2d(gizmos, em(Vec3::ZERO), p.raio, p.altura);
+        } else {
+            let forma = Capsule3d::new(p.raio, (p.altura - 2.0 * p.raio).max(0.0));
+            gizmos.primitive_3d(&forma, em(Vec3::ZERO), verde);
+        }
     }
     for junta in &fisica.juntas {
-        gizmos.sphere(em(junta.ancora.into()), 0.08, Color::srgb(1.0, 0.9, 0.2));
+        if em_2d {
+            gizmos
+                .circle(em(junta.ancora.into()), 0.08, Color::srgb(1.0, 0.9, 0.2))
+                .resolution(20);
+        } else {
+            gizmos.sphere(em(junta.ancora.into()), 0.08, Color::srgb(1.0, 0.9, 0.2));
+        }
     }
 }
 

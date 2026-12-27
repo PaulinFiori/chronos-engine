@@ -30,6 +30,7 @@ pub fn achar(
         .filter(|item| {
             !item.4.tem_malha()
                 && !item.4.e_interface()
+                && !matches!(item.4, Tipo::Sprite { .. } | Tipo::MapaDeBlocos { .. })
                 && !(matches!(item.4, Tipo::Modelo { .. }) && limites.contains(item.0))
         })
         .filter_map(|item| {

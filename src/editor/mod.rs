@@ -8,8 +8,10 @@ mod arrastar;
 mod barra;
 mod completar;
 mod controle;
+mod desempenho;
 mod dobras;
 mod eventos;
+pub(crate) mod extensoes;
 mod externo;
 pub(crate) mod hierarquia;
 pub(crate) mod historico;
@@ -35,6 +37,7 @@ mod script;
 pub(crate) mod selecao;
 mod seletor;
 pub mod tema;
+mod traducoes;
 pub(crate) mod vista;
 
 use bevy::{
@@ -244,6 +247,10 @@ struct Estado<'w, 's> {
     reselecionar: Local<'s, Vec<String>>,
     controles: controle::Controles<'w, 's>,
     animador: Local<'s, animador::Animador>,
+    traducoes_painel: Local<'s, traducoes::Painel>,
+    traducoes: ResMut<'w, crate::idioma::Traducoes>,
+    desempenho: ResMut<'w, crate::registro::Desempenho>,
+    extensoes: Local<'s, extensoes::Gerenciador>,
     filhos: Query<'w, 's, &'static Children>,
     nomes_de_ossos:
         Query<'w, 's, &'static Name, (With<AnimationTargetId>, Without<crate::cena::NaCena>)>,
@@ -597,6 +604,9 @@ fn desenhar_editor(
             fisica,
         )
     };
+    estado
+        .extensoes
+        .atualizar_se_preciso(&estado.projeto.raiz, estado.versao.0);
     let contexto = menu::Contexto {
         editando,
         pode_salvar: arquivo.pode_salvar,
@@ -614,6 +624,8 @@ fn desenhar_editor(
         projeto: &estado.projeto,
         mcp_ativo: estado.mcp.ativo(),
         mcp_altera: estado.mcp.permitir_alteracoes,
+        modo_2d: estado.config.modo_2d,
+        extensoes: &estado.extensoes.lista,
     };
     let mut do_menu = None;
     // Cantos e frestas entre os painéis: só se sabe onde fica a vista depois
@@ -710,6 +722,23 @@ fn desenhar_editor(
         Painel::Controle => {
             let zona = estado.config.zona_morta;
             estado.controles.desenhar(ui, zona);
+        }
+        Painel::Traducoes => {
+            estado.traducoes_painel.desenhar(
+                ui,
+                &mut estado.traducoes,
+                &mut estado.config,
+                &estado.projeto,
+                &mut estado.console,
+            );
+        }
+        Painel::Desempenho => {
+            desempenho::desenhar(
+                ui,
+                &mut estado.desempenho,
+                &estado.projeto,
+                &mut estado.console,
+            );
         }
         Painel::Animador => {
             let objetos = cena.p1();
@@ -833,6 +862,7 @@ fn desenhar_editor(
                         ossos_do_pai.as_deref(),
                         &ossos,
                         &mut estado.pintura,
+                        estado.config.modo_2d,
                     );
                     if !editando {
                         let objetos = cena.p1();
@@ -879,10 +909,25 @@ fn desenhar_editor(
                         let abas = [(Aba::Cena, "Cena"), (Aba::Jogo, "Jogo")];
                         tema::segmentos(ui, &mut *estado.aba, &abas, tema::paleta().destaque);
                         if *estado.aba == Aba::Cena {
+                            let (_, _, transform, controle) = &mut *camera;
+                            let antes = controle.modo_2d;
+                            tema::segmentos(
+                                ui,
+                                &mut controle.modo_2d,
+                                &[(false, "3D"), (true, "2D")],
+                                tema::paleta().destaque,
+                            );
+                            if controle.modo_2d != antes {
+                                **transform = controle.transform();
+                            }
                             barra::ferramentas(ui, &mut estado.ferramenta);
                         }
                         ui.add_space(6.0);
+                        let em_2d = camera.3.modo_2d;
                         let dica = match *estado.aba {
+                            Aba::Cena if em_2d => {
+                                "Direito/Meio: deslizar · Rolagem: zoom · F: focar"
+                            }
                             Aba::Cena => {
                                 "Direito: girar · Meio: deslizar · Rolagem: zoom · F: focar"
                             }
@@ -1037,6 +1082,11 @@ fn desenhar_editor(
             let colisor = estado.config.colisores_de_modelos.get(&arquivo).copied();
             acao = Some(hierarquia::Acao::Modelo(arquivo, onde, colisor));
         }
+        Some(solto) if solto.item == Item::Imagem && solto.alvos.is_empty() => {
+            let arquivo = estado.projeto.relativo(&solto.caminho);
+            let onde = solto.ponto.unwrap_or_default();
+            acao = Some(hierarquia::Acao::Sprite(arquivo, onde));
+        }
         Some(solto) if solto.item == Item::Prefab => match hierarquia::do_prefab(&solto.caminho) {
             Ok(copiados) => {
                 // Solta no ponto, mantendo a altura gravada no prefab.
@@ -1097,6 +1147,13 @@ fn desenhar_editor(
     if let Some(pedido) = do_menu {
         use menu::Pedido;
         match pedido {
+            Pedido::NovoProjeto => {
+                *estado.janela = janelas::Janela::NovoProjeto {
+                    nome: String::new(),
+                    onde: "~/Jogos".into(),
+                    modo_2d: estado.config.modo_2d,
+                };
+            }
             Pedido::NovaCena if alterada => salve_antes(&mut estado),
             Pedido::NovaCena => *estado.janela = janelas::Janela::NovaCena(String::new()),
             Pedido::AbrirCena => *estado.janela = janelas::Janela::AbrirCena,
@@ -1183,6 +1240,58 @@ fn desenhar_editor(
                 if let Err(erro) = estado.preferencias.gravar() {
                     estado.console.escrever(format!("Erro: {erro}"));
                 }
+            }
+            Pedido::ExecutarExtensao(arq, id_acao) => {
+                let mut lista = retrato.0.clone();
+                let ids: Vec<u32> = {
+                    let objs = cena.p1();
+                    selecionados
+                        .iter()
+                        .filter_map(|&e| objs.get(e).ok().map(|o| o.1.0))
+                        .collect()
+                };
+                match extensoes::executar(&estado.projeto.raiz, &arq, &id_acao, &mut lista, &ids) {
+                    Ok(res) => {
+                        for msg in res.mensagens {
+                            estado.console.escrever(msg);
+                        }
+                        if res.mudou {
+                            pedidos.write(PedidoDeCena::Restaurar(Instantaneo(lista)));
+                        }
+                    }
+                    Err(erro) => {
+                        estado
+                            .console
+                            .escrever(format!("Erro na extensão {arq}: {erro}"));
+                        estado.layout.mostrar(Painel::Console);
+                    }
+                }
+            }
+            Pedido::NovaExtensao => match extensoes::criar_exemplo(&estado.projeto.raiz) {
+                Ok(caminho) => {
+                    estado.versao.0 += 1;
+                    estado.console.escrever(format!(
+                        "Extensão criada: {}",
+                        estado.projeto.relativo(&caminho)
+                    ));
+                    abrir_script(&mut estado, &caminho);
+                }
+                Err(erro) => {
+                    estado
+                        .console
+                        .escrever(format!("Erro ao criar extensão: {erro}"));
+                    estado.layout.mostrar(Painel::Console);
+                }
+            },
+            Pedido::RecarregarExtensoes => {
+                estado.versao.0 += 1;
+                estado
+                    .extensoes
+                    .recarregar(&estado.projeto.raiz, estado.versao.0);
+                estado.console.escrever(format!(
+                    "{} extensão(ões) carregada(s)",
+                    estado.extensoes.lista.len()
+                ));
             }
             Pedido::ColisoresNoPlay(mostrar) => {
                 estado.preferencias.colisores_no_play = mostrar;

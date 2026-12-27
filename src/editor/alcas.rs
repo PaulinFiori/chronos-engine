@@ -63,6 +63,11 @@ enum Pegada {
         direcao: Vec3,
         inicio: f32,
     },
+    /// Arrasto livre no plano XY (modo 2D).
+    MoverPlano {
+        z: f32,
+        inicio: Vec2,
+    },
     Girar {
         direcao: Vec3,
         angulo: f32,
@@ -76,6 +81,7 @@ enum Pegada {
     },
     EscalarTudo {
         mouse: Vec2,
+        modo_2d: bool,
     },
 }
 
@@ -88,8 +94,18 @@ fn raio_do_anel(ferramenta: Ferramenta, tamanho: f32) -> f32 {
     }
 }
 
-pub fn tamanho_das_setas(camera: Vec3, alvo: Vec3) -> f32 {
-    camera.distance(alvo) * 0.13
+pub fn tamanho_das_setas(camera: Vec3, alvo: Vec3, altura_2d: Option<f32>) -> f32 {
+    match altura_2d {
+        Some(altura) => altura * 0.13,
+        None => camera.distance(alvo) * 0.13,
+    }
+}
+
+/// Ponto do plano XY (em `z`) onde o raio do mouse encosta.
+fn no_plano_xy(raio: Ray3d, z: f32) -> Option<Vec2> {
+    let t = raio.intersect_plane(Vec3::Z * z, InfinitePlane3d::new(Vec3::Z))?;
+    let p = raio.get_point(t);
+    Some(Vec2::new(p.x, p.y))
 }
 
 /// Ponto do eixo (distância desde `origem`) mais próximo do raio do mouse.
@@ -161,12 +177,14 @@ pub fn pegar(
     principal: Entity,
     alvos: &[Alvo],
     mouse: Vec2,
+    altura_2d: Option<f32>,
 ) -> bool {
     let (camera, global) = camera;
+    let modo_2d = altura_2d.is_some();
     let gesto = (|| {
         let transform = *objetos.get(principal).ok()?.3;
         let origem = transform.translation;
-        let tamanho = tamanho_das_setas(global.translation(), origem);
+        let tamanho = tamanho_das_setas(global.translation(), origem, altura_2d);
         let na_tela = |v: Vec3| camera.world_to_viewport(global, v).ok();
         let raio = camera.viewport_to_world(global, mouse).ok()?;
         // Distância na tela entre o clique e uma linha desenhada.
@@ -179,20 +197,20 @@ pub fn pegar(
         };
         let mut alcas: Vec<(f32, Pegada)> = Vec::new();
         for (i, (direcao, _)) in EIXOS.into_iter().enumerate() {
-            if ferramenta.mostra_setas() {
+            if ferramenta.mostra_setas() && (!modo_2d || i != 2) {
                 let seta = vec![origem, origem + direcao * tamanho];
                 if let (Some(d), Some(inicio)) = (distancia(seta), no_eixo(raio, origem, direcao)) {
                     alcas.push((d, Pegada::Mover { direcao, inicio }));
                 }
             }
-            if ferramenta.mostra_aneis() {
+            if ferramenta.mostra_aneis() && (!modo_2d || i == 2) {
                 let pontos = anel(origem, direcao, raio_do_anel(ferramenta, tamanho)).collect();
                 if let (Some(d), Some(centro)) = (distancia(pontos), na_tela(origem)) {
                     let angulo = angulo_na_tela(centro, mouse);
                     alcas.push((d, Pegada::Girar { direcao, angulo }));
                 }
             }
-            if ferramenta == Ferramenta::Escalar {
+            if ferramenta == Ferramenta::Escalar && (!modo_2d || i != 2) {
                 let direcao = transform.rotation * direcao;
                 let haste = vec![origem, origem + direcao * tamanho];
                 if let (Some(d), Some(inicio)) = (distancia(haste), no_eixo(raio, origem, direcao))
@@ -207,11 +225,25 @@ pub fn pegar(
                 }
             }
         }
+        // Em 2D, o quadrado entre X e Y move livremente no plano.
+        let no_plano = modo_2d
+            && ferramenta.mostra_setas()
+            && no_plano_xy(raio, origem.z).is_some_and(|p| {
+                let d = p - Vec2::new(origem.x, origem.y);
+                let de = tamanho * 0.15;
+                let ate = tamanho * 0.42;
+                (de..=ate).contains(&d.x) && (de..=ate).contains(&d.y)
+            });
         // O quadrado do meio ganha das hastes, que começam debaixo dele.
         let no_centro = ferramenta == Ferramenta::Escalar
             && na_tela(origem).is_some_and(|c| (mouse - c).abs().max_element() <= CENTRO + 3.0);
         let pegada = if no_centro {
-            Pegada::EscalarTudo { mouse }
+            Pegada::EscalarTudo { mouse, modo_2d }
+        } else if no_plano {
+            Pegada::MoverPlano {
+                z: origem.z,
+                inicio: no_plano_xy(raio, origem.z)?,
+            }
         } else {
             let (perto, pegada) = alcas.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
             (perto < 12.0).then_some(pegada)?
@@ -261,6 +293,19 @@ pub fn arrastar(
             }
             Mudanca::Mover(direcao * distancia)
         }),
+        Pegada::MoverPlano { z, inicio } => camera
+            .viewport_to_world(global, mouse)
+            .ok()
+            .and_then(|r| no_plano_xy(r, z))
+            .map(|p| {
+                let mut d = p - inicio;
+                if encaixe {
+                    let passo = preferencias.passo_do_movimento.max(0.01);
+                    d.x = encaixar(d.x, passo);
+                    d.y = encaixar(d.y, passo);
+                }
+                Mudanca::Mover(Vec3::new(d.x, d.y, 0.0))
+            }),
         Pegada::Girar { direcao, angulo } => {
             let centro = camera.world_to_viewport(global, gesto.origem).ok();
             centro.map(|centro| {
@@ -284,12 +329,20 @@ pub fn arrastar(
             escala[eixo] = fator;
             Mudanca::Escalar(escala)
         }),
-        Pegada::EscalarTudo { mouse: inicio } => {
+        Pegada::EscalarTudo {
+            mouse: inicio,
+            modo_2d,
+        } => {
             // Para a direita ou para cima, aumenta.
             let andou = mouse - inicio;
             let bruto = 1.0 + (andou.x - andou.y) / 100.0;
             let fator = fator_de_escala(bruto, passo_da_escala);
-            Some(Mudanca::Escalar(Vec3::splat(fator)))
+            let escala = if modo_2d {
+                Vec3::new(fator, fator, 1.0)
+            } else {
+                Vec3::splat(fator)
+            };
+            Some(Mudanca::Escalar(escala))
         }
     };
     let Some(mudanca) = mudanca else {
@@ -329,18 +382,20 @@ pub fn desenhar(
     ferramenta: Ferramenta,
     camera: Vec3,
     transform: &Transform,
+    altura_2d: Option<f32>,
 ) {
+    let modo_2d = altura_2d.is_some();
     let origem = transform.translation;
-    let tamanho = tamanho_das_setas(camera, origem);
-    for (direcao, cor) in EIXOS {
-        if ferramenta.mostra_setas() {
+    let tamanho = tamanho_das_setas(camera, origem, altura_2d);
+    for (i, (direcao, cor)) in EIXOS.into_iter().enumerate() {
+        if ferramenta.mostra_setas() && (!modo_2d || i != 2) {
             gizmos.arrow(origem, origem + direcao * tamanho, cor);
         }
-        if ferramenta.mostra_aneis() {
+        if ferramenta.mostra_aneis() && (!modo_2d || i == 2) {
             let raio = raio_do_anel(ferramenta, tamanho);
             gizmos.linestrip(anel(origem, direcao, raio), cor);
         }
-        if ferramenta == Ferramenta::Escalar {
+        if ferramenta == Ferramenta::Escalar && (!modo_2d || i != 2) {
             let ponta = origem + transform.rotation * direcao * tamanho;
             gizmos.line(origem, ponta, cor);
             let cubo = Transform::from_translation(ponta)
@@ -348,6 +403,15 @@ pub fn desenhar(
                 .with_scale(Vec3::splat(tamanho * 0.1));
             gizmos.cube(cubo, cor);
         }
+    }
+    if modo_2d && ferramenta.mostra_setas() {
+        let de = tamanho * 0.18;
+        let ate = tamanho * 0.40;
+        let a = origem + Vec3::new(de, de, 0.0);
+        let b = origem + Vec3::new(ate, de, 0.0);
+        let c = origem + Vec3::new(ate, ate, 0.0);
+        let d = origem + Vec3::new(de, ate, 0.0);
+        gizmos.linestrip([a, b, c, d, a], Color::srgb(0.95, 0.85, 0.35));
     }
 }
 

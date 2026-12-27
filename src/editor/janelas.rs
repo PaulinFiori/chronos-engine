@@ -22,6 +22,12 @@ use crate::{
 pub enum Janela {
     #[default]
     Nenhuma,
+    /// Nome, pasta mãe e se é 2D.
+    NovoProjeto {
+        nome: String,
+        onde: String,
+        modo_2d: bool,
+    },
     /// O nome digitado.
     NovaCena(String),
     AbrirCena,
@@ -70,7 +76,7 @@ Seleção
   pega o trecho). Mover, girar, escalar, copiar e excluir valem para todos.
 
 Modelos 3D
-  Assets > Importar aceita .glb e .gltf; arraste o modelo para a vista.
+  Assets > Importar aceita .glb, .gltf e .obj (convertido para .glb); arraste o modelo para a vista.
 
 Prefabs
   Arraste um objeto da Hierarquia para o Projeto para criar o prefab, e o
@@ -111,7 +117,7 @@ Jogo
   Ctrl+P: Play e Parar. O que mudar durante o Play é desfeito ao parar.
 
 Áudio
-  Ponha o .ogg no projeto (Assets > Importar) e adicione uma Fonte de áudio.
+  Ponha o áudio (.ogg, .wav, .mp3 ou .flac) no projeto (Assets > Importar) e adicione uma Fonte de áudio.
   Na Fonte de áudio: grupo do mixer, volume, tom, entrada, saída e Som 3D.
   O mixer fica em Arquivo > Configurações do projeto.
   Nos scripts: obj.tocar_som, obj.parar_som, volume_do_som, tom_do_som e
@@ -190,6 +196,64 @@ pub fn desenhar(
             }
             match janela {
                 Janela::Nenhuma => {}
+                Janela::NovoProjeto {
+                    nome,
+                    onde,
+                    modo_2d,
+                } => {
+                    ui.label(tema::titulo("Novo projeto"));
+                    ui.weak("Nome do projeto");
+                    ui.add(
+                        egui::TextEdit::singleline(nome)
+                            .hint_text("Meu Jogo")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.weak("Criar dentro da pasta");
+                    let alvos = [("Escolher...", Alvo::Pasta)];
+                    seletor::campo(ui, onde, "~/Jogos", &alvos, crate::config::casa());
+                    ui.horizontal(|ui| {
+                        ui.label("Tipo");
+                        tema::segmentos(
+                            ui,
+                            modo_2d,
+                            &[(false, "3D"), (true, "2D")],
+                            tema::paleta().destaque,
+                        );
+                    });
+                    let nome_limpo = nome.trim();
+                    let valido = !nome_limpo.is_empty()
+                        && !nome_limpo.starts_with('.')
+                        && !nome_limpo.contains(['/', '\\'])
+                        && !onde.trim().is_empty();
+                    ui.horizontal(|ui| {
+                        let criar = ui.add_enabled(valido, egui::Button::new("Criar")).clicked();
+                        if criar {
+                            let pasta = expandir(onde.trim()).join(nome_limpo);
+                            match crate::projeto::criar_projeto(&pasta, Some(nome_limpo), *modo_2d)
+                            {
+                                Ok(()) => {
+                                    console.escrever(format!(
+                                        "Projeto {} criado em {}",
+                                        if *modo_2d { "2D" } else { "3D" },
+                                        pasta.display()
+                                    ));
+                                    if let Ok(exe) = std::env::current_exe() {
+                                        let _ = std::process::Command::new(exe)
+                                            .arg("--projeto")
+                                            .arg(&pasta)
+                                            .env_remove("CHRONOS_CENA")
+                                            .env_remove("CHRONOS_PROJETO")
+                                            .env_remove("CHRONOS_SCREENSHOT")
+                                            .spawn();
+                                    }
+                                    fechar = true;
+                                }
+                                Err(erro) => console.escrever(format!("Erro: {erro}")),
+                            }
+                        }
+                        fechar |= ui.button("Cancelar").clicked();
+                    });
+                }
                 Janela::NovaCena(nome) => {
                     ui.label(tema::titulo("Nova cena"));
                     let (criar, cancelar) = pedir_texto(ui, nome, "Nome", "Criar", None);
@@ -232,15 +296,18 @@ pub fn desenhar(
                 }
                 Janela::Importar(caminho) => {
                     ui.label(tema::titulo("Importar arquivo"));
-                    ui.weak("Cena, material ou prefab (.ron), script (.rhai),");
-                    ui.weak("áudio (.ogg), imagem (.png) ou modelo (.glb, .gltf).");
+                    ui.weak("Cena, material, prefab ou idioma (.ron), script (.rhai), shader (.wgsl),");
+                    ui.weak("áudio (.ogg, .wav, .mp3, .flac), imagem (.png, .jpg, .webp, .bmp, .tga, .hdr)");
+                    ui.weak("ou modelo (.glb, .gltf, .obj).");
                     let id_do_colisor = egui::Id::new("colisor_ao_importar");
                     let mut colisor: Option<GerarColisor> = ui
                         .ctx()
                         .data(|d| d.get_temp(id_do_colisor))
                         .unwrap_or_default();
                     let minusculo = caminho.trim().to_lowercase();
-                    let e_modelo = minusculo.ends_with(".glb") || minusculo.ends_with(".gltf");
+                    let e_modelo = minusculo.ends_with(".glb")
+                        || minusculo.ends_with(".gltf")
+                        || minusculo.ends_with(".obj");
                     if e_modelo {
                         ui.horizontal(|ui| {
                             ui.label("Colisor ao pôr na cena");
@@ -255,7 +322,10 @@ pub fn desenhar(
                         });
                         ui.ctx().data_mut(|d| d.insert_temp(id_do_colisor, colisor));
                     }
-                    let aceitos = Alvo::Arquivo(&["ron", "rhai", "ogg", "png", "glb", "gltf"]);
+                    let aceitos = Alvo::Arquivo(&[
+                        "ron", "rhai", "wgsl", "ogg", "oga", "wav", "mp3", "flac", "png", "jpg",
+                        "jpeg", "webp", "bmp", "tga", "hdr", "glb", "gltf", "obj",
+                    ]);
                     let (importar, cancelar) = pedir_texto(
                         ui,
                         caminho,
@@ -346,6 +416,14 @@ pub fn desenhar(
                         egui::Grid::new("config").num_columns(2).show(ui, |ui| {
                             ui.label("Nome do jogo");
                             ui.text_edit_singleline(&mut c.nome);
+                            ui.end_row();
+                            ui.label("Modo do projeto");
+                            tema::segmentos(
+                                ui,
+                                &mut c.modo_2d,
+                                &[(false, "3D"), (true, "2D")],
+                                tema::paleta().destaque,
+                            );
                             ui.end_row();
                             ui.label("Cena inicial");
                             egui::ComboBox::from_id_salt("cena_inicial")

@@ -59,6 +59,12 @@ pub struct ConfigDoProjeto {
     /// A tela entre uma cena e outra.
     #[serde(skip_serializing_if = "e_o_carregamento_padrao")]
     pub carregamento: Carregamento,
+    /// Projeto 2D (câmera ortográfica, vista e física no plano XY). Falso nos antigos.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub modo_2d: bool,
+    /// Código do idioma padrão em `assets/idiomas/` (ex.: "pt-BR"); vazio usa o primeiro.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub idioma_padrao: String,
     /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
     pub versao_do_editor: String,
 }
@@ -104,6 +110,8 @@ impl Default for ConfigDoProjeto {
             mixer: Volumes::default(),
             eventos: Vec::new(),
             carregamento: Carregamento::default(),
+            modo_2d: false,
+            idioma_padrao: String::new(),
             versao_do_editor: String::new(),
         }
     }

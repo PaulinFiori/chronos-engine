@@ -23,10 +23,12 @@ pub struct Contexto<'a> {
 }
 
 /// As que alteram, e se excluem ou substituem algo.
-const QUE_ALTERAM: [(&str, bool); 17] = [
+const QUE_ALTERAM: [(&str, bool); 19] = [
     ("editar_terreno", true),
     ("editar_vegetacao", true),
+    ("editar_mapa", true),
     ("calcular_luz", true),
+    ("executar_extensao", true),
     ("configurar_projeto", true),
     ("criar_objeto", false),
     ("mudar_objeto", true),
@@ -173,7 +175,7 @@ pub fn lista() -> Vec<Value> {
                 "tipo": { "type": "object", "description": "o tipo inteiro, da mesma espécie, como no ler_objeto: muda texto, tamanho, cor, âncora, aparência, opcao (\"Volume\", \"TelaCheia\", \"Sincronizacao\", \"Resolucao\", {\"Tecla\": \"pular\"}, {\"Salvamento\": 1}, {\"VolumeDoGrupo\": \"Musica\"}) e o arranjo do Grupo." },
                 "animacao": ou_nulo("object", "de um Modelo: inicial, transicao, tempo_real e clipes (nome: repetir, velocidade, eventos [nome, quadro, ate])."),
                 "particulas": ou_nulo("object", "emitindo, por_segundo, rajada, ao_iniciar, maximo, destruir_ao_acabar, vida, velocidade, direcao, abertura, raio, centro, gravidade, arrasto, forma (Ponto ou Traco(comprimento)), tamanho, cor, cor_final, brilho, aditivo, no_mundo, tempo_real."),
-                "visual": ou_nulo("object", "aparência. Na Camera: ceu {fundo: {\"Cor\": [r,g,b]}, {\"Degrade\": {alto, horizonte, chao}} ou {\"Imagem\": \"imagens/ceu.hdr\"}, brilho, giro, luz (quanto o céu ilumina)}, ambiente {cor, intensidade}, neblina {cor, queda: {\"Linear\": {inicio, fim}} ou {\"Densidade\": 0.03}, cor_do_sol}, pos {tom: \"Padrao\", \"Nenhum\", \"Reinhard\", \"Aces\", \"AgX\", \"Filmico\" ou \"Neutro\"; exposicao, saturacao, contraste, temperatura, matiz, vinheta, aberracao, desfoque {distancia, abertura}, suavizacao: \"Msaa4\", \"Msaa2\", \"Fxaa\" ou \"Nenhuma\"; oclusao} e qualidade {resolucao, suave}. Em Sol, Luz pontual e Holofote: sombra {ligada, distancia, vies}."),
+                "visual": ou_nulo("object", "aparência. Na Camera: ortografica (altura da vista 2D, ou null para perspectiva), ceu {fundo: {\"Cor\": [r,g,b]}, {\"Degrade\": {alto, horizonte, chao}} ou {\"Imagem\": \"imagens/ceu.hdr\"}, brilho, giro, luz (quanto o céu ilumina)}, ambiente {cor, intensidade}, neblina {cor, queda: {\"Linear\": {inicio, fim}} ou {\"Densidade\": 0.03}, cor_do_sol}, pos {tom: \"Padrao\", \"Nenhum\", \"Reinhard\", \"Aces\", \"AgX\", \"Filmico\" ou \"Neutro\"; exposicao, saturacao, contraste, temperatura, matiz, vinheta, aberracao, desfoque {distancia, abertura}, suavizacao: \"Msaa4\", \"Msaa2\", \"Fxaa\" ou \"Nenhuma\"; oclusao} e qualidade {resolucao, suave}. Em Sol, Luz pontual e Holofote: sombra {ligada, distancia, vies}."),
             }),
         ),
         ferramenta(
@@ -231,6 +233,8 @@ pub fn lista() -> Vec<Value> {
              substituída inteira. Um passo do desfazer.",
             json!({
                 "nome": texto("nome do jogo"),
+                "modo_2d": booleano("projeto 2D (câmera ortográfica, vista e física no plano XY)"),
+                "idioma_padrao": texto("código do idioma padrão em idiomas/<codigo>.ron (ex.: pt-BR)"),
                 "cena_inicial": texto("por exemplo cenas/menu.ron"),
                 "gravidade": { "type": "number" },
                 "largura": inteiro("janela do build"),
@@ -274,6 +278,26 @@ pub fn lista() -> Vec<Value> {
             }),
         ),
         ferramenta(
+            "editar_mapa",
+            "Edita e pinta um objeto Mapa de blocos 2D (tilemap). Sem mudanças, só informa. \
+             Um passo do desfazer.",
+            json!({
+                "id": inteiro("o objeto Mapa de blocos"),
+                "largura": inteiro("colunas, 1 a 512"),
+                "altura": inteiro("linhas, 1 a 512"),
+                "tamanho": { "type": "number", "description": "lado de cada bloco no mundo" },
+                "imagem": texto("folha de imagens em assets/, vazio usa cores"),
+                "folha": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "[colunas, linhas] da folha" },
+                "pixelado": booleano("filtro sem borrado para pixel art"),
+                "cores": { "type": "array", "description": "paleta [[r,g,b], ...] para blocos sem textura" },
+                "solidos": { "type": "array", "items": { "type": "integer" }, "description": "valores de bloco sólidos (vazio = todos)" },
+                "limpar": booleano("apaga todos os blocos antes"),
+                "retangulos": { "type": "array", "description": "[{x, y, largura, altura, valor}] (0 apaga)" },
+                "blocos": { "type": "array", "description": "[{x, y, valor}] (0 apaga)" },
+                "preencher": { "type": "array", "description": "balde de tinta: [{x, y, valor}]" },
+            }),
+        ),
+        ferramenta(
             "calcular_luz",
             "Calcula a luz indireta dos objetos parados da cena aberta (ou apaga). Roda em \
              segundo plano; acompanhe em `estado`, no campo luz. Não entra no desfazer.",
@@ -282,6 +306,16 @@ pub fn lista() -> Vec<Value> {
                 "pontos_por_metro": { "type": "number" },
                 "amostras": inteiro("raios por ponto"),
                 "rebotes": inteiro("de 0 a 6"),
+            }),
+        ),
+        ferramenta(
+            "executar_extensao",
+            "Executa uma ação de uma extensão do editor em assets/extensoes/*.rhai sobre a cena \
+             aberta. Um passo do desfazer.",
+            json!({
+                "arquivo": texto("caminho relativo a assets/, ex.: extensoes/ferramenta.rhai"),
+                "acao": texto("id da ação declarada em extensao()"),
+                "ids": { "type": "array", "items": { "type": "integer" }, "description": "ids dos objetos passados em cena.selecionados (opcional)" },
             }),
         ),
         ferramenta(

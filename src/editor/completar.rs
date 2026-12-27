@@ -7,7 +7,14 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 82] = [
+pub const DA_ENGINE: [&str; 89] = [
+    "traduzir",
+    "traduzir_com",
+    "idioma",
+    "raio_2d",
+    "bloco_em",
+    "mudar_bloco",
+    "camera_2d",
     "ao_clicar",
     "ao_mudar",
     "pausar_jogo",
@@ -91,7 +98,13 @@ pub const DA_ENGINE: [&str; 82] = [
     "arquivo",
     "jogo",
 ];
-const DO_OBJ: [&str; 33] = [
+const DO_OBJ: [&str; 39] = [
+    "espelhar_x",
+    "espelhar_y",
+    "quadro",
+    "camada",
+    "ordem",
+    "opacidade",
     "valor",
     "marcada",
     "escolhida",
@@ -126,7 +139,10 @@ const DO_OBJ: [&str; 33] = [
     "quadro_da_animacao",
     "animacao_tempo_real",
 ];
-const DO_JOGO: [&str; 16] = [
+const DO_JOGO: [&str; 19] = [
+    "fps",
+    "idioma",
+    "idiomas",
     "pausado",
     "espaco",
     "opcoes",

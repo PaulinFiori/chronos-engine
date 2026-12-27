@@ -93,9 +93,22 @@ fn atender(mudanca: &MudouFora, alvos: &mut Alvos) {
                 "Prefab {como} no disco: {nome}. Vale para cópias novas; as da cena não mudam."
             )),
         }
+    } else if nome.starts_with("idiomas/") && extensao == "ron" {
+        alvos.versao.0 += 1;
+        alvos
+            .console
+            .escrever(format!("Idioma {como} no disco: {nome}"));
+    } else if nome.starts_with("extensoes/") && extensao == "rhai" {
+        alvos.versao.0 += 1;
+        alvos
+            .console
+            .escrever(format!("Extensão {como} no disco: {nome}"));
     } else if nome.starts_with("modelos/") {
         recarregar_modelos(mudanca, &nome, alvos);
-    } else if matches!(extensao, "png" | "hdr") {
+    } else if matches!(
+        extensao,
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr"
+    ) {
         if let Some(servidor) = &alvos.servidor
             && !excluido
         {
@@ -111,7 +124,7 @@ fn atender(mudanca: &MudouFora, alvos: &mut Alvos) {
         alvos
             .console
             .escrever(format!("Shader {como} no disco: {nome}"));
-    } else if !matches!(extensao, "ogg" | "oga") {
+    } else if !matches!(extensao, "ogg" | "oga" | "wav" | "mp3" | "flac") {
         alvos
             .console
             .escrever(format!("Arquivo {como} no disco: {nome}"));

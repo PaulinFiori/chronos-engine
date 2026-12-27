@@ -30,7 +30,13 @@ pub fn iniciar(resposta: &egui::Response, caminho: &Path) {
     if matches!(
         Item::de(caminho),
         Some(
-            Item::Material | Item::Script | Item::Audio | Item::Cena | Item::Prefab | Item::Modelo
+            Item::Material
+                | Item::Script
+                | Item::Audio
+                | Item::Cena
+                | Item::Prefab
+                | Item::Modelo
+                | Item::Imagem
         )
     ) {
         resposta.dnd_set_drag_payload(Arquivo(caminho.to_path_buf()));
@@ -91,7 +97,7 @@ pub fn etiqueta(ctx: &egui::Context, destino: Option<&str>) {
 
 /// O que se solta para criar um objeto novo.
 pub fn cria_objeto(item: Item) -> bool {
-    matches!(item, Item::Prefab | Item::Modelo)
+    matches!(item, Item::Prefab | Item::Modelo | Item::Imagem)
 }
 
 /// Se o objeto aceita o arquivo: material pede malha, áudio pede a fonte.
@@ -103,6 +109,10 @@ pub fn aceita(item: Item, objetos: &Objetos, alvo: Entity) -> bool {
         Item::Material => objeto.4.tem_malha(),
         Item::Script => true,
         Item::Audio => objeto.9.is_some(),
+        Item::Imagem => matches!(
+            objeto.4,
+            crate::cena::Tipo::Sprite { .. } | crate::cena::Tipo::Imagem { .. }
+        ),
         _ => false,
     }
 }
@@ -134,6 +144,17 @@ pub fn aplicar(commands: &mut Commands, objetos: &Objetos, projeto: &Projeto, so
                         arquivo: arquivo.clone(),
                         ..audio.clone()
                     });
+                }
+            }
+            Item::Imagem => {
+                let mut tipo = objeto.4.clone();
+                match &mut tipo {
+                    crate::cena::Tipo::Sprite { arquivo: a, .. }
+                    | crate::cena::Tipo::Imagem { arquivo: a, .. } => {
+                        *a = arquivo.clone();
+                        commands.entity(alvo).insert(tipo);
+                    }
+                    _ => {}
                 }
             }
             _ => {}

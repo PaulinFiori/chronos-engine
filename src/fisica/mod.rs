@@ -164,6 +164,9 @@ impl Colisor {
             Tipo::Capsula {
                 raio, comprimento, ..
             } => (Vec3::new(raio, comprimento / 2.0 + raio, raio), 0.0),
+            Tipo::Sprite {
+                tamanho: (w, h), ..
+            } => (Vec3::new(w / 2.0, h / 2.0, 0.5), 0.0),
             _ => (Vec3::splat(0.5), 0.0),
         };
         let raio = meia.x.max(meia.z);
@@ -198,7 +201,9 @@ impl Colisor {
     /// A forma que combina com o objeto.
     pub fn do_tipo(tipo: &Tipo) -> Self {
         let forma = match tipo {
-            Tipo::Terreno { .. } | Tipo::Vegetacao { .. } => Forma::Malha { convexa: false },
+            Tipo::Terreno { .. } | Tipo::Vegetacao { .. } | Tipo::MapaDeBlocos { .. } => {
+                Forma::Malha { convexa: false }
+            }
             Tipo::Esfera { .. } => Forma::Esfera { raio: 0.5 },
             Tipo::Capsula { .. } => Forma::Capsula {
                 raio: 0.5,

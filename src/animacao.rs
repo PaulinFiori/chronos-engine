@@ -53,6 +53,9 @@ pub struct Animacao {
     /// Animações do editor (quadros-chave), pelo nome.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub proprias: BTreeMap<String, Propria>,
+    /// Animações de folha de sprites (quadros da imagem), pelo nome.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub quadros: BTreeMap<String, FolhaDeQuadros>,
     /// Misturas por valor, pelo nome: valem como animações.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub misturas: BTreeMap<String, Mistura>,
@@ -77,6 +80,7 @@ impl Default for Animacao {
             tempo_real: false,
             clipes: BTreeMap::new(),
             proprias: BTreeMap::new(),
+            quadros: BTreeMap::new(),
             misturas: BTreeMap::new(),
             transicoes: Vec::new(),
             camadas: Vec::new(),
@@ -116,14 +120,81 @@ pub struct Marca {
     pub ate: Option<u32>,
 }
 
+/// Uma animação de folha de sprites: percorre quadros da imagem no ritmo dado.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FolhaDeQuadros {
+    /// Primeiro quadro na folha (começando em 0).
+    pub inicio: u32,
+    /// Último quadro na folha (inclusive).
+    pub fim: u32,
+    /// Sequência explícita de quadros; se preenchida, substitui `inicio..=fim`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lista: Vec<u32>,
+    /// Quadros por segundo.
+    pub fps: f32,
+}
+
+impl Default for FolhaDeQuadros {
+    fn default() -> Self {
+        Self {
+            inicio: 0,
+            fim: 3,
+            lista: Vec::new(),
+            fps: 8.0,
+        }
+    }
+}
+
+impl FolhaDeQuadros {
+    pub fn sequencia(&self) -> Vec<u32> {
+        if !self.lista.is_empty() {
+            return self.lista.clone();
+        }
+        if self.inicio <= self.fim {
+            (self.inicio..=self.fim).collect()
+        } else {
+            (self.fim..=self.inicio).rev().collect()
+        }
+    }
+
+    pub fn duracao(&self) -> f32 {
+        let qtd = self.sequencia().len().max(1) as f32;
+        (qtd / self.fps.max(0.1)).max(1.0 / QUADROS as f32)
+    }
+
+    pub fn quadro_em(&self, segundos: f32, repetir: bool) -> u32 {
+        let seq = self.sequencia();
+        if seq.is_empty() {
+            return 0;
+        }
+        let passo = (segundos.max(0.0) * self.fps.max(0.1)).floor() as usize;
+        let idx = if repetir {
+            passo % seq.len()
+        } else {
+            passo.min(seq.len() - 1)
+        };
+        seq[idx]
+    }
+}
+
 impl Animacao {
-    /// As do arquivo do modelo (nenhuma sem modelo) e depois as do editor.
+    /// As do arquivo do modelo (nenhuma sem modelo), as do editor e as de folha de sprites.
     pub fn lista(&self, do_modelo: &[DoModelo]) -> Vec<DoModelo> {
         let proprias = self.proprias.iter().map(|(nome, p)| DoModelo {
             nome: nome.clone(),
             duracao: p.duracao.max(1.0 / QUADROS as f32),
         });
-        do_modelo.iter().cloned().chain(proprias).collect()
+        let quadros = self.quadros.iter().map(|(nome, q)| DoModelo {
+            nome: nome.clone(),
+            duracao: q.duracao(),
+        });
+        do_modelo
+            .iter()
+            .cloned()
+            .chain(proprias)
+            .chain(quadros)
+            .collect()
     }
 
     /// Os nomes que se podem tocar: animações e misturas.
@@ -142,6 +213,16 @@ impl Animacao {
         }
     }
 
+    /// Com o que começa um Sprite que ganha o componente Animação.
+    pub fn com_folha() -> Self {
+        let nome = "parado".to_string();
+        Self {
+            inicial: Some(nome.clone()),
+            quadros: [(nome, FolhaDeQuadros::default())].into(),
+            ..Default::default()
+        }
+    }
+
     /// Troca o nome de uma animação do editor ou mistura, e quem a usa.
     pub fn renomear(&mut self, de: &str, para: &str) {
         let trocar = |nome: &mut String| {
@@ -151,6 +232,9 @@ impl Animacao {
         };
         if let Some(p) = self.proprias.remove(de) {
             self.proprias.insert(para.to_string(), p);
+        }
+        if let Some(q) = self.quadros.remove(de) {
+            self.quadros.insert(para.to_string(), q);
         }
         if let Some(m) = self.misturas.remove(de) {
             self.misturas.insert(para.to_string(), m);
@@ -785,6 +869,19 @@ struct Antes {
 #[derive(Resource, Default)]
 pub struct Tocadores(HashMap<Entity, Tocador>, HashMap<Entity, Antes>);
 
+impl Tocadores {
+    /// Quadro da folha de sprites pedido pela animação em andamento, se houver.
+    pub fn quadro_do_sprite(&self, entidade: Entity, animacao: &Animacao) -> Option<u32> {
+        let tocador = self.0.get(&entidade)?;
+        let atual = tocador.atual.as_ref().filter(|_| !tocador.parado)?;
+        let folha = animacao.quadros.get(&atual.nome)?;
+        let (repetir, _) = atual.ajustes(animacao);
+        let duracao = folha.duracao();
+        let segundos = atual.ponto(animacao, duracao);
+        Some(folha.quadro_em(segundos, repetir))
+    }
+}
+
 /// Os caminhos da raiz de cada modelo, por animação do arquivo.
 #[derive(Resource, Default)]
 pub struct Raizes(pub HashMap<String, Arc<Vec<Option<Trilho>>>>);
@@ -806,7 +903,7 @@ pub type Animados<'w, 's> = Query<
 fn lista_de(tipo: &Tipo, animacao: &Animacao, clipes: &Clipes) -> Option<(Vec<DoModelo>, usize)> {
     let do_modelo = match modelo_de(tipo) {
         Some(arquivo) => clipes.0.get(arquivo)?.as_slice(),
-        None if animacao.proprias.is_empty() => return None,
+        None if animacao.proprias.is_empty() && animacao.quadros.is_empty() => return None,
         None => &[],
     };
     Some((animacao.lista(do_modelo), do_modelo.len()))
@@ -978,9 +1075,11 @@ pub fn atender(
 ) {
     let padrao = Animacao::default();
     for (entidade, comando) in scripts.tirar_animacoes() {
-        let pode = objetos
-            .get(entidade)
-            .is_ok_and(|o| modelo_de(o.3).is_some() || o.4.is_some_and(|a| !a.proprias.is_empty()));
+        let pode = objetos.get(entidade).is_ok_and(|o| {
+            modelo_de(o.3).is_some()
+                || o.4
+                    .is_some_and(|a| !a.proprias.is_empty() || !a.quadros.is_empty())
+        });
         if pode {
             tocadores.0.entry(entidade).or_default().fila.push(comando);
         } else {

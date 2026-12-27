@@ -78,6 +78,7 @@ pub struct Lista {
 struct Config {
     nome: String,
     versao_do_editor: String,
+    modo_2d: bool,
 }
 
 /// Um projeto como aparece na tela.
@@ -86,6 +87,7 @@ pub struct Resumo {
     /// Vazia se nem o projeto nem o Hub dizem.
     pub versao: String,
     pub sumiu: bool,
+    pub modo_2d: bool,
 }
 
 impl Lista {
@@ -143,6 +145,7 @@ impl Lista {
             nome,
             versao: projeto.versao.clone().unwrap_or(config.versao_do_editor),
             sumiu: !assets.is_dir(),
+            modo_2d: config.modo_2d,
         }
     }
 
@@ -224,7 +227,12 @@ pub fn ler_editor(caminho: &Path) -> Result<Editor, String> {
 }
 
 /// Cria o projeto com o próprio editor, que sabe o formato da versão dele.
-pub fn criar_projeto(editor: &Editor, onde: &Path, nome: &str) -> Result<PathBuf, String> {
+pub fn criar_projeto(
+    editor: &Editor,
+    onde: &Path,
+    nome: &str,
+    modo_2d: bool,
+) -> Result<PathBuf, String> {
     let nome = nome.trim();
     if nome.is_empty() || nome.starts_with('.') || nome.contains(['/', '\\']) {
         return Err("nome inválido".into());
@@ -233,12 +241,15 @@ pub fn criar_projeto(editor: &Editor, onde: &Path, nome: &str) -> Result<PathBuf
         return Err("escreva o caminho completo da pasta".into());
     }
     let pasta = onde.join(nome);
-    let argumentos = [
+    let mut argumentos: Vec<&std::ffi::OsStr> = vec![
         "--novo-projeto".as_ref(),
         pasta.as_os_str(),
         "--nome".as_ref(),
         nome.as_ref(),
     ];
+    if modo_2d {
+        argumentos.push("--2d".as_ref());
+    }
     rodar(&editor.executavel, &argumentos, Duration::from_secs(30))?;
     Ok(pasta)
 }

@@ -22,11 +22,13 @@ pub enum Painel {
     Eventos,
     Controle,
     Animador,
+    Traducoes,
+    Desempenho,
 }
 
 impl Painel {
     /// Os que podem ser fechados, na ordem do menu Janela. A vista fica sempre.
-    pub const FECHAVEIS: [Self; 8] = [
+    pub const FECHAVEIS: [Self; 10] = [
         Self::Hierarquia,
         Self::Inspetor,
         Self::Projeto,
@@ -35,6 +37,8 @@ impl Painel {
         Self::Eventos,
         Self::Controle,
         Self::Animador,
+        Self::Traducoes,
+        Self::Desempenho,
     ];
 
     pub fn nome(self) -> &'static str {
@@ -48,6 +52,8 @@ impl Painel {
             Self::Eventos => "Eventos",
             Self::Controle => "Controle",
             Self::Animador => "Animador",
+            Self::Traducoes => "Traduções",
+            Self::Desempenho => "Desempenho",
         }
     }
 }
@@ -131,10 +137,10 @@ impl Layout {
         }
         // Projeto e Console voltam para perto um do outro; o Script, da vista.
         let par = match painel {
-            Painel::Script | Painel::Animador => Some(Painel::Vista),
+            Painel::Script | Painel::Animador | Painel::Traducoes => Some(Painel::Vista),
             Painel::Eventos | Painel::Controle => Some(Painel::Inspetor),
             Painel::Projeto => Some(Painel::Console),
-            Painel::Console => Some(Painel::Projeto),
+            Painel::Console | Painel::Desempenho => Some(Painel::Projeto),
             _ => None,
         };
         if let Some(onde) = par.and_then(|p| self.dock.find_tab(&p)) {
@@ -274,7 +280,11 @@ impl TabViewer for Visor<'_> {
             Painel::Hierarquia => [false, true],
             // Estreito demais, o inspetor rola de lado em vez de cortar.
             Painel::Inspetor => [true, true],
-            Painel::Eventos | Painel::Controle | Painel::Animador => [false, false],
+            Painel::Eventos
+            | Painel::Controle
+            | Painel::Animador
+            | Painel::Traducoes
+            | Painel::Desempenho => [false, false],
         }
     }
 

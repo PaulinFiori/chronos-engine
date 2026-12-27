@@ -582,6 +582,12 @@ pub fn inspecionar(
         Some(Item::Vegetacao) => {
             ui.weak("Mudas de uma Vegetação. Pinte-as pelo objeto, na vista da cena.");
         }
+        Some(Item::Mapa) => {
+            ui.weak("Mapa de blocos 2D. Pinte os blocos pelo objeto, na vista da cena.");
+        }
+        Some(Item::Idioma) => {
+            ui.weak("Arquivo de tradução do jogo. Edite na janela Janela > Traduções.");
+        }
         Some(Item::Shader) => {
             let mudado = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok();
             let atual = painel

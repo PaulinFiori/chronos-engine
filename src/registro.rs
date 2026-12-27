@@ -10,6 +10,7 @@
 
 use std::{
     backtrace::Backtrace,
+    collections::VecDeque,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -134,6 +135,77 @@ struct Registro {
     medir: Option<PathBuf>,
 }
 
+/// Quantos quadros o gráfico do painel Desempenho guarda.
+pub const AMOSTRAS_DO_GRAFICO: usize = 180;
+
+/// Métricas ao vivo para o painel Desempenho, o MCP (`estado`) e `jogo.fps`.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct Desempenho {
+    pub historico: VecDeque<f32>,
+    pub ultimo_ms: f32,
+    pub media_ms: f32,
+    pub pior_ms: f32,
+    pub fps: f32,
+    pub scripts_ms: f32,
+    pub objetos: usize,
+    pub entidades: usize,
+    pub malhas: usize,
+    pub materiais: usize,
+    pub imagens: usize,
+    pub memoria_mb: Option<u64>,
+    pub pausado: bool,
+}
+
+impl Desempenho {
+    pub fn registrar_quadro(
+        &mut self,
+        ms: f32,
+        objetos: usize,
+        entidades: usize,
+        malhas: usize,
+        materiais: usize,
+        imagens: usize,
+        memoria_mb: Option<u64>,
+    ) {
+        if self.pausado {
+            return;
+        }
+        let ms = ms.clamp(0.0, 5000.0);
+        self.ultimo_ms = ms;
+        if self.historico.len() >= AMOSTRAS_DO_GRAFICO {
+            self.historico.pop_front();
+        }
+        self.historico.push_back(ms);
+        let soma: f32 = self.historico.iter().sum();
+        self.media_ms = soma / self.historico.len().max(1) as f32;
+        self.pior_ms = self.pior_ms.max(ms);
+        self.fps = if self.media_ms > 0.01 {
+            1000.0 / self.media_ms
+        } else {
+            0.0
+        };
+        self.objetos = objetos;
+        self.entidades = entidades;
+        self.malhas = malhas;
+        self.materiais = materiais;
+        self.imagens = imagens;
+        self.memoria_mb = memoria_mb;
+    }
+
+    pub fn limpar_picos(&mut self) {
+        self.pior_ms = self.historico.iter().copied().fold(0.0_f32, f32::max);
+    }
+
+    pub fn exportar_csv(&self, caminho: &Path) -> Result<(), String> {
+        let mut saida = String::from("quadro,ms,fps\n");
+        for (i, &ms) in self.historico.iter().enumerate() {
+            let fps = if ms > 0.01 { 1000.0 / ms } else { 0.0 };
+            saida.push_str(&format!("{},{ms:.3},{fps:.1}\n", i + 1));
+        }
+        fs::write(caminho, saida).map_err(|e| e.to_string())
+    }
+}
+
 pub struct RegistroPlugin;
 
 impl Plugin for RegistroPlugin {
@@ -150,13 +222,14 @@ impl Plugin for RegistroPlugin {
                 "segundos,modo,quadros,media_ms,pior_ms,objetos,entidades,malhas,materiais,memoria_mb\n",
             );
         }
-        app.insert_resource(Registro {
-            inicio,
-            pulso,
-            medir,
-        })
-        .add_systems(First, pulsar)
-        .add_systems(Last, (medir_o_quadro, anotar_a_saida));
+        app.init_resource::<Desempenho>()
+            .insert_resource(Registro {
+                inicio,
+                pulso,
+                medir,
+            })
+            .add_systems(First, pulsar)
+            .add_systems(Last, (medir_o_quadro, anotar_a_saida));
     }
 }
 
@@ -219,6 +292,8 @@ fn medir_o_quadro(
     entidades: Query<Entity>,
     malhas: Option<Res<Assets<Mesh>>>,
     materiais: Option<Res<Assets<StandardMaterial>>>,
+    imagens: Option<Res<Assets<Image>>>,
+    mut desempenho: ResMut<Desempenho>,
     mut medida: Local<Medida>,
 ) {
     let durou = tempo.delta();
@@ -227,6 +302,29 @@ fn medir_o_quadro(
         Modo::Jogando => "jogando",
         Modo::Pausado => "pausado",
     };
+    let n_obj = objetos.iter().count();
+    let n_ent = entidades.iter().count();
+    let n_malhas = malhas.as_deref().map_or(0, Assets::len);
+    let n_mat = materiais.as_deref().map_or(0, Assets::len);
+    let n_img = imagens.as_deref().map_or(0, Assets::len);
+    // Lê `/proc/self/status` a cada 15 quadros para não gastar IO à toa.
+    let mem = if medida.quadros.is_multiple_of(15) {
+        memoria_mb()
+    } else {
+        desempenho.memoria_mb
+    };
+    desempenho.registrar_quadro(
+        durou.as_secs_f32() * 1000.0,
+        n_obj,
+        n_ent,
+        n_malhas,
+        n_mat,
+        n_img,
+        mem,
+    );
+    if !jogo.rodando() {
+        desempenho.scripts_ms = 0.0;
+    }
     medida.quadros += 1;
     medida.soma += durou;
     medida.pior = medida.pior.max(durou);
@@ -236,10 +334,9 @@ fn medir_o_quadro(
     }
     if medida.lentos > 0 && medida.anotado.is_none_or(|q| q.elapsed() > PARADO) {
         anotar(format_args!(
-            "quadro lento: {} ms ({} desde o último aviso), {modo}, {} objetos, {} MB",
+            "quadro lento: {} ms ({} desde o último aviso), {modo}, {n_obj} objetos, {} MB",
             medida.pior_lento.as_millis(),
             medida.lentos,
-            objetos.iter().count(),
             memoria_mb().unwrap_or(0),
         ));
         medida.lentos = 0;
@@ -251,15 +348,11 @@ fn medir_o_quadro(
     }
     if let Some(caminho) = &registro.medir {
         let linha = format!(
-            "{},{modo},{},{:.2},{:.2},{},{},{},{},{}",
+            "{},{modo},{},{:.2},{:.2},{n_obj},{n_ent},{n_malhas},{n_mat},{}",
             registro.inicio.elapsed().as_secs(),
             medida.quadros,
             medida.soma.as_secs_f64() * 1000.0 / f64::from(medida.quadros),
             medida.pior.as_secs_f64() * 1000.0,
-            objetos.iter().count(),
-            entidades.iter().count(),
-            malhas.map_or(0, |a| a.len()),
-            materiais.map_or(0, |a| a.len()),
             memoria_mb().unwrap_or(0),
         );
         acrescentar(caminho, &linha);
@@ -294,5 +387,24 @@ mod testes {
         assert_eq!(fs::read_to_string(&caminho).unwrap(), "novo\n");
         assert!(caminho.with_extension("log.velho").is_file());
         fs::remove_dir_all(pasta).unwrap();
+    }
+
+    #[test]
+    fn desempenho_calcula_media_fps_picos_e_exporta_csv() {
+        let mut d = Desempenho::default();
+        d.registrar_quadro(10.0, 5, 20, 3, 2, 1, Some(128));
+        d.registrar_quadro(20.0, 5, 20, 3, 2, 1, Some(128));
+        assert!((d.media_ms - 15.0).abs() < 1e-3);
+        assert!((d.pior_ms - 20.0).abs() < 1e-3);
+        assert!((d.fps - (1000.0 / 15.0)).abs() < 1e-1);
+        d.pausado = true;
+        d.registrar_quadro(50.0, 5, 20, 3, 2, 1, Some(128));
+        assert_eq!(d.historico.len(), 2);
+
+        let csv = std::env::temp_dir().join(format!("chronos-perf-{}.csv", std::process::id()));
+        d.exportar_csv(&csv).unwrap();
+        let texto = fs::read_to_string(&csv).unwrap();
+        assert!(texto.starts_with("quadro,ms,fps\n1,10.000,"));
+        fs::remove_file(csv).unwrap();
     }
 }
