@@ -22,6 +22,7 @@ mod orientacao;
 mod paineis;
 pub(crate) mod prefab;
 mod realce;
+mod recarregar;
 mod script;
 pub(crate) mod selecao;
 pub mod tema;
@@ -34,7 +35,8 @@ use bevy::{
     render::render_resource::BlendState,
 };
 use bevy_egui::{
-    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui,
+    EguiContexts, EguiGlobalSettings, EguiInput, EguiPlugin, EguiPreUpdateSet,
+    EguiPrimaryContextPass, PrimaryEguiContext, egui,
 };
 
 use crate::{
@@ -45,6 +47,7 @@ use crate::{
     },
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
+    cursor::ControleDoCursor,
     exportar,
     fisica::{Fisica, Mundo},
     jogo::{Jogo, Modo},
@@ -53,6 +56,7 @@ use crate::{
     parentesco::Pai,
     projeto::{Item, Projeto},
     scripts::Scripts,
+    vigia::MudouFora,
 };
 use alcas::{Arrasto, Ferramenta, Frente};
 use egui_dock::DockArea;
@@ -77,8 +81,32 @@ impl Plugin for EditorPlugin {
             .insert_resource(Preferencias::carregar())
             .insert_resource(paineis::Layout::carregar())
             .add_systems(Startup, (criar_camera_da_interface, vista::criar_camera))
+            .add_message::<MudouFora>()
             .add_systems(Update, (vista::ajustar_cameras, vista::desenhar_guias))
-            .add_systems(EguiPrimaryContextPass, desenhar_editor);
+            .add_systems(Update, recarregar::arquivos)
+            .add_systems(EguiPrimaryContextPass, desenhar_editor)
+            .configure_sets(
+                PreUpdate,
+                ControleDoCursor.before(EguiPreUpdateSet::ProcessInput),
+            )
+            .add_systems(
+                PreUpdate,
+                calar_os_paineis
+                    .after(EguiPreUpdateSet::ProcessInput)
+                    .before(EguiPreUpdateSet::BeginPass),
+            );
+    }
+}
+
+/// Com o cursor preso no jogo, mouse e teclado não chegam aos painéis. Os
+/// atalhos do editor (Ctrl+P) vêm do Bevy e continuam valendo.
+fn calar_os_paineis(jogo: Res<Jogo>, mut entradas: Query<&mut EguiInput>) {
+    if !jogo.trava.travada() {
+        return;
+    }
+    for mut entrada in &mut entradas {
+        entrada.events.clear();
+        entrada.events.push(egui::Event::PointerGone);
     }
 }
 
@@ -153,10 +181,16 @@ struct Estado<'w, 's> {
     perguntas: Local<'s, Vec<(u32, String)>>,
     limites: Query<'w, 's, &'static Limites>,
     salvar_de_novo: Local<'s, bool>,
+    /// A pergunta sobre a cena mudada por fora está na tela.
+    conflito_aberto: Local<'s, bool>,
     preferencias: ResMut<'w, Preferencias>,
     config: ResMut<'w, ConfigDoProjeto>,
     escala: Local<'s, f32>,
     build: Local<'s, Option<exportar::Build>>,
+    /// O `projeto.ron` de quando as configurações foram abertas.
+    base_da_config: Local<'s, Option<ConfigDoProjeto>>,
+    /// Os selecionados antes de recarregar a cena, para achá-los pelo nome.
+    reselecionar: Local<'s, Vec<String>>,
 }
 
 /// O que a barra de cima e os atalhos podem pedir.
@@ -186,7 +220,7 @@ fn desenhar_editor(
         ),
         Without<NaCena>,
     >,
-    arquivo: Res<ArquivoDaCena>,
+    mut arquivo: ResMut<ArquivoDaCena>,
     teclado: Res<ButtonInput<KeyCode>>,
     mut pedidos: MessageWriter<PedidoDeCena>,
     mut sair: MessageWriter<AppExit>,
@@ -301,8 +335,20 @@ fn desenhar_editor(
         }
     }
 
-    if arquivo.is_changed() && !arquivo.aviso.is_empty() {
-        estado.console.escrever(arquivo.aviso.clone());
+    if !arquivo.aviso.is_empty() {
+        estado.console.escrever(std::mem::take(&mut arquivo.aviso));
+    }
+
+    // Uma cena lida há pouco: o salvo é como ela ficou na tela, para um número
+    // escrito de outro jeito por fora não contar como mudança da pessoa.
+    if arquivo.assentar && !retrato.0.is_empty() && !estado.jogo.rodando() {
+        arquivo.assentar = false;
+        arquivo.salvo = Some(retrato.cena());
+        for nome in std::mem::take(&mut *estado.reselecionar) {
+            if let Some(item) = cena.p1().iter().find(|o| o.2.as_str() == nome) {
+                estado.selecionado.somar(item.0);
+            }
+        }
     }
 
     // O desfazer e a exclusão podem ter levado objetos selecionados.
@@ -312,6 +358,14 @@ fn desenhar_editor(
     }
 
     let editando = !estado.jogo.rodando();
+    // Um campo de texto com o foco roubaria as teclas do jogo.
+    if estado.jogo.trava.travada() {
+        ctx.memory_mut(|m| {
+            if let Some(foco) = m.focused() {
+                m.surrender_focus(foco);
+            }
+        });
+    }
     let digitando = ctx.egui_wants_keyboard_input();
     estado.jogo.teclado_livre = !digitando;
     let mouse_solto = !ctx.input(|i| i.pointer.any_down());
@@ -368,7 +422,7 @@ fn desenhar_editor(
     if ctrl && apertou(KeyCode::KeyS) {
         salvar_scripts(&mut estado);
     }
-    let livre = !estado.janela.aberta() && estado.perguntas.is_empty();
+    let livre = !estado.janela.aberta() && estado.perguntas.is_empty() && !arquivo.recusou;
     if editando && !digitando && livre {
         if ctrl && (apertou(KeyCode::KeyY) || shift && apertou(KeyCode::KeyZ)) {
             comando = Some(Comando::Refazer);
@@ -678,7 +732,7 @@ fn desenhar_editor(
                             Aba::Cena => {
                                 "Direito: girar · Meio: deslizar · Rolagem: zoom · F: focar"
                             }
-                            Aba::Jogo => "Ctrl+P: parar",
+                            Aba::Jogo => "Ctrl+P: parar · Esc: soltar o cursor",
                         };
                         let dica = egui::RichText::new(dica).weak();
                         ui.add(egui::Label::new(dica).truncate());
@@ -954,6 +1008,7 @@ fn desenhar_editor(
                 }
             }
             Pedido::Configuracoes => {
+                *estado.base_da_config = Some(estado.config.clone());
                 let rascunho = estado.config.clone();
                 *estado.janela = janelas::Janela::Configuracoes(rascunho);
             }
@@ -1012,6 +1067,19 @@ fn desenhar_editor(
             *estado.tema = novas.tema;
             *estado.preferencias = novas;
         }
+        // Outro programa mexeu enquanto a janela estava aberta: a pessoa decide.
+        Some(janelas::Resposta::Configuracoes(nova))
+            if ConfigDoProjeto::tentar_ler(&estado.projeto)
+                .ok()
+                .is_some_and(|no_disco| Some(&no_disco) != estado.base_da_config.as_ref()) =>
+        {
+            estado.console.escrever(
+                "O projeto.ron mudou no disco: Salvar de novo grava o seu; Cancelar fica com o de fora.",
+            );
+            estado.layout.mostrar(Painel::Console);
+            *estado.base_da_config = ConfigDoProjeto::tentar_ler(&estado.projeto).ok();
+            *estado.janela = janelas::Janela::Configuracoes(nova);
+        }
         Some(janelas::Resposta::Configuracoes(nova)) => {
             match nova.gravar(&estado.projeto) {
                 Ok(()) => estado.console.escrever("Configurações do projeto salvas"),
@@ -1059,7 +1127,7 @@ fn desenhar_editor(
     }
     match comando {
         Some(Comando::Salvar) if editando && estado.perguntas.is_empty() => {
-            if arquivo.pode_salvar {
+            if arquivo.pode_salvar && !arquivo.mudou_no_disco() {
                 perguntar(&mut estado, &retrato, arquivo.salvo.as_ref());
             }
             pedidos.write(PedidoDeCena::Salvar);
@@ -1139,10 +1207,56 @@ fn desenhar_editor(
             }
         }
     }
+    // A cena mudada por fora espera o mouse solto e nenhuma outra janela. Já
+    // aberta, a pergunta fica durante o clique, ou o botão nunca seria acionado.
+    let ocupado = (!mouse_solto && !*estado.conflito_aberto)
+        || estado.arrasto.ativo()
+        || estado.janela.aberta()
+        || estado.painel.com_janela()
+        || !estado.perguntas.is_empty()
+        || *estado.salvar_de_novo;
+    let mut perguntando = false;
+    if arquivo.mudou_fora && !ocupado {
+        let jogando = estado.jogo.rodando() || matches!(comando, Some(Comando::Jogar));
+        let de_fora = recarregar::cena(
+            |nome, valida| janelas::cena_mudou_fora(ctx, nome, valida),
+            &mut arquivo,
+            &retrato,
+            jogando,
+            &mut estado.console,
+        );
+        perguntando = de_fora.perguntando;
+        if let Some((nova, texto)) = de_fora.recarregar {
+            estado.historico.observar(retrato.clone());
+            estado
+                .historico
+                .registrar(recarregar::retrato(&nova), Vec::new());
+            estado.historico.reler();
+            let objetos = cena.p1();
+            *estado.reselecionar = objetos
+                .iter_many(estado.selecionado.todos())
+                .flatten()
+                .map(|o| o.2.to_string())
+                .collect();
+            estado.selecionado.limpar();
+            hierarquia::soltar_da_cena(&mut estado.copiados);
+            pedidos.write(PedidoDeCena::Substituir(nova, texto));
+        }
+    }
     let pontos = estado.codigo.pontos(&estado.projeto);
     estado.scripts.definir_pontos(pontos);
     // Clique fora da vista do jogo não chega aos scripts.
     estado.jogo.mouse_livre = na_vista && *estado.aba == Aba::Jogo;
+    // Com uma janela ou um menu abertos, o cursor não fica preso.
+    let sem_nada_por_cima = !estado.janela.aberta()
+        && !estado.painel.com_janela()
+        && estado.perguntas.is_empty()
+        && !egui::Popup::is_any_open(ctx);
+    estado.jogo.area_do_jogo = estado
+        .area
+        .0
+        .filter(|_| *estado.aba == Aba::Jogo && sem_nada_por_cima)
+        .map(|a| Rect::new(a.min.x, a.min.y, a.max.x, a.max.y));
     // Grava só com o mouse solto, para não escrever durante um arrasto.
     if mouse_solto {
         if let Err(erro) = estado.layout.gravar_se_mudou() {
@@ -1156,10 +1270,13 @@ fn desenhar_editor(
         .filter(|(caminho, _)| caminho.starts_with(&projeto.raiz))
         .map(|(caminho, texto)| (projeto.relativo(caminho), texto.to_string()))
         .collect();
+    *estado.conflito_aberto = perguntando;
     estado.mcp.publicar_nao_salvos(textos);
     // Uma janela ou um arrasto em andamento: as ferramentas esperam.
-    let janela_aberta =
-        estado.janela.aberta() || estado.painel.com_janela() || !estado.perguntas.is_empty();
+    let janela_aberta = perguntando
+        || estado.janela.aberta()
+        || estado.painel.com_janela()
+        || !estado.perguntas.is_empty();
     let arrastando = !mouse_solto || estado.arrasto.ativo() || *estado.salvar_de_novo;
     estado.mcp.ocupado = if janela_aberta {
         Some("há uma janela aberta no editor")
@@ -1289,8 +1406,9 @@ fn abrir_funcao(
             // Um arquivo que já existe é aproveitado, nunca apagado.
             if !caminho.exists() {
                 let pasta = estado.projeto.raiz.join("scripts");
-                if let Err(erro) =
-                    std::fs::create_dir_all(pasta).and_then(|()| std::fs::write(&caminho, ""))
+                if let Err(erro) = std::fs::create_dir_all(pasta)
+                    .and_then(|()| std::fs::write(&caminho, ""))
+                    .inspect(|()| crate::vigia::anotar(&caminho))
                 {
                     estado.console.escrever(format!("Erro: {erro}"));
                     return;

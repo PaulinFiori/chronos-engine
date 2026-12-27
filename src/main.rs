@@ -6,6 +6,7 @@ mod audio;
 mod cena;
 mod config;
 mod console;
+mod cursor;
 mod editor;
 mod entrada;
 mod exportar;
@@ -16,7 +17,9 @@ mod logica;
 mod mcp;
 mod parentesco;
 mod projeto;
+mod registro;
 mod scripts;
+mod vigia;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -28,12 +31,15 @@ use bevy::{
 };
 use cena::{CenaPlugin, DadosDaCena, capturar};
 use config::ConfigDoProjeto;
+use cursor::CursorPlugin;
 use editor::EditorPlugin;
 use fisica::FisicaPlugin;
 use inicio::Comando;
 use jogo::{Jogo, JogoPlugin};
 use mcp::McpPlugin;
 use projeto::Projeto;
+use registro::RegistroPlugin;
+use vigia::VigiaPlugin;
 
 fn main() -> ExitCode {
     match preparar() {
@@ -112,11 +118,18 @@ fn rodar() {
                     ..default()
                 }),
         )
-        .add_plugins((CenaPlugin, JogoPlugin, FisicaPlugin, SomPlugin));
+        .add_plugins((
+            CenaPlugin,
+            JogoPlugin,
+            CursorPlugin,
+            FisicaPlugin,
+            SomPlugin,
+            RegistroPlugin,
+        ));
     if e_jogo {
-        app.add_systems(Update, comecar_o_jogo);
+        app.add_systems(Update, (comecar_o_jogo, medir_a_vista));
     } else {
-        app.add_plugins((EditorPlugin, McpPlugin));
+        app.add_plugins((EditorPlugin, McpPlugin, VigiaPlugin));
     }
 
     // `CHRONOS_SCREENSHOT=cena.png cargo run` salva uma imagem e fecha.
@@ -139,6 +152,11 @@ fn comecar_o_jogo(mut jogo: ResMut<Jogo>, objetos: DadosDaCena) {
         jogo.mouse_livre = true;
         jogo.iniciar(cena);
     }
+}
+
+/// No build a vista do jogo é a janela inteira.
+fn medir_a_vista(mut jogo: ResMut<Jogo>, janela: Single<&Window>) {
+    jogo.area_do_jogo = Some(Rect::from_corners(Vec2::ZERO, janela.size()));
 }
 
 #[derive(Resource)]

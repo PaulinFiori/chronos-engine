@@ -101,7 +101,9 @@ pub fn gravar(caminho: &Path, dados: &[u8]) -> Result<(), String> {
         .map_err(erro)?;
     arquivo.write_all(dados).map_err(erro)?;
     drop(arquivo);
-    fs::rename(&temporario, caminho).map_err(erro)
+    fs::rename(&temporario, caminho).map_err(erro)?;
+    crate::vigia::anotar(caminho);
+    Ok(())
 }
 
 /// Identifica o conteúdo de um arquivo (FNV-1a), para não substituir o que

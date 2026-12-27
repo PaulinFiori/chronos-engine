@@ -1,6 +1,9 @@
 //! A cena como arquivo de texto (RON): formato, carregamento e gravação.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     camera::primitives::Aabb,
@@ -248,6 +251,51 @@ pub struct ArquivoDaCena {
     /// Falso se a última leitura falhou: salvar apagaria o arquivo com erro.
     pub pode_salvar: bool,
     pub aviso: String,
+    /// O texto do arquivo como o editor o conhece; `None` sem ter lido.
+    pub no_disco: Option<String>,
+    /// Outro programa mexeu na cena e o editor ainda não resolveu.
+    pub mudou_fora: bool,
+    /// Um salvamento foi recusado por causa disso.
+    pub recusou: bool,
+    /// Lida há pouco: o editor anota como ela ficou na tela.
+    pub assentar: bool,
+}
+
+impl ArquivoDaCena {
+    pub fn novo(caminho: PathBuf) -> Self {
+        Self {
+            caminho,
+            salvo: None,
+            pode_salvar: false,
+            aviso: String::new(),
+            no_disco: None,
+            mudou_fora: false,
+            recusou: false,
+            assentar: false,
+        }
+    }
+
+    /// Se gravar agora apagaria algo que o editor não leu. Sem arquivo, não.
+    pub fn mudou_no_disco(&self) -> bool {
+        match std::fs::read_to_string(&self.caminho) {
+            Ok(texto) => self.no_disco.as_ref() != Some(&texto),
+            Err(erro) => erro.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Recusa o salvamento e pede para o editor resolver.
+    pub fn recusar(&mut self) -> String {
+        self.mudou_fora = true;
+        self.recusou = true;
+        "não salvo: a cena mudou no disco".to_string()
+    }
+
+    /// Chame depois de ler ou gravar o arquivo.
+    pub fn conhecer_o_disco(&mut self) {
+        self.no_disco = std::fs::read_to_string(&self.caminho).ok();
+        self.mudou_fora = false;
+        self.recusou = false;
+    }
 }
 
 #[derive(Message, Clone)]
@@ -258,6 +306,8 @@ pub enum PedidoDeCena {
     Carregar,
     Abrir(PathBuf),
     Restaurar(Instantaneo),
+    /// Troca os objetos pelos desta cena, lida do arquivo aberto (o texto).
+    Substituir(Cena, String),
 }
 
 pub struct CenaPlugin;
@@ -277,22 +327,17 @@ impl Plugin for CenaPlugin {
             });
         app.init_resource::<Projeto>()
             .init_resource::<VersaoDosMateriais>();
-        app.insert_resource(ArquivoDaCena {
-            caminho,
-            salvo: None,
-            pode_salvar: false,
-            aviso: String::new(),
-        })
-        .add_message::<PedidoDeCena>()
-        .add_systems(Startup, pedir_carregamento)
-        .add_systems(PreUpdate, aplicar_tipo)
-        .add_systems(Update, medir_modelos)
-        .add_systems(
-            Last,
-            (parentesco::seguir_pais, atender_pedidos)
-                .chain()
-                .in_set(CenaNoFimDoQuadro),
-        );
+        app.insert_resource(ArquivoDaCena::novo(caminho))
+            .add_message::<PedidoDeCena>()
+            .add_systems(Startup, pedir_carregamento)
+            .add_systems(PreUpdate, aplicar_tipo)
+            .add_systems(Update, medir_modelos)
+            .add_systems(
+                Last,
+                (parentesco::seguir_pais, atender_pedidos)
+                    .chain()
+                    .in_set(CenaNoFimDoQuadro),
+            );
     }
 }
 
@@ -301,7 +346,11 @@ fn pedir_carregamento(mut pedidos: MessageWriter<PedidoDeCena>) {
 }
 
 pub fn ler(caminho: &Path) -> Result<Cena, String> {
-    let cena = ler_objetos(caminho)?;
+    conferir(ler_objetos(caminho)?)
+}
+
+/// Uma cena de verdade, e não um prefab: tem uma câmera.
+pub fn conferir(cena: Cena) -> Result<Cena, String> {
     let cameras = cena
         .objetos
         .iter()
@@ -348,7 +397,9 @@ pub fn texto(cena: &Cena) -> Result<String, String> {
 pub fn gravar(caminho: &Path, cena: &Cena) -> Result<(), String> {
     let temporario = caminho.with_extension("ron.tmp");
     std::fs::write(&temporario, texto(cena)?).map_err(|e| e.to_string())?;
-    std::fs::rename(&temporario, caminho).map_err(|e| e.to_string())
+    std::fs::rename(&temporario, caminho).map_err(|e| e.to_string())?;
+    crate::vigia::anotar(caminho);
+    Ok(())
 }
 
 pub type DadosDaCena<'w, 's> = Query<
@@ -385,10 +436,12 @@ fn atender_pedidos(
             PedidoDeCena::Salvar if !arquivo.pode_salvar => {
                 Err("não salvo por cima de um arquivo que não foi lido".to_string())
             }
+            PedidoDeCena::Salvar if arquivo.mudou_no_disco() => Err(arquivo.recusar()),
             PedidoDeCena::Salvar => {
                 let cena = capturar(&objetos).cena();
                 gravar(&arquivo.caminho, &cena).map(|()| {
                     arquivo.salvo = Some(cena);
+                    arquivo.conhecer_o_disco();
                     "Cena salva"
                 })
             }
@@ -398,6 +451,7 @@ fn atender_pedidos(
                     arquivo.caminho = caminho.clone();
                     arquivo.salvo = Some(cena);
                     arquivo.pode_salvar = true;
+                    arquivo.conhecer_o_disco();
                     "Cena salva"
                 })
             }
@@ -405,23 +459,25 @@ fn atender_pedidos(
                 if let PedidoDeCena::Abrir(caminho) = pedido {
                     arquivo.caminho = caminho.clone();
                 }
-                match ler(&arquivo.caminho) {
-                    Ok(cena) => {
-                        for (entidade, ..) in &objetos {
-                            commands.entity(entidade).despawn();
-                        }
-                        for (ordem, objeto) in cena.objetos.iter().enumerate() {
-                            criar(&mut commands, ordem as u32, objeto.clone());
-                        }
-                        arquivo.salvo = Some(cena);
-                        arquivo.pode_salvar = true;
+                let lido = std::fs::read_to_string(&arquivo.caminho)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| Ok((interpretar(&t).and_then(conferir)?, t)));
+                match lido {
+                    Ok((cena, texto)) => {
+                        povoar(&mut commands, &objetos, &mut arquivo, cena, texto);
                         Ok("Cena carregada")
                     }
                     Err(erro) => {
                         arquivo.pode_salvar = false;
+                        arquivo.no_disco = None;
                         Err(erro)
                     }
                 }
+            }
+            PedidoDeCena::Substituir(cena, texto) => {
+                let (cena, texto) = (cena.clone(), texto.clone());
+                povoar(&mut commands, &objetos, &mut arquivo, cena, texto);
+                Ok("Cena recarregada do disco")
             }
         };
         arquivo.aviso = match resultado {
@@ -432,6 +488,28 @@ fn atender_pedidos(
             }
         };
     }
+}
+
+/// Troca os objetos da tela pelos de uma cena lida do arquivo aberto.
+fn povoar(
+    commands: &mut Commands,
+    objetos: &DadosDaCena,
+    arquivo: &mut ArquivoDaCena,
+    cena: Cena,
+    texto: String,
+) {
+    for (entidade, ..) in objetos {
+        commands.entity(entidade).despawn();
+    }
+    for (ordem, objeto) in cena.objetos.iter().enumerate() {
+        criar(commands, ordem as u32, objeto.clone());
+    }
+    arquivo.salvo = Some(cena);
+    arquivo.pode_salvar = true;
+    arquivo.no_disco = Some(texto);
+    arquivo.mudou_fora = false;
+    arquivo.recusou = false;
+    arquivo.assentar = true;
 }
 
 /// Altera os objetos no lugar, para a seleção e as câmeras não serem recriadas.
@@ -533,6 +611,25 @@ pub fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) -> Entity {
     entidade.id()
 }
 
+/// A última leitura boa de cada prefab.
+pub type PrefabsBons = std::collections::HashMap<std::path::PathBuf, Vec<Objeto>>;
+
+/// Os objetos do prefab. Enquanto outro programa o escreve (existe, mas não se
+/// lê), vale a última leitura boa.
+fn ler_prefab(caminho: &Path, bons: &mut PrefabsBons) -> Result<Vec<Objeto>, String> {
+    match ler_objetos(caminho) {
+        Ok(cena) => {
+            bons.insert(caminho.to_path_buf(), cena.objetos.clone());
+            Ok(cena.objetos)
+        }
+        Err(erro) if caminho.exists() => bons.get(caminho).cloned().ok_or(erro),
+        Err(erro) => {
+            bons.remove(caminho);
+            Err(erro)
+        }
+    }
+}
+
 /// Uma cópia de prefab criada por um script: a raiz vai para `posicao` com o
 /// nome dado, e os de dentro mantêm a distância dela.
 pub fn instanciar(
@@ -542,8 +639,9 @@ pub fn instanciar(
     posicao: Vec3,
     primeiro: u32,
     ocupados: &mut std::collections::BTreeSet<String>,
+    bons: &mut PrefabsBons,
 ) -> Result<u32, String> {
-    let mut objetos = ler_objetos(caminho)?.objetos;
+    let mut objetos = ler_prefab(caminho, bons)?;
     if objetos.iter().any(|o| o.tipo == Tipo::Camera) {
         return Err("um prefab com câmera não pode ser criado".into());
     }
@@ -598,6 +696,8 @@ fn aplicar_tipo(
     servidor: Option<Res<AssetServer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materiais: ResMut<Assets<StandardMaterial>>,
+    // O último material bom de cada arquivo, enquanto outro programa o escreve.
+    mut ultimos: Local<HashMap<String, Material>>,
 ) {
     let removidos: Vec<Entity> = removidos.read().collect();
     for (entidade, tipo, usa) in &objetos {
@@ -610,9 +710,17 @@ fn aplicar_tipo(
             continue;
         }
         // Sem arquivo (ou com arquivo quebrado), vale a cor do `Tipo`.
-        let do_arquivo = usa
-            .as_ref()
-            .and_then(|m| Material::ler(&projeto.raiz.join(&m.0)).ok());
+        let do_arquivo = usa.as_ref().and_then(|m| {
+            let caminho = projeto.raiz.join(&m.0);
+            match Material::ler(&caminho) {
+                Ok(lido) => {
+                    ultimos.insert(m.0.clone(), lido.clone());
+                    Some(lido)
+                }
+                Err(_) if caminho.exists() => ultimos.get(&m.0).cloned(),
+                Err(_) => None,
+            }
+        });
         let mut material = |(r, g, b): (u8, u8, u8)| {
             let novo = match &do_arquivo {
                 Some(m) => StandardMaterial {
@@ -761,6 +869,22 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
 
 #[cfg(test)]
 mod testes {
+    #[test]
+    fn um_prefab_pela_metade_ainda_cria_a_ultima_leitura_boa() {
+        let pasta = std::env::temp_dir().join(format!("chronos-prefab-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("bala.ron");
+        let mut bons = super::PrefabsBons::default();
+        let bom = "(objetos: [(nome: \"Bala\", tipo: Vazio)])";
+        std::fs::write(&caminho, bom).unwrap();
+        assert_eq!(super::ler_prefab(&caminho, &mut bons).unwrap().len(), 1);
+        std::fs::write(&caminho, &bom[..bom.len() / 2]).unwrap();
+        assert_eq!(super::ler_prefab(&caminho, &mut bons).unwrap().len(), 1);
+        std::fs::remove_file(&caminho).unwrap();
+        assert!(super::ler_prefab(&caminho, &mut bons).is_err());
+        std::fs::remove_dir_all(pasta).unwrap();
+    }
+
     use super::*;
 
     fn app_sem_janela(caminho: &Path) -> App {

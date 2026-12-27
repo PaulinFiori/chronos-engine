@@ -914,6 +914,7 @@ fn abrir_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, Strin
     arquivo.caminho = destino;
     arquivo.salvo = Some(cena);
     arquivo.pode_salvar = true;
+    arquivo.conhecer_o_disco();
     arquivo.aviso = "Cena carregada".into();
     world.resource_mut::<Historico>().trocar_de_cena();
     world.resource_mut::<Mcp>().para_o_editor.cena_trocada = true;
@@ -931,6 +932,9 @@ fn salvar_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, Stri
     let caminho = projeto.relativo(&arquivo.caminho);
     let destino = arquivos::destino(&projeto.raiz, &caminho)?;
     let salvo = arquivo.salvo.clone();
+    if world.resource::<ArquivoDaCena>().mudou_no_disco() {
+        return Err(world.resource_mut::<ArquivoDaCena>().recusar());
+    }
     let (atual, _) = retrato(world)?;
     let cena = atual.cena();
     // Como no Ctrl+S: a pessoa decide se as outras cópias mudam.
@@ -939,6 +943,7 @@ fn salvar_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, Stri
     arquivos::gravar(&destino, cena::texto(&cena)?.as_bytes())?;
     let mut arquivo = world.resource_mut::<ArquivoDaCena>();
     arquivo.salvo = Some(cena);
+    arquivo.conhecer_o_disco();
     arquivo.aviso = "Cena salva".into();
     let perguntando = !perguntas.is_empty();
     let mut mcp = world.resource_mut::<Mcp>();

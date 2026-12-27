@@ -175,6 +175,35 @@ fn arquivos_do_modelo(caminho: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(usados)
 }
 
+/// Recusa um modelo incompleto: recarregá-lo apagaria o que está na tela.
+pub fn conferir_modelo(caminho: &Path) -> Result<(), String> {
+    let usados = arquivos_do_modelo(caminho)?;
+    let pasta = caminho.parent().unwrap_or(Path::new("."));
+    if let Some(falta) = usados.iter().find(|u| !pasta.join(u).is_file()) {
+        return Err(format!("falta o arquivo {}", falta.display()));
+    }
+    // O cabeçalho do .glb diz o tamanho do arquivo inteiro.
+    let bytes = fs::read(caminho).map_err(|e| e.to_string())?;
+    if bytes.starts_with(b"glTF") {
+        let total = bytes.get(8..12).and_then(|t| t.try_into().ok());
+        if total.map(u32::from_le_bytes) != u32::try_from(bytes.len()).ok() {
+            return Err("o arquivo está pela metade".into());
+        }
+    }
+    Ok(())
+}
+
+/// Anota um arquivo ou uma pasta inteira que o editor moveu para a lixeira.
+fn anotar_excluidos(antes: &Path, depois: &Path) {
+    if depois.is_dir() {
+        for item in fs::read_dir(depois).into_iter().flatten().flatten() {
+            anotar_excluidos(&antes.join(item.file_name()), &item.path());
+        }
+    } else {
+        crate::vigia::anotar(antes);
+    }
+}
+
 /// `meu%20arquivo.png` vira `meu arquivo.png`.
 fn sem_porcento(uri: &str) -> String {
     let mut bytes = Vec::new();
@@ -259,7 +288,9 @@ impl Material {
     pub fn gravar(&self, caminho: &Path) -> Result<(), String> {
         let texto = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(|e| e.to_string())?;
-        fs::write(caminho, texto + "\n").map_err(|e| e.to_string())
+        fs::write(caminho, texto + "\n").map_err(|e| e.to_string())?;
+        crate::vigia::anotar(caminho);
+        Ok(())
     }
 }
 
@@ -341,6 +372,7 @@ impl Projeto {
             fs::write(&caminho, item.conteudo())
         };
         resultado.map_err(|e| e.to_string())?;
+        crate::vigia::anotar(&caminho);
         Ok(caminho)
     }
 
@@ -365,6 +397,7 @@ impl Projeto {
             return Err(format!("já existe: {}", self.relativo(&destino)));
         }
         fs::copy(origem, &destino).map_err(|e| e.to_string())?;
+        crate::vigia::anotar(&destino);
         Ok(destino)
     }
 
@@ -396,7 +429,9 @@ impl Projeto {
             if let Some(acima) = para.parent() {
                 fs::create_dir_all(acima)?;
             }
-            fs::copy(de, para)
+            fs::copy(de, para)?;
+            crate::vigia::anotar(para);
+            Ok::<_, std::io::Error>(())
         };
         for usado in &usados {
             copiar(&de.join(usado), &pasta.join(usado)).map_err(|e| e.to_string())?;
@@ -422,6 +457,7 @@ impl Projeto {
             .find(|p| !p.exists())
             .ok_or("lixeira cheia")?;
         fs::rename(caminho, &destino).map_err(|e| e.to_string())?;
+        anotar_excluidos(caminho, &destino);
         Ok(destino)
     }
 }

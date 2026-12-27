@@ -7,7 +7,7 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 29] = [
+pub const DA_ENGINE: [&str; 30] = [
     "atualizar",
     "ao_iniciar",
     "ao_destruir",
@@ -20,6 +20,7 @@ pub const DA_ENGINE: [&str; 29] = [
     "variaveis",
     "raio",
     "escala_do_tempo",
+    "travar_mouse",
     "emitir",
     "ligar",
     "desligar",

@@ -10,6 +10,7 @@ use crate::{
     cena::{self, Instantaneo, NaCena, PedidoDeCena, Tipo, UsaScripts},
     config::ConfigDoProjeto,
     console::Console,
+    cursor::Trava,
     entrada::{MouseAcumulado, juntar_mouse},
     fisica::{Mundo, alvos_do_raio},
     logica::Logica,
@@ -38,6 +39,10 @@ pub struct Jogo {
     pub teclado_livre: bool,
     /// Falso com o ponteiro fora da vista do jogo.
     pub mouse_livre: bool,
+    /// Onde a vista do jogo está na janela; `None` se ela não está à mostra.
+    pub area_do_jogo: Option<Rect>,
+    /// O cursor preso pelo `travar_mouse`.
+    pub trava: Trava,
     /// Conta os `trocar_cena`, para o som recomeçar na cena nova.
     pub cenas_trocadas: u32,
     /// A cena aberta pelo `trocar_cena`, neste Play.
@@ -58,6 +63,8 @@ impl Default for Jogo {
             escala_do_tempo: 1.0,
             teclado_livre: false,
             mouse_livre: false,
+            area_do_jogo: None,
+            trava: Trava::default(),
             cenas_trocadas: 0,
             cena_do_play: None,
             comecou: false,
@@ -90,6 +97,7 @@ impl Jogo {
         self.modo = Modo::Jogando;
         self.quadros_pedidos = 0;
         self.passos = 0;
+        self.trava = Trava::default();
     }
 
     /// Volta a cena ao estado de antes do Play.
@@ -104,6 +112,7 @@ impl Jogo {
         self.cena_do_play = None;
         self.modo = Modo::Editando;
         self.quadros_pedidos = 0;
+        self.trava = Trava::default();
         self.antes.take()
     }
 
@@ -314,14 +323,21 @@ fn simular(
     // Teclas e mouse não chegam aos scripts enquanto se usa o editor.
     let movimento = std::mem::take(&mut controles.mouse.movimento);
     let rolagem = std::mem::take(&mut controles.mouse.rolagem);
-    let mouse = if jogo.mouse_livre {
-        (controles.posicao_do_mouse(), movimento, rolagem)
+    let travado = jogo.trava.travada();
+    let mouse_livre = jogo.mouse_livre || travado;
+    let mouse = if mouse_livre {
+        // Preso, o ponteiro vale o centro da vista.
+        let posicao = match jogo.area_do_jogo.filter(|_| travado) {
+            Some(area) => area.half_size(),
+            None => controles.posicao_do_mouse(),
+        };
+        (posicao, movimento, rolagem)
     } else {
         default()
     };
     let comandos = Comandos {
-        teclado: jogo.teclado_livre.then_some(&*controles.teclado),
-        botoes: controles.botoes.as_deref().filter(|_| jogo.mouse_livre),
+        teclado: (jogo.teclado_livre || travado).then_some(&*controles.teclado),
+        botoes: controles.botoes.as_deref().filter(|_| mouse_livre),
         mouse,
         acoes: controles.config.as_deref().map_or(&[], |c| &c.acoes),
     };
@@ -616,6 +632,7 @@ fn despachar(
                         posicao,
                         primeiro,
                         &mut ocupados,
+                        &mut scripts.prefabs_bons,
                     ) {
                         Ok(total) => scripts.proximo_numero += total,
                         Err(erro) => console.escrever(format!("Erro ao criar {arquivo}: {erro}")),
@@ -735,6 +752,9 @@ fn despachar(
     }
     if let Some(escala) = scripts.pedido_de_escala() {
         jogo.escala_do_tempo = escala;
+    }
+    if let Some(travar) = scripts.pedido_de_trava() {
+        jogo.trava.pedir(travar);
     }
     if let Some(arquivo) = proxima_cena {
         match ler_proxima(&projeto, &arquivo) {

@@ -56,6 +56,13 @@ impl ConfigDoProjeto {
         ler(&projeto.raiz.join(ARQUIVO_DO_PROJETO))
     }
 
+    /// Como [`Self::carregar`], mas um arquivo ruim é um erro, e não o padrão.
+    pub fn tentar_ler(projeto: &Projeto) -> Result<Self, String> {
+        let caminho = projeto.raiz.join(ARQUIVO_DO_PROJETO);
+        let texto = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
+        ron::from_str(&texto).map_err(|e| e.to_string())
+    }
+
     pub fn gravar(&self, projeto: &Projeto) -> Result<(), String> {
         gravar(&projeto.raiz.join(ARQUIVO_DO_PROJETO), self)
     }
@@ -163,7 +170,9 @@ fn ler<T: DeserializeOwned + Default>(caminho: &Path) -> T {
 fn gravar<T: Serialize>(caminho: &Path, valor: &T) -> Result<(), String> {
     let formato = ron::ser::PrettyConfig::default();
     let texto = ron::ser::to_string_pretty(valor, formato).map_err(|e| e.to_string())?;
-    std::fs::write(caminho, texto + "\n").map_err(|e| e.to_string())
+    std::fs::write(caminho, texto + "\n").map_err(|e| e.to_string())?;
+    crate::vigia::anotar(caminho);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -48,6 +48,7 @@ impl Documento {
 
     fn gravar(&mut self) -> Result<(), String> {
         std::fs::write(&self.caminho, &self.texto).map_err(|e| e.to_string())?;
+        crate::vigia::anotar(&self.caminho);
         self.salvo = self.texto.clone();
         Ok(())
     }
@@ -1072,6 +1073,7 @@ impl Editor {
                     }
                 }
                 None => std::fs::write(&caminho, texto)
+                    .inspect(|()| crate::vigia::anotar(&caminho))
                     .map(|()| gravou = true)
                     .map_err(|e| e.to_string()),
             };

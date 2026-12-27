@@ -572,6 +572,35 @@ fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>) {
     }
 }
 
+/// A cena mudou no disco e há mudanças aqui. `Some(true)` é recarregar.
+/// Sem `valida`, o arquivo não abre e só resta manter a da tela.
+pub fn cena_mudou_fora(ctx: &egui::Context, arquivo: &str, valida: bool) -> Option<bool> {
+    let mut resposta = None;
+    egui::Modal::new("cena_de_fora".into())
+        .frame(tema::cartao().inner_margin(12))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(tema::titulo("A cena mudou no disco"));
+            ui.label(format!(
+                "Outro programa alterou {arquivo}, e você tem mudanças que não foram salvas."
+            ));
+            if !valida {
+                ui.label("O arquivo novo está incompleto ou inválido e não pode ser aberto.");
+            }
+            ui.weak("Manter a minha: o próximo Ctrl+S grava por cima do arquivo.");
+            ui.horizontal(|ui| {
+                let recarregar = egui::Button::new("Recarregar do disco");
+                if ui.add_enabled(valida, recarregar).clicked() {
+                    resposta = Some(true);
+                }
+                if ui.button("Manter a minha").clicked() {
+                    resposta = Some(false);
+                }
+            });
+        });
+    resposta
+}
+
 /// Depois de salvar uma cópia alterada. `Some(true)` é alterar as outras.
 pub fn alterar_as_outras(
     ctx: &egui::Context,

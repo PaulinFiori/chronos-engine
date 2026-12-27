@@ -94,12 +94,11 @@ impl Teste {
             cena::criar(&mut mundo.commands(), ordem as u32, objeto.clone());
         }
         mundo.flush();
-        mundo.insert_resource(ArquivoDaCena {
-            caminho,
-            salvo: Some(cena),
-            pode_salvar: true,
-            aviso: String::new(),
-        });
+        let mut arquivo = ArquivoDaCena::novo(caminho);
+        arquivo.salvo = Some(cena);
+        arquivo.pode_salvar = true;
+        arquivo.conhecer_o_disco();
+        mundo.insert_resource(arquivo);
         mundo.insert_resource(ConfigDoProjeto::carregar(&projeto));
         mundo.init_resource::<Jogo>();
         mundo.init_resource::<Mundo>();

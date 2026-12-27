@@ -18,6 +18,7 @@ use crate::{
     jogo::{Jogo, Modo},
     projeto::Projeto,
     scripts::{Pedido, Scripts},
+    vigia::{Mudanca, MudouFora},
 };
 
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -56,7 +57,7 @@ pub struct SomPlugin;
 
 impl Plugin for SomPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, tocar);
+        app.add_message::<MudouFora>().add_systems(Update, tocar);
     }
 }
 
@@ -86,7 +87,30 @@ fn tocar(
     sons: Query<(Entity, &Som, Option<&AudioSink>)>,
     scripts: Res<Scripts>,
     mut estado: Local<Estado>,
+    mut de_fora: MessageReader<MudouFora>,
 ) {
+    // Um áudio mudado por outro programa: relê, se der para tocar.
+    for mudanca in de_fora.read() {
+        let arquivo = projeto.relativo(&mudanca.caminho);
+        if !arquivo.ends_with(".ogg") && !arquivo.ends_with(".oga") {
+            continue;
+        }
+        if mudanca.mudanca == Mudanca::Excluido {
+            console.escrever(format!("Áudio excluído do disco: {arquivo}"));
+            continue;
+        }
+        match carregar(&projeto, &arquivo) {
+            Ok(fonte) => {
+                if let Some(carregado) = estado.carregados.get_mut(&arquivo) {
+                    *carregado = Some(fontes.add(fonte));
+                }
+                console.escrever(format!("Áudio relido do disco: {arquivo}"));
+            }
+            Err(erro) => console.escrever(format!(
+                "Aviso: {arquivo} mudou no disco, mas não deu para ler: {erro}"
+            )),
+        }
+    }
     if !jogo.rodando() {
         for (som, ..) in &sons {
             commands.entity(som).despawn();

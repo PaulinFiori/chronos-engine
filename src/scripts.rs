@@ -373,6 +373,7 @@ struct Depuracao {
 pub struct Scripts {
     alvos: Arc<RwLock<Vec<Alvo>>>,
     escala_pedida: Arc<RwLock<Option<f32>>>,
+    trava_pedida: Arc<RwLock<Option<bool>>>,
     anfitriao: Arc<RwLock<Anfitriao>>,
     depuracao: Arc<RwLock<Depuracao>>,
     motor: Engine,
@@ -384,6 +385,8 @@ pub struct Scripts {
     pub ligacoes: Vec<(String, Ligacao)>,
     /// Próximo número `NaCena` de um objeto criado no Play.
     pub proximo_numero: u32,
+    /// O último conteúdo bom de cada prefab criado.
+    pub prefabs_bons: crate::cena::PrefabsBons,
     /// Valores dos scripts globais, que sobrevivem à troca de cena.
     pub globais: Globais,
     /// Scripts globais que já passaram pelo `ao_iniciar` neste Play.
@@ -420,6 +423,13 @@ impl Default for Scripts {
                 *pedida = Some((escala as f32).clamp(0.05, 5.0));
             }
         });
+        let trava_pedida = Arc::new(RwLock::new(None));
+        let pedida = trava_pedida.clone();
+        motor.register_fn("travar_mouse", move |travar: bool| {
+            if let Ok(mut pedida) = pedida.write() {
+                *pedida = Some(travar);
+            }
+        });
         let anfitriao = Arc::new(RwLock::new(Anfitriao::default()));
         registrar_objetos(&mut motor, &anfitriao);
         registrar_declaracoes(&mut motor);
@@ -428,6 +438,7 @@ impl Default for Scripts {
         registrar_depurador(&mut motor, &depuracao);
         Self {
             escala_pedida,
+            trava_pedida,
             alvos,
             anfitriao,
             depuracao,
@@ -436,6 +447,7 @@ impl Default for Scripts {
             entrada: Entrada::default(),
             ligacoes: Vec::new(),
             proximo_numero: PRIMEIRO_CRIADO,
+            prefabs_bons: Default::default(),
             globais: Globais::default(),
             globais_iniciados: Vec::new(),
         }
@@ -833,6 +845,23 @@ impl Scripts {
         self.prontos.clear();
     }
 
+    /// Relê um arquivo mudado por fora. Com erro, fica a versão que já rodava.
+    pub fn reler(&mut self, raiz: &Path, arquivo: &str) -> Result<(), String> {
+        let caminho = raiz.join(arquivo);
+        if !caminho.is_file() {
+            self.prontos.remove(arquivo);
+            return Ok(());
+        }
+        let mut programa = std::fs::read_to_string(caminho)
+            .map_err(|e| e.to_string())
+            .and_then(|texto| self.motor.compile(texto).map_err(|e| e.to_string()))?;
+        programa.set_source(arquivo);
+        if let Some(pronto) = self.prontos.get_mut(arquivo) {
+            *pronto = Some(programa);
+        }
+        Ok(())
+    }
+
     /// Esquece o que era do Play anterior.
     pub fn reiniciar(&mut self) {
         self.limpar();
@@ -840,6 +869,7 @@ impl Scripts {
         self.proximo_numero = PRIMEIRO_CRIADO;
         self.globais = Globais::default();
         self.globais_iniciados.clear();
+        self.pedido_de_trava();
         if let Ok(mut h) = self.anfitriao.write() {
             *h = Anfitriao::default();
         }
@@ -951,6 +981,11 @@ impl Scripts {
     /// O último `escala_do_tempo()` chamado pelos scripts, se houve algum.
     pub fn pedido_de_escala(&self) -> Option<f32> {
         self.escala_pedida.write().ok()?.take()
+    }
+
+    /// O último `travar_mouse()` chamado pelos scripts, se houve algum.
+    pub fn pedido_de_trava(&self) -> Option<bool> {
+        self.trava_pedida.write().ok()?.take()
     }
 
     pub fn definir_alvos(&self, novos: Vec<Alvo>) {
@@ -1375,5 +1410,61 @@ mod testes {
         let parar = "fn atualizar(obj, dt) { obj.parar_som = true; obj }";
         assert_eq!(pedido(parar, "parar"), Some(false));
         assert_eq!(pedido("fn atualizar(obj, dt) { obj }", "nada"), None);
+    }
+
+    #[test]
+    fn um_script_pela_metade_nao_troca_o_que_ja_rodava() {
+        let pasta = std::env::temp_dir();
+        let nome = format!("chronos-reler-{}.rhai", std::process::id());
+        let caminho = pasta.join(&nome);
+        std::fs::write(&caminho, "fn atualizar(obj, dt) { obj.x = 1.0; obj }").unwrap();
+        let mut scripts = Scripts::default();
+        let x = |scripts: &mut Scripts| {
+            let mut transform = Transform::default();
+            scripts
+                .executar(
+                    &pasta,
+                    &nome,
+                    &mut transform,
+                    &mut DoObjeto::default(),
+                    0.1,
+                    &Entrada::nova(0.1, 1.0, None, &[]),
+                )
+                .unwrap();
+            transform.translation.x
+        };
+        assert_eq!(x(&mut scripts), 1.0);
+        std::fs::write(&caminho, "fn atualizar(obj, dt) { obj.x =").unwrap();
+        assert!(scripts.reler(&pasta, &nome).is_err());
+        assert_eq!(x(&mut scripts), 1.0);
+        std::fs::write(&caminho, "fn atualizar(obj, dt) { obj.x = 2.0; obj }").unwrap();
+        scripts.reler(&pasta, &nome).unwrap();
+        assert_eq!(x(&mut scripts), 2.0);
+        std::fs::remove_file(caminho).unwrap();
+    }
+
+    #[test]
+    fn travar_mouse_vira_um_pedido() {
+        let pasta = std::env::temp_dir();
+        let nome = format!("chronos-trava-{}.rhai", std::process::id());
+        std::fs::write(
+            pasta.join(&nome),
+            "fn atualizar(obj, dt) { travar_mouse(true); obj }",
+        )
+        .unwrap();
+        let mut scripts = Scripts::default();
+        scripts
+            .executar(
+                &pasta,
+                &nome,
+                &mut Transform::default(),
+                &mut DoObjeto::default(),
+                0.1,
+                &Entrada::nova(0.1, 1.0, None, &[]),
+            )
+            .unwrap();
+        assert_eq!(scripts.pedido_de_trava(), Some(true));
+        assert_eq!(scripts.pedido_de_trava(), None);
+        std::fs::remove_file(pasta.join(nome)).unwrap();
     }
 }

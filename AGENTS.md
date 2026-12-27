@@ -49,6 +49,10 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/scripts.rs` | Motor Rhai, o que os scripts enxergam, timers e gravação do depurador |
 | `src/logica.rs` | `Logica`: variáveis do Inspetor, grupos e ligações de eventos |
 | `src/entrada.rs` | Teclas, botões do mouse e o mapa de entrada |
+| `src/cursor.rs` | Cursor preso no Play (`travar_mouse`) |
+| `src/vigia.rs` | Vigia de `assets/`: avisa o que mudou fora do editor |
+| `src/editor/recarregar.rs` | Recarrega o que mudou fora |
+| `src/registro.rs` | Registro em arquivo (panics, quadros lentos) e medição |
 | `src/fisica/mod.rs` | Componente `Fisica` (Rigidbody, colisores, personagem, juntas, força) |
 | `src/fisica/simulacao.rs` | Corpos do Avian no Play, personagem, colisões e gatilhos |
 | `src/fisica/testes.rs` | Simulação sem janela |
@@ -150,7 +154,8 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Saem os pacotes `chronos-hub-*` (Hub com o editor ao lado, para baixar à mão),
+Saem os pacotes `chronos-hub-*` (só o Hub, para baixar à mão; sem editor nenhum,
+ele instala o mais novo do índice ao abrir),
 `chronos-editor-*` e o `versoes.ron` (`ferramentas/indice.py`). Enviar o `main`
 ou o ramo `ci-versao` só testa e empacota, sem publicar (mudanças só em
 documentação não rodam). A execução do `main` guarda as dependências compiladas
@@ -209,6 +214,35 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   `diferem`, `mesclar`, `aplicar`) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
+
+## Mudanças feitas fora do editor
+
+- `vigia.rs` compara `assets/` (e a cena aberta) a cada 0,5 s e só avisa de um
+  arquivo que ficou igual em duas leituras; manda a mensagem `MudouFora`.
+- Quem grava ou apaga um arquivo pelo editor chama `vigia::anotar`; sem isso a
+  própria gravação parece vinda de fora. Vale para todo código novo que escreve.
+- Sem mudanças pendentes, recarrega e avisa no Console. Cena com mudanças: a
+  janela pergunta entre "Recarregar do disco" e "Manter a minha". Durante o
+  Play, a cena espera o Parar.
+- Arquivo pela metade ou inválido não troca o que está carregado: avisa e tenta
+  de novo quando ele mudar. Material e prefab usam a última leitura boa.
+- A cena não é salva por cima do que mudou fora (Ctrl+S e `salvar_cena`) sem a
+  pessoa escolher (`ArquivoDaCena::mudou_no_disco`).
+- Prefab mudado fora vale para cópias novas; as da cena não mudam.
+
+## Cursor preso
+
+- O pedido é `CursorGrabMode::Locked`. Wayland e Windows atendem; no X11 o
+  winit recusa, o Bevy usa `Confined` e `cursor.rs` devolve o cursor ao centro.
+- Com o cursor preso os painéis não recebem entrada (`calar_os_paineis`).
+
+## Registro e medição
+
+- `registro.log`, ao lado das preferências (`CHRONOS_REGISTRO` muda o lugar),
+  anota aberturas, fechamentos, panics, quadros acima de 250 ms e o editor sem
+  desenhar por mais de 5 s. Vale no editor e no build.
+- `CHRONOS_MEDIR=arquivo.csv` grava a cada 5 s tempo de quadro, objetos,
+  entidades, malhas, materiais e memória.
 
 ## Editar durante o Play
 
@@ -372,11 +406,19 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 - `dt`: tempo do mundo, já multiplicado pela escala do tempo.
 - `obj.tocar_som = true` e `obj.parar_som = true`: a Fonte de áudio do objeto
   (não precisa ter física). O som não muda com a escala do tempo.
+- `travar_mouse(true)`: prende e esconde o cursor, como na Unity, para
+  `jogo.mouse.dx/dy` girar a câmera sem sair da janela; `travar_mouse(false)`
+  solta. No editor só vale no Play, na aba Jogo. **Esc** solta, e um clique no
+  jogo prende de novo (esse clique não chega ao script). Também solta ao pausar,
+  parar, num ponto de parada ou quando a janela perde o foco. Preso, os painéis
+  não recebem cliques e `jogo.mouse.x/y` é o centro da vista. No build é igual.
+  Pode ser chamado a cada quadro: não desfaz o Esc da pessoa.
 - `escala_do_tempo(0.3)`: câmera lenta (0.05 a 5; volta a 1 a cada Play).
   `jogo.escala` lê o valor atual.
 - `jogo.dt_real`: tempo real (use no que não deve desacelerar, como o jogador).
 - `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto):
-  `q e r f w a s d espaco shift cima baixo esquerda direita`.
+  as letras, `0` a `9`, `espaco shift ctrl alt enter tab esc cima baixo
+  esquerda direita` (os números em `jogo.tecla["1"]`).
 - `jogo.mouse`: `x`, `y` (na vista do jogo), `dx`, `dy`, `rolagem`, `esquerdo`,
   `direito`, `meio`.
 - `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` e
