@@ -17,9 +17,10 @@ Os pacotes ficam na página de
 | Linux (x86_64) | `chronos-hub-<versão>-linux-x86_64.tar.gz` |
 | Windows (x86_64) | `chronos-hub-<versão>-windows-x86_64.zip` |
 
-O pacote já vem com o editor ao lado do Hub. Os arquivos `chronos-editor-*` e o
-`versoes.ron` são os que o Hub usa para baixar outras versões; não é preciso
-baixá-los à mão.
+O pacote traz só o Hub. Na primeira vez que abre, ele baixa e instala a versão
+mais nova do editor (precisa de internet), em `~/Chronos`. Os arquivos
+`chronos-editor-*` e o `versoes.ron` são os que o Hub usa para isso; não é
+preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.

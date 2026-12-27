@@ -92,6 +92,10 @@ impl Hub {
             ..default()
         };
         versoes::do_ambiente(&mut hub);
+        if hub.lista.editores.is_empty() {
+            hub.aba = Aba::Editores;
+            versoes::baixar_o_primeiro(&mut hub);
+        }
         hub
     }
 
@@ -131,7 +135,7 @@ impl Hub {
     }
 }
 
-/// O editor que está na mesma pasta do Hub.
+/// O editor que está na mesma pasta do Hub, como depois de um `cargo build`.
 fn vizinho() -> Option<PathBuf> {
     let nome = format!("chronos_engine{}", std::env::consts::EXE_SUFFIX);
     let caminho = std::env::current_exe().ok()?.with_file_name(nome);

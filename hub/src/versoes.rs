@@ -43,6 +43,8 @@ pub struct Versoes {
     erro: String,
     /// `CHRONOS_HUB_INSTALAR=0.2.0`, para as capturas automáticas.
     instalar_ao_achar: Option<String>,
+    /// Sem editor nenhum: a mais nova do índice é instalada assim que ele chega.
+    primeiro_uso: bool,
 }
 
 impl Versoes {
@@ -76,6 +78,12 @@ impl Versoes {
     }
 }
 
+/// O Hub não vem com editor: sem nenhum, busca e instala o mais novo.
+pub fn baixar_o_primeiro(hub: &mut Hub) {
+    hub.versoes.primeiro_uso = true;
+    hub.versoes.procurar(&hub.lista.indice);
+}
+
 /// Começa a busca pedida pela linha de comando das capturas.
 pub fn do_ambiente(hub: &mut Hub) {
     hub.versoes.instalar_ao_achar = std::env::var("CHRONOS_HUB_INSTALAR").ok();
@@ -99,10 +107,8 @@ pub fn acompanhar(hub: &mut Hub) {
         {
             Ok(oferecidas) => {
                 let pedida = hub.versoes.instalar_ao_achar.take();
-                if let Some(versao) = oferecidas
-                    .iter()
-                    .find(|v| pedida.as_ref() == Some(&v.versao))
-                {
+                let primeiro = std::mem::take(&mut hub.versoes.primeiro_uso);
+                if let Some(versao) = escolher(&oferecidas, pedida.as_deref(), primeiro) {
                     let pasta = hub.lista.pasta_dos_editores.clone();
                     hub.versoes.instalar(versao.clone(), &pasta);
                 }
@@ -127,6 +133,19 @@ pub fn acompanhar(hub: &mut Hub) {
             }
             Err(erro) => hub.versoes.erro = format!("Chronos {}: {erro}", instalacao.versao),
         }
+    }
+}
+
+/// O que instalar sem ninguém clicar. O índice lido vem da mais nova para a
+/// mais antiga.
+fn escolher<'a>(
+    oferecidas: &'a [Versao],
+    pedida: Option<&str>,
+    primeiro_uso: bool,
+) -> Option<&'a Versao> {
+    match pedida {
+        Some(pedida) => oferecidas.iter().find(|v| v.versao == pedida),
+        None => oferecidas.first().filter(|_| primeiro_uso),
     }
 }
 
@@ -266,5 +285,27 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
     if let Some(versao) = instalar {
         let pasta = hub.lista.pasta_dos_editores.clone();
         hub.versoes.instalar(versao, &pasta);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn no_primeiro_uso_instala_a_mais_nova_e_so_nele() {
+        let versao = |v: &str| Versao {
+            versao: v.into(),
+            plataforma: baixar::plataforma(),
+            url: String::new(),
+            tamanho: 0,
+            sha256: String::new(),
+        };
+        let lista = [versao("0.10.0"), versao("0.9.0")];
+        let escolhida = |pedida, primeiro| escolher(&lista, pedida, primeiro).map(|v| &*v.versao);
+        assert_eq!(escolhida(None, true), Some("0.10.0"));
+        assert_eq!(escolhida(None, false), None);
+        assert_eq!(escolhida(Some("0.9.0"), true), Some("0.9.0"));
+        assert!(escolher(&[], None, true).is_none());
     }
 }
