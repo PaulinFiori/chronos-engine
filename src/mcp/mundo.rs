@@ -22,6 +22,7 @@ use crate::{
     editor::vista::AreaDaVista,
     fisica::Mundo,
     jogo::{Jogo, Modo},
+    luz::Luz,
     projeto::Projeto,
     scripts::Scripts,
 };
@@ -233,6 +234,13 @@ fn estado(world: &mut World) -> Value {
     }
     if let Some(parada) = play::ponto_de_parada(world) {
         saida["ponto_de_parada"] = parada;
+    }
+    if let Some(luz) = world.get_resource::<Luz>() {
+        saida["luz"] = json!({
+            "calculada": luz.tem_atlas(),
+            "calculando": luz.andamento(),
+            "objetos_mudados_desde_o_calculo": luz.velhos,
+        });
     }
     saida
 }

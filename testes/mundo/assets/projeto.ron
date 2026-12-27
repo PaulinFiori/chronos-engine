@@ -1,0 +1,4 @@
+(
+    nome: "Mundo",
+    cena_inicial: "cenas/principal.ron",
+)

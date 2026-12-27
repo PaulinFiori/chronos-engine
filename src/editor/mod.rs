@@ -27,6 +27,7 @@ pub(crate) mod janelas;
 mod menu;
 mod orientacao;
 mod paineis;
+mod pincel;
 pub(crate) mod prefab;
 mod realce;
 mod recarregar;
@@ -94,6 +95,8 @@ impl Plugin for EditorPlugin {
             .init_resource::<Ferramenta>()
             .insert_resource(Preferencias::carregar())
             .insert_resource(paineis::Layout::carregar())
+            .init_resource::<pincel::Pincel>()
+            .add_systems(Update, (pincel::criar_arquivos, pincel::desenhar))
             .add_systems(Startup, (criar_camera_da_interface, vista::criar_camera))
             .add_message::<MudouFora>()
             .add_systems(
@@ -192,6 +195,7 @@ pub(crate) type Objetos<'w, 's> = Query<
 
 #[derive(SystemParam)]
 struct Estado<'w, 's> {
+    pintura: pincel::Pintura<'w>,
     selecionado: ResMut<'w, Selecionado>,
     busca: ResMut<'w, hierarquia::Busca>,
     historico: ResMut<'w, Historico>,
@@ -444,6 +448,14 @@ fn desenhar_editor(
     let mouse_solto = !ctx.input(|i| i.pointer.any_down());
     if editando && mouse_solto && !digitando {
         estado.historico.observar(retrato.clone());
+    }
+    if editando && mouse_solto {
+        estado.pintura.gravar(
+            &estado.projeto,
+            &retrato,
+            &mut estado.historico,
+            &mut estado.console,
+        );
     }
     let alterada = editando && arquivo.salvo.as_ref() != Some(&retrato.cena());
     let pendencias = hierarquia::Pendencias {
@@ -820,6 +832,7 @@ fn desenhar_editor(
                         &mut estado.previa_de_particulas,
                         ossos_do_pai.as_deref(),
                         &ossos,
+                        &mut estado.pintura,
                     );
                     if !editando {
                         let objetos = cena.p1();
@@ -906,6 +919,8 @@ fn desenhar_editor(
                     *estado.ferramenta,
                     &estado.preferencias,
                     &estado.limites,
+                    &mut estado.pintura,
+                    &estado.projeto,
                 );
                 solto = solto.take().or(pedido);
             } else if editando {
@@ -1315,6 +1330,24 @@ fn desenhar_editor(
 
     if let Some(acao) = acao {
         hierarquia::executar(acao, &mut commands, &cena.p1(), &mut estado.selecionado);
+    } else if let Some(novo) = estado.pintura.pincel.colocar.pop() {
+        match hierarquia::do_prefab(&estado.projeto.raiz.join(&novo.prefab)) {
+            Ok(mut copiados) => {
+                hierarquia::girar(&mut copiados, novo.giro);
+                // No ponto, mantendo a altura gravada no prefab.
+                let gravado = copiados.first().map_or(Vec3::ZERO, |c| c.posicao());
+                let deslocamento = novo.onde - Vec3::new(gravado.x, 0.0, gravado.z);
+                // A seleção continua no objeto que está sendo pintado.
+                let mut outra = Selecionado::default();
+                hierarquia::executar(
+                    hierarquia::Acao::Instanciar(copiados, deslocamento),
+                    &mut commands,
+                    &cena.p1(),
+                    &mut outra,
+                );
+            }
+            Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
+        }
     }
     if matches!(comando, Some(Comando::Salvar)) {
         salvar_scripts(&mut estado);

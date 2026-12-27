@@ -32,6 +32,8 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   claro e escuro.
 - **Visual**: céu, neblina, sombras, pós-processamento, materiais com texturas e
   shaders.
+- **Mundo**: terreno esculpido e pintado, vegetação e prefabs com pincel, fases
+  carregadas aos poucos e luz indireta pré-calculada.
 - **Play dentro do editor**, com pausa, quadro a quadro e velocidade do tempo.
   Dá para ver e mudar os objetos durante o jogo; o Parar desfaz.
 - **Scripts em Rhai**, com eventos, timers, scripts globais e troca de cena.
@@ -53,7 +55,7 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Build do jogo** em um executável com os `assets/`.
 - **Chronos Hub** para organizar projetos e versões do editor.
 
-O que ainda falta (terreno, 2D, web, rede e mais) está no
+O que ainda falta (2D, web, rede e mais) está no
 [roteiro](docs/novas_features.md).
 
 ## Demonstrações
@@ -69,6 +71,7 @@ cargo run -- --projeto testes/agentes
 | `testes/eventos` | um gatilho que abre uma porta, sem script |
 | `testes/animador` | mistura, camada, investida e escudo na mão |
 | `testes/brilho` | partículas e bloom |
+| `testes/mundo` | terreno, vegetação, trecho e luz pré-calculada, sem script |
 | `testes/visual` | céu, neblina, texturas e shaders, sem script |
 | `testes/colisor` | caixa de dano e corpo côncavo |
 | `testes/agentes` | patrulha, perseguição, salto e obstáculo |

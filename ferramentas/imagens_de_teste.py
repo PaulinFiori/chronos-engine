@@ -76,3 +76,24 @@ destino.mkdir(parents=True, exist_ok=True)
 png(destino / "ladrilho.png", 256, 256, ladrilho)
 png(destino / "ladrilho_relevo.png", 256, 256, relevo)
 png(destino / "entardecer.png", 1024, 512, panorama)
+
+
+def chao(base, variacao, escala):
+    """Uma textura de chão que se repete sem emenda."""
+
+    def pixel(x, y):
+        u, v = x / 256 * math.tau, y / 256 * math.tau
+        r = (
+            math.sin(u * escala + math.sin(v * 3) * 2) * math.sin(v * (escala + 2) + math.sin(u * 2) * 2)
+            + 0.5 * math.sin(u * escala * 4 + v * 3) * math.sin(v * escala * 5 - u * 2)
+        )
+        grao = math.sin(x * 12.9898 + y * 78.233) * 43758.5453
+        r += (grao - math.floor(grao)) - 0.5
+        return tuple(c + r * variacao for c in base)
+
+    return pixel
+
+
+png(destino / "grama.png", 256, 256, chao((88, 130, 52), 20, 5))
+png(destino / "terra.png", 256, 256, chao((128, 96, 64), 18, 4))
+png(destino / "rocha.png", 256, 256, chao((126, 122, 116), 28, 3))

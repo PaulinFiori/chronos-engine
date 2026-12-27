@@ -167,6 +167,11 @@ fn criar_forma(
             let vertices: Vec<Vec3> = modelo.vertices.iter().map(|&v| v * escala).collect();
             Collider::convex_decomposition(&vertices, &modelo.indices)
         }
+        Forma::Malha { .. } | Forma::Decomposta
+            if matches!(tipo, Tipo::Terreno { .. } | Tipo::Vegetacao { .. }) =>
+        {
+            return do_modelo(modelo?, escala, dinamico);
+        }
         // As formas primitivas já são convexas.
         Forma::Decomposta => {
             let convexa = Colisor::novo(Forma::Malha { convexa: true });
@@ -324,6 +329,11 @@ fn montar(
         }
     }
     jogo.esperando_modelos = !esperando.is_empty();
+    for item in lista.iter().filter(novos) {
+        if let Some(triangulos) = malhas.dos_dados(item.4) {
+            modelos.insert(item.0, triangulos);
+        }
+    }
 
     for (objeto, ordem, nome, transform, tipo, fisica, tem_scripts, no_osso, pai, _, nav) in lista
         .iter()

@@ -432,10 +432,16 @@ Eventos.
 
 ### Fase 4: mundo
 
-- [ ] Terreno.
-- [ ] Pintura de vegetação e objetos.
-- [ ] Fases grandes carregadas aos poucos.
-- [ ] Luz pré-calculada.
+- [x] Terreno.
+- [x] Pintura de vegetação e objetos.
+- [x] Fases grandes carregadas aos poucos.
+- [x] Luz pré-calculada.
+
+Ficou de fora: cavernas e paredes verticais no terreno, LOD do terreno e mais de
+4 camadas; vento e LOD na vegetação; edição de um trecho dentro da cena
+principal (cada um é uma cena aberta à parte), trechos nos salvamentos e barra
+de progresso; lightmap em modelos 3D e na vegetação, sondas de luz para objetos
+móveis, denoiser e cálculo na GPU.
 
 ### Fase 5: 2D
 

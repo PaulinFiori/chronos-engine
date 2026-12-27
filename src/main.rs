@@ -13,9 +13,11 @@ mod editor;
 mod entrada;
 mod exportar;
 mod fisica;
+mod guardados;
 mod inicio;
 mod jogo;
 mod logica;
+mod luz;
 mod mcp;
 mod navegacao;
 mod opcoes;
@@ -25,9 +27,12 @@ mod projeto;
 mod registro;
 mod salvar;
 mod scripts;
+mod terreno;
 #[cfg(test)]
 mod testes_menus;
+mod trechos;
 mod ui;
+mod vegetacao;
 mod vibracao;
 mod vigia;
 mod visual;
@@ -48,13 +53,17 @@ use editor::EditorPlugin;
 use fisica::FisicaPlugin;
 use inicio::Comando;
 use jogo::{Jogo, JogoPlugin};
+use luz::LuzPlugin;
 use mcp::McpPlugin;
 use navegacao::NavegacaoPlugin;
 use opcoes::OpcoesPlugin;
 use particulas::ParticulasPlugin;
 use projeto::Projeto;
 use registro::RegistroPlugin;
+use terreno::TerrenoPlugin;
+use trechos::TrechosPlugin;
 use ui::InterfacePlugin;
+use vegetacao::VegetacaoPlugin;
 use vigia::VigiaPlugin;
 use visual::VisualPlugin;
 
@@ -148,7 +157,9 @@ fn rodar() {
             RegistroPlugin,
             OpcoesPlugin { janela: e_jogo },
             VisualPlugin,
-        ));
+        ))
+        // O mundo: o Bevy aceita no máximo 15 plugins por vez.
+        .add_plugins((TerrenoPlugin, VegetacaoPlugin, TrechosPlugin, LuzPlugin));
     if e_jogo {
         app.add_systems(Update, (comecar_o_jogo, medir_a_vista, sair_do_jogo));
     } else {

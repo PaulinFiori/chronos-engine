@@ -23,7 +23,10 @@ pub struct Contexto<'a> {
 }
 
 /// As que alteram, e se excluem ou substituem algo.
-const QUE_ALTERAM: [(&str, bool); 14] = [
+const QUE_ALTERAM: [(&str, bool); 17] = [
+    ("editar_terreno", true),
+    ("editar_vegetacao", true),
+    ("calcular_luz", true),
     ("configurar_projeto", true),
     ("criar_objeto", false),
     ("mudar_objeto", true),
@@ -242,6 +245,43 @@ pub fn lista() -> Vec<Value> {
                 "carregamento": { "type": "object", "description": "tela entre cenas: {ligada, cor: [r,g,b], imagem, texto, minimo}" },
                 "navegacao": { "type": "object", "description": "medidas da área navegável" },
                 "colisores_de_modelos": { "type": "object" },
+            }),
+        ),
+        ferramenta(
+            "editar_terreno",
+            "Esculpe e pinta um objeto Terreno (crie antes com criar_objeto). Sem mudanças, só \
+             informa e mede. x e z são do mundo. Um passo do desfazer.",
+            json!({
+                "id": inteiro("o objeto Terreno"),
+                "tamanho": { "type": "number", "description": "lado em metros" },
+                "resolucao": inteiro("vértices por lado: 65, 129, 257 ou 513"),
+                "camadas": { "type": "array", "description": "a lista inteira, até 4: [{textura, cor: [r,g,b], metros}]" },
+                "gerar": { "type": "object", "description": "troca o relevo por morros: {semente, altura, largura}" },
+                "pinceladas": { "type": "array", "description": "em ordem: [{modo: elevar|baixar|suavizar|nivelar|pintar, x, z, raio, forca (metros em elevar e baixar; 0 a 1 nos outros), altura (nivelar), camada (pintar, de 0)}]" },
+                "medir": { "type": "array", "description": "pontos [[x,z]] cuja altura responder" },
+            }),
+        ),
+        ferramenta(
+            "editar_vegetacao",
+            "Planta e arranca mudas num objeto Vegetação, sobre o terreno. Um passo do desfazer. \
+             Para espalhar prefabs como objetos, use criar_objeto.",
+            json!({
+                "id": inteiro("o objeto Vegetação"),
+                "especies": { "type": "array", "description": "a lista inteira: [{nome, modelo, forma: Placas|Cone|Caixa|Esfera|Cilindro, tamanho: [l,a], cor: [r,g,b], material, escala: [de,ate], colisor, distancia, sombra}]" },
+                "limpar": booleano("arranca tudo antes"),
+                "arrancar": { "type": "array", "description": "[{x, z, raio}]" },
+                "plantar": { "type": "array", "description": "[{x, z, raio, densidade (mudas por m²), especies: [índices], semente}]" },
+            }),
+        ),
+        ferramenta(
+            "calcular_luz",
+            "Calcula a luz indireta dos objetos parados da cena aberta (ou apaga). Roda em \
+             segundo plano; acompanhe em `estado`, no campo luz. Não entra no desfazer.",
+            json!({
+                "apagar": booleano("apaga o cálculo em vez de fazer"),
+                "pontos_por_metro": { "type": "number" },
+                "amostras": inteiro("raios por ponto"),
+                "rebotes": inteiro("de 0 a 6"),
             }),
         ),
         ferramenta(

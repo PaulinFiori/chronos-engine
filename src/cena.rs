@@ -151,6 +151,23 @@ pub enum Tipo {
         lux: f32,
     },
     Camera,
+    /// Campo de alturas pintável, de um arquivo em `terrenos/`.
+    Terreno {
+        arquivo: String,
+    },
+    /// Plantas e pedras pintadas, de um arquivo em `vegetacao/`.
+    Vegetacao {
+        arquivo: String,
+    },
+    /// Carrega os objetos de outra cena quando o alvo chega perto
+    /// (`trechos.rs`).
+    Trecho {
+        cena: String,
+        raio: f32,
+        /// Nome do objeto seguido; vazio é a câmera.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        alvo: String,
+    },
     /// Só um ponto no mundo, para agrupar outros objetos.
     Vazio,
     LuzPontual {
@@ -920,6 +937,17 @@ pub fn carregar_gltf(servidor: &AssetServer, arquivo: &str) -> Handle<bevy::gltf
         .load(PathBuf::from(arquivo))
 }
 
+/// A cena 0 de um modelo, sem as câmeras e luzes dele.
+pub fn carregar_cena_do_modelo(
+    servidor: &AssetServer,
+    arquivo: &str,
+) -> Handle<bevy::world_serialization::WorldAsset> {
+    servidor
+        .load_builder()
+        .with_settings(ajustar_gltf)
+        .load(GltfAssetLabel::Scene(0).from_asset(PathBuf::from(arquivo)))
+}
+
 /// Cria ou atualiza malha, material e luz quando o `Tipo` ou o material mudam.
 /// Assim o editor só precisa alterar os componentes.
 #[allow(clippy::too_many_arguments)]
@@ -1002,7 +1030,7 @@ fn aplicar_tipo(
                     .as_mut()?
                     .carregar(&projeto.raiz, arquivo, e_cor, imagens.as_mut()?)
             };
-            let base = padrao(&dados, &mut textura);
+            let base = material_padrao(&dados, &mut textura);
             let shader = (!dados.shader.is_empty())
                 .then(|| {
                     shaders
@@ -1037,27 +1065,25 @@ fn aplicar_tipo(
                 if tipo.is_changed()
                     && let Some(servidor) = &servidor
                 {
-                    let cena = servidor
-                        .load_builder()
-                        .with_settings(ajustar_gltf)
-                        .load(GltfAssetLabel::Scene(0).from_asset(PathBuf::from(arquivo)));
+                    let cena = carregar_cena_do_modelo(servidor, arquivo);
                     entidade.insert((WorldAssetRoot(cena), Visibility::default()));
                 }
                 &mut entidade
             }
-            Tipo::Plano { tamanho, .. } => entidade.insert(Mesh3d(meshes.add(com_tangentes(
+            Tipo::Plano { tamanho, .. } => entidade.insert(Mesh3d(meshes.add(da_forma(
+                &tipo,
                 Plane3d::default().mesh().size(tamanho, tamanho),
             )))),
             Tipo::Capsula {
                 raio, comprimento, ..
             } => entidade.insert(Mesh3d(
-                meshes.add(com_tangentes(Capsule3d::new(raio, comprimento))),
+                meshes.add(da_forma(&tipo, Capsule3d::new(raio, comprimento))),
             )),
             Tipo::Caixa {
                 tamanho: (x, y, z), ..
-            } => entidade.insert(Mesh3d(meshes.add(com_tangentes(Cuboid::new(x, y, z))))),
+            } => entidade.insert(Mesh3d(meshes.add(da_forma(&tipo, Cuboid::new(x, y, z))))),
             Tipo::Esfera { raio, .. } => entidade.insert(Mesh3d(
-                meshes.add(com_tangentes(Sphere::new(raio).mesh().uv(48, 24))),
+                meshes.add(da_forma(&tipo, Sphere::new(raio).mesh().uv(48, 24))),
             )),
             Tipo::Sol { lux } => entidade.insert((
                 DirectionalLight {
@@ -1075,8 +1101,11 @@ fn aplicar_tipo(
                 .build(),
             )),
             Tipo::Camera => entidade.insert(Camera3d::default()),
-            // A interface é desenhada por `ui.rs`.
-            Tipo::Vazio
+            // A malha vem de `terreno.rs`, e a interface, de `ui.rs`.
+            Tipo::Terreno { .. }
+            | Tipo::Vegetacao { .. }
+            | Tipo::Trecho { .. }
+            | Tipo::Vazio
             | Tipo::Canvas { .. }
             | Tipo::Imagem { .. }
             | Tipo::Texto { .. }
@@ -1111,9 +1140,11 @@ fn aplicar_tipo(
     }
 }
 
-/// Malha com tangentes, que o mapa de relevo precisa.
-fn com_tangentes(forma: impl Into<Mesh>) -> Mesh {
+/// A malha de uma forma, com tangentes (para o mapa de relevo) e o segundo UV
+/// (para a luz pré-calculada).
+fn da_forma(tipo: &Tipo, forma: impl Into<Mesh>) -> Mesh {
     let mut malha: Mesh = forma.into();
+    crate::luz::com_uv2(&mut malha, tipo);
     if let Err(erro) = malha.generate_tangents() {
         warn!("tangentes: {erro}");
     }
@@ -1121,7 +1152,7 @@ fn com_tangentes(forma: impl Into<Mesh>) -> Mesh {
 }
 
 /// O material do Bevy feito dos dados do arquivo.
-fn padrao(
+pub fn material_padrao(
     m: &Material,
     textura: &mut impl FnMut(&str, bool) -> Option<Handle<Image>>,
 ) -> StandardMaterial {

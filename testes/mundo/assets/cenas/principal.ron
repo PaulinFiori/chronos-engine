@@ -1,0 +1,58 @@
+(
+    objetos: [
+        (
+            nome: "Terreno",
+            posicao: (0.0, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            tipo: Terreno(arquivo: "terrenos/vale.ron"),
+            fisica: Some((colisores: [(forma: Malha(convexa: false))])),
+        ),
+        (
+            nome: "Vegetação",
+            posicao: (0.0, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            tipo: Vegetacao(arquivo: "vegetacao/vale.ron"),
+            fisica: Some((colisores: [(forma: Malha(convexa: false))])),
+        ),
+        (
+            nome: "Casa",
+            posicao: (-5.0, 1.5, -4.0),
+            rotacao: (0.0, 25.0, 0.0),
+            tipo: Caixa(tamanho: (4.0, 3.0, 3.0), cor: (200, 180, 150)),
+            fisica: Some((colisores: [(forma: Caixa(tamanho: (4.0, 3.0, 3.0)))])),
+        ),
+        (
+            nome: "Andarilho",
+            posicao: (-2.0, 0.9, 9.0),
+            rotacao: (0.0, 0.0, 0.0),
+            tipo: Capsula(raio: 0.4, comprimento: 1.0, cor: (240, 190, 40)),
+            navegacao: Some((agente: Some((destino: Patrulha, patrulha: ["Ponto A", "Ponto B"], velocidade: 2.0, espera: 1.0)))),
+        ),
+        (nome: "Ponto A", posicao: (-2.0, 0.9, 9.0), rotacao: (0.0, 0.0, 0.0), tipo: Vazio),
+        (nome: "Ponto B", posicao: (9.0, 0.9, 5.0), rotacao: (0.0, 0.0, 0.0), tipo: Vazio),
+        (
+            nome: "Vila",
+            posicao: (10.0, 0.0, 2.0),
+            rotacao: (0.0, 0.0, 0.0),
+            tipo: Trecho(cena: "cenas/vila.ron", raio: 6.0, alvo: "Andarilho"),
+        ),
+        (
+            nome: "Sol",
+            posicao: (4.0, 8.0, 4.0),
+            rotacao: (-42.0, 35.0, 0.0),
+            tipo: Sol(lux: 9000.0),
+            visual: Some((sombra: Some((distancia: 90.0)))),
+        ),
+        (
+            nome: "Camera",
+            posicao: (0.0, 6.0, 20.0),
+            rotacao: (-12.0, 0.0, 0.0),
+            tipo: Camera,
+            visual: Some((
+                ceu: Some((fundo: Degrade(alto: (70, 125, 205), horizonte: (190, 210, 232), chao: (90, 84, 72)), luz: 0.8)),
+                neblina: Some((cor: (190, 210, 232), queda: Linear(inicio: 35.0, fim: 110.0))),
+                qualidade: Some((resolucao: 4096)),
+            )),
+        ),
+    ],
+)

@@ -2,6 +2,8 @@
 //! cada chamada vira um passo do desfazer. Tudo é conferido antes de mudar
 //! qualquer coisa.
 
+mod cenario;
+
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -79,6 +81,9 @@ pub fn executar(world: &mut World, nome: &str, argumentos: &Value) -> Result<Val
         "abrir_cena" => abrir_cena(world, argumentos),
         "salvar_cena" => salvar_cena(world, argumentos),
         "configurar_projeto" => configurar_projeto(world, argumentos),
+        "editar_terreno" => cenario::editar_terreno(world, argumentos),
+        "editar_vegetacao" => cenario::editar_vegetacao(world, argumentos),
+        "calcular_luz" => cenario::calcular_luz(world, argumentos),
         _ => Err(format!("ferramenta desconhecida: {nome}")),
     }
 }
@@ -224,6 +229,20 @@ fn conferir_tipo(projeto: &Projeto, tipo: &Tipo) -> Result<(), String> {
         } => positivos(&[*x, *y, *z], "Caixa"),
         Tipo::Esfera { raio, .. } => positivos(&[*raio], "Esfera"),
         Tipo::Modelo { arquivo } => existente(projeto, arquivo, Item::Modelo).map(drop),
+        // Sem arquivo, o editor cria um novo.
+        Tipo::Terreno { arquivo } if !arquivo.is_empty() => {
+            existente(projeto, arquivo, Item::Terreno).map(drop)
+        }
+        Tipo::Vegetacao { arquivo } if !arquivo.is_empty() => {
+            existente(projeto, arquivo, Item::Vegetacao).map(drop)
+        }
+        Tipo::Trecho { cena, raio, .. } => {
+            positivos(&[*raio], "Trecho")?;
+            match cena.is_empty() {
+                true => Ok(()),
+                false => existente(projeto, cena, Item::Cena).map(drop),
+            }
+        }
         Tipo::Canvas { largura, altura } => positivos(&[*largura, *altura], "Canvas"),
         Tipo::Imagem {
             arquivo,

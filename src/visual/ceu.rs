@@ -72,13 +72,17 @@ fn panorama(arquivo: &str, projeto: &Projeto) -> Result<Rgb32FImage, String> {
     Ok(rgb)
 }
 
-/// O cubo de seis faces, em luz linear.
-pub(super) fn cubo(fundo: &Fundo, projeto: &Projeto) -> Result<Image, String> {
+/// A cor do céu em cada direção, em luz linear.
+pub(super) fn radiancia(
+    fundo: &Fundo,
+    projeto: &Projeto,
+) -> Result<Box<dyn Fn(Vec3) -> Vec3 + Send + Sync>, String> {
     let imagem = match fundo {
         Fundo::Imagem(arquivo) => Some(panorama(arquivo, projeto)?),
         _ => None,
     };
-    let na_direcao = |d: Vec3| match fundo {
+    let fundo = fundo.clone();
+    Ok(Box::new(move |d: Vec3| match &fundo {
         Fundo::Cor(c) => linear(*c),
         Fundo::Degrade {
             alto,
@@ -91,7 +95,12 @@ pub(super) fn cubo(fundo: &Fundo, projeto: &Projeto) -> Result<Image, String> {
             linear(*horizonte).lerp(linear(outra), t)
         }
         Fundo::Imagem(_) => imagem.as_ref().map_or(Vec3::ZERO, |i| do_panorama(i, d)),
-    };
+    }))
+}
+
+/// O cubo de seis faces, em luz linear.
+pub(super) fn cubo(fundo: &Fundo, projeto: &Projeto) -> Result<Image, String> {
+    let na_direcao = radiancia(fundo, projeto)?;
     let mut dados = Vec::with_capacity((LADO * LADO * 6 * 8) as usize);
     for face in 0..6 {
         for y in 0..LADO {

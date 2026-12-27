@@ -5,6 +5,7 @@
 pub mod ceu;
 pub mod shader;
 pub mod texturas;
+pub use texturas::Texturas;
 
 use std::time::SystemTime;
 
@@ -570,7 +571,7 @@ fn aplicar_nas_cameras(
                         environment_map: imagem.clone(),
                         intensity: CEU * c.luz,
                         rotation: rotacao,
-                        affects_lightmapped_mesh_diffuse: true,
+                        affects_lightmapped_mesh_diffuse: false,
                     });
                 } else {
                     alvo.remove::<(GeneratedEnvironmentMapLight, EnvironmentMapLight)>();
@@ -584,7 +585,8 @@ fn aplicar_nas_cameras(
             Some(a) => alvo.insert(AmbientLight {
                 color: cor(a.cor),
                 brightness: AMBIENTE * a.intensidade,
-                ..default()
+                // Onde há lightmap, o ambiente já está nele.
+                affects_lightmapped_meshes: false,
             }),
             None => alvo.remove::<AmbientLight>(),
         };
@@ -680,6 +682,29 @@ impl Plugin for VisualPlugin {
             .add_plugins(shader::ShaderPlugin)
             .add_systems(Update, aplicar_nas_cameras);
     }
+}
+
+/// A luz que vem de fora numa direção, para o cálculo da luz indireta: o céu
+/// que ilumina e a luz ambiente, como a câmera os aplica.
+pub fn luz_do_ceu(
+    visual: Option<&Visual>,
+    projeto: &Projeto,
+) -> Result<Box<dyn Fn(Vec3) -> Vec3 + Send + Sync>, String> {
+    let ambiente = visual.and_then(|v| v.ambiente.as_ref());
+    let ambiente = match ambiente {
+        Some(a) => {
+            let c = cor(a.cor).to_linear();
+            Vec3::new(c.red, c.green, c.blue) * AMBIENTE * a.intensidade
+        }
+        None => Vec3::splat(AMBIENTE),
+    };
+    let Some(c) = visual.and_then(|v| v.ceu.as_ref()).filter(|c| c.luz > 0.0) else {
+        return Ok(Box::new(move |_| ambiente));
+    };
+    let ceu = ceu::radiancia(&c.fundo, projeto)?;
+    let giro = Quat::from_rotation_y(c.giro.to_radians()).inverse();
+    let forca = CEU * c.luz;
+    Ok(Box::new(move |d| ambiente + ceu(giro * d) * forca))
 }
 
 #[cfg(test)]

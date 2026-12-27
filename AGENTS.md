@@ -55,6 +55,14 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/visual/ceu.rs` | Panorama, degradê ou cor transformados em cubo |
 | `src/visual/texturas.rs` | Imagens dos materiais, com repetição e mipmaps |
 | `src/visual/shader.rs` | Shaders do projeto: conferência, encaixe no PBR e exemplos |
+| `src/terreno.rs` | Terreno: relevo, pincéis, camadas, malha; `desenho.rs` mistura as texturas |
+| `src/vegetacao.rs` | Vegetação: espécies e mudas; `desenho.rs` desenha |
+| `src/guardados.rs` | Arquivos de terreno e vegetação na memória |
+| `src/trechos.rs` | Fases carregadas aos poucos (`Tipo::Trecho`) |
+| `src/luz.rs` | Luz pré-calculada: junta a cena, grava e aplica o atlas |
+| `src/luz/assar.rs` | O cálculo na CPU: raios, rebotes e atlas |
+| `src/editor/pincel.rs` | Pincéis do terreno, da vegetação e de prefabs |
+| `src/mcp/escrita/cenario.rs` | `editar_terreno`, `editar_vegetacao`, `calcular_luz` |
 | `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, desenho e bloom |
 | `src/particulas/forma.rs` | Formas de emissão |
 | `src/audio.rs` | `Audio` (Fonte de áudio), grupos, mixer, som 3D, transições e os sons do Play |
@@ -142,6 +150,9 @@ assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
 assets/imagens/*.png      imagens da interface, texturas e céu (também `.hdr`)
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
+assets/terrenos/*.ron     relevo e camadas de um Terreno
+assets/vegetacao/*.ron    espécies e mudas de uma Vegetação
+assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
 assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada,
                           scripts globais, eventos declarados e versão do editor
@@ -157,6 +168,9 @@ testes/menus              menu, opções, pausa, salvar, carregar e sair, sem
 testes/navegacao          inimigo que patrulha, persegue e investiga por script
 testes/agentes            agentes sem script: patrulha, perseguição, obstáculo
                           móvel, lama com custo, salto e dois tamanhos
+testes/mundo              terreno, vegetação, trecho e luz pré-calculada, sem
+                          script (Play e ande com a câmera parada: o trecho
+                          segue o objeto "Andarilho")
 testes/audio              mixer, som 3D, transições e voz abaixando a música,
                           sem script
 testes/brilho             bloom, folha de quadros, curvas, formas, rastro e
@@ -570,6 +584,48 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 - Texturas são lidas por `texturas.rs`, não pelo `AssetServer` (mipmaps,
   repetição e sRGB só na cor).
 
+## Terreno e vegetação
+
+- `Tipo::Terreno(arquivo)` e `Tipo::Vegetacao(arquivo)`; os dados ficam no
+  arquivo, não na cena. Com `arquivo` vazio o editor cria um. Duas cópias do
+  objeto dividem o arquivo.
+- Relevo: quadrado centrado no objeto, `resolucao` 65, 129, 257 ou 513, até 4
+  camadas com pesos por vértice. Não faz caverna nem parede vertical. Giro em
+  volta de X ou Z funciona para desenhar, mas os pincéis supõem o terreno em pé.
+- Vegetação: até 20000 mudas por objeto; espécie é um modelo ou uma forma
+  simples. `colisor` faz um tronco; `distancia` some de longe. Sem vento.
+- Pincéis no Inspetor do objeto: botão esquerdo pinta, Shift inverte, Esc sai.
+  Cada traço é um passo do desfazer e grava o arquivo. O pincel "Objetos"
+  espalha um prefab como objetos comuns.
+- Terreno e troncos entram na física (malha) e na navegação.
+- `CHRONOS_PINCEL=elevar|pintar|plantar|objetos` escolhe o pincel nas capturas.
+
+## Trechos (fases carregadas aos poucos)
+
+- `Tipo::Trecho(cena, raio, alvo)`: no Play, os objetos de `cena` entram quando o
+  alvo (nome de objeto; vazio é a câmera) chega a `raio` metros no plano, e
+  saem a `raio * 1.15`. Posições relativas à posição do Trecho (sem giro nem
+  escala). Câmera, Sol e outros Trechos da cena carregada são ignorados.
+- O arquivo é lido em outra thread; entram 100 objetos por passo (no primeiro
+  passo do Play, todos). Nome repetido ganha número. O que é destruído não volta
+  enquanto durar o Play; o resto volta como no arquivo.
+- Não entram nos salvamentos, não mostram prévia no editor e não têm luz
+  pré-calculada. Modelos e imagens são carregados na primeira entrada.
+
+## Luz pré-calculada
+
+- Só a luz indireta (céu, ambiente e rebatida) vai para o atlas; Sol, lâmpadas
+  e sombras continuam em tempo real. Calcula-se no Inspetor da câmera, com o
+  jogo parado, numa thread à parte.
+- Recebem luz: formas e terreno sem script, animação, agente ou Rigidbody
+  móvel. Modelos só fazem sombra e rebatem (não têm o segundo UV).
+  Vegetação não participa.
+- Cada entrada guarda uma chave (transformação, forma, relevo): objeto mudado
+  perde o lightmap e o editor avisa. Mudar o Sol, o céu ou outro objeto não é
+  percebido: calcule de novo.
+- Onde há lightmap, a luz ambiente e a difusa do céu são desligadas (já estão
+  nele). Atlas de até 4096 x 4096; até 1024 pontos por lado de um objeto.
+
 ## Física
 
 - Um campo só na cena, `fisica: Some((...))`, com tudo do objeto.
@@ -672,7 +728,8 @@ Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
 
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
 `escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena`,
-`salvar_cena` e `configurar_projeto`.
+`salvar_cena`, `configurar_projeto`, `editar_terreno`,
+`editar_vegetacao` e `calcular_luz` (este não entra no desfazer).
 
 Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
 
@@ -960,6 +1017,15 @@ fn ao_chegar(obj) { obj }         // também é um evento da aba Eventos
 Sem script, a aba **Eventos** tem as ações "Andar até", "Patrulhar" e "Parar de
 andar".
 
+### Trechos
+
+```rhai
+carregar_trecho("Vila");      // entra mesmo longe (nome do objeto Trecho)
+descarregar_trecho("Vila");   // sai mesmo perto; vale até o Parar
+```
+
+A altura do terreno num ponto sai do `raio()` para baixo.
+
 ### Eventos
 
 Ligue na aba **Eventos** (dois cliques no evento) ou por script. A função que
@@ -1098,7 +1164,7 @@ Junto dele: `CHRONOS_CLICAR=Jogar,Pausar` (clica nesses elementos, um a cada
 transição ou caixa), `CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
 `CHRONOS_DOBRAR=5` (dobra o bloco da linha), `CHRONOS_BUSCAR=obj` (busca nos arquivos), `CHRONOS_AJUDA=raio` (F1),
 `CHRONOS_JANELA=configuracoes` (ou `mcp`), `CHRONOS_MCP=41737` (abre com o MCP
-ligado nessa porta), `CHRONOS_FERRAMENTA=escalar` (ou
+ligado nessa porta), `CHRONOS_PINCEL=pintar`, `CHRONOS_LUZ=1` (calcula a luz), `CHRONOS_FERRAMENTA=escalar` (ou
 `mover`, `girar`), `CHRONOS_TEMA=claro` (ou `escuro`; vale também no Hub). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro
 arquivo.

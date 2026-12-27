@@ -1,5 +1,6 @@
 //! Arquivos do projeto (pasta `assets/`): criar, listar, ler e excluir.
 
+use crate::guardados::Dados as _;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -61,6 +62,8 @@ pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
         "modelos",
         "imagens",
         "shaders",
+        "terrenos",
+        "vegetacao",
     ] {
         fs::create_dir_all(assets.join(sub)).map_err(erro)?;
     }
@@ -90,6 +93,8 @@ pub enum Item {
     Modelo,
     Imagem,
     Shader,
+    Terreno,
+    Vegetacao,
 }
 
 impl Item {
@@ -104,13 +109,17 @@ impl Item {
             Self::Modelo => "Modelo",
             Self::Imagem => "Imagem",
             Self::Shader => "Shader",
+            Self::Terreno => "Terreno",
+            Self::Vegetacao => "Vegetação",
         }
     }
 
     fn extensao(self) -> Option<&'static str> {
         match self {
             Self::Pasta => None,
-            Self::Cena | Self::Material | Self::Prefab => Some("ron"),
+            Self::Cena | Self::Material | Self::Prefab | Self::Terreno | Self::Vegetacao => {
+                Some("ron")
+            }
             Self::Script => Some("rhai"),
             Self::Audio => Some("ogg"),
             Self::Modelo => Some("glb"),
@@ -128,6 +137,8 @@ impl Item {
             }
             Self::Script => SCRIPT_NOVO,
             Self::Shader => SHADER_NOVO,
+            // Nasce ao criar o objeto, e não por aqui.
+            Self::Terreno | Self::Vegetacao => "",
         }
     }
 
@@ -145,6 +156,8 @@ impl Item {
             "png" | "hdr" => Some(Self::Imagem),
             "wgsl" => Some(Self::Shader),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
+            "ron" if crate::terreno::Relevo::ler(caminho).is_ok() => Some(Self::Terreno),
+            "ron" if crate::vegetacao::Plantio::ler(caminho).is_ok() => Some(Self::Vegetacao),
             "ron" if e_prefab(caminho) => Some(Self::Prefab),
             "ron" => Some(Self::Cena),
             _ => None,

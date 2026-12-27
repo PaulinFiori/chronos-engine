@@ -4,7 +4,12 @@
 use bevy::{asset::RecursiveDependencyLoadState, world_serialization::WorldAssetRoot};
 use bevy::{ecs::system::SystemParam, math::Affine3A, mesh::PrimitiveTopology, prelude::*};
 
-use crate::cena::NaCena;
+use crate::{
+    cena::{NaCena, Tipo},
+    projeto::Projeto,
+    terreno::Relevos,
+    vegetacao::Plantios,
+};
 
 #[derive(Default)]
 pub struct Triangulos {
@@ -27,9 +32,28 @@ pub struct Malhas<'w, 's> {
     malhas: Option<Res<'w, Assets<Mesh>>>,
     raizes: Query<'w, 's, &'static WorldAssetRoot>,
     servidor: Option<Res<'w, AssetServer>>,
+    relevos: Option<Res<'w, Relevos>>,
+    plantios: Option<Res<'w, Plantios>>,
+    projeto: Option<Res<'w, Projeto>>,
 }
 
 impl Malhas<'_, '_> {
+    /// Os triângulos do que vem de um arquivo de dados (terreno e
+    /// vegetação), sem a escala do objeto.
+    pub fn dos_dados(&self, tipo: &Tipo) -> Option<Triangulos> {
+        let raiz = &self.projeto.as_ref()?.raiz;
+        let triangulos = match tipo {
+            Tipo::Terreno { arquivo } => {
+                self.relevos.as_ref()?.obter(raiz, arquivo)?.0.triangulos()
+            }
+            Tipo::Vegetacao { arquivo } => {
+                self.plantios.as_ref()?.obter(raiz, arquivo)?.0.triangulos()
+            }
+            _ => return None,
+        };
+        (!triangulos.indices.is_empty()).then_some(triangulos)
+    }
+
     pub fn do_modelo(&self, objeto: Entity) -> Modelo {
         match self.partes_do_modelo(objeto) {
             Ok(partes) => Modelo::Pronto(Triangulos::juntos(&partes)),

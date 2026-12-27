@@ -21,6 +21,7 @@ use crate::{
     fisica::{Colisor, Fisica, Forma, Malhas, Modelo, TipoDeCorpo, Triangulos, juntar},
     jogo::{FimDoPasso, Jogo, PassoDoJogo},
     scripts::Scripts,
+    trechos::Trechos,
 };
 
 /// O inimigo que a área navegável considera, no `projeto.ron`.
@@ -165,11 +166,20 @@ pub fn reunir(objetos: &Objetos, malhas: &Malhas) -> Option<Triangulos> {
         for colisor in fisica.colisores.iter().filter(|c| !c.gatilho) {
             let mut parte = Triangulos::default();
             let de_malha = matches!(colisor.forma, Forma::Malha { .. } | Forma::Decomposta);
-            if de_malha && matches!(tipo, Tipo::Modelo { .. }) {
-                match malhas.do_modelo(entidade) {
-                    Modelo::Carregando => return None,
-                    Modelo::Vazio => continue,
-                    Modelo::Pronto(modelo) => parte = modelo,
+            let de_dados =
+                de_malha && matches!(tipo, Tipo::Terreno { .. } | Tipo::Vegetacao { .. });
+            if de_dados || de_malha && matches!(tipo, Tipo::Modelo { .. }) {
+                if de_dados {
+                    let Some(triangulos) = malhas.dos_dados(tipo) else {
+                        continue;
+                    };
+                    parte = triangulos;
+                } else {
+                    match malhas.do_modelo(entidade) {
+                        Modelo::Carregando => return None,
+                        Modelo::Vazio => continue,
+                        Modelo::Pronto(modelo) => parte = modelo,
+                    }
                 }
                 for v in &mut parte.vertices {
                     *v *= transform.scale;
@@ -246,14 +256,17 @@ fn preparar(
     malhas: Malhas,
     config: Option<Res<ConfigDoProjeto>>,
     mut atual: ResMut<MapaAtual>,
-    mut feito: Local<Option<u32>>,
+    trechos: Option<Res<Trechos>>,
+    mut feito: Local<Option<(u32, u32)>>,
 ) {
     if !jogo.rodando() {
         *feito = None;
         return;
     }
     // No começo, sempre: entre um Play e outro a cena pode ter mudado.
-    if (!jogo.comecando() && *feito == Some(jogo.cenas_trocadas)) || objetos.is_empty() {
+    // Um trecho que entra ou sai muda o chão.
+    let momento = (jogo.cenas_trocadas, trechos.map_or(0, |t| t.versao));
+    if (!jogo.comecando() && *feito == Some(momento)) || objetos.is_empty() {
         return;
     }
     let Some(geometria) = reunir(&objetos, &malhas) else {
@@ -263,7 +276,7 @@ fn preparar(
     let mapa = Arc::new(Mapa::novo(geometria, config));
     atual.0 = Some(mapa.clone());
     scripts.definir_mapa(mapa);
-    *feito = Some(jogo.cenas_trocadas);
+    *feito = Some(momento);
 }
 
 /// Os agentes andam depois dos scripts e antes da física.
@@ -279,7 +292,9 @@ impl Plugin for NavegacaoPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    preparar.before(PassoDoJogo),
+                    preparar
+                        .before(PassoDoJogo)
+                        .after(crate::trechos::atualizar),
                     agente::mover
                         .in_set(PassoDosAgentes)
                         .after(PassoDoJogo)

@@ -1211,3 +1211,63 @@ fn colisor_em_partes_vai_e_volta_no_arquivo() {
     let texto = ron::to_string(&colisor).unwrap();
     assert_eq!(ron::from_str::<Colisor>(&texto).unwrap(), colisor);
 }
+
+#[test]
+fn o_terreno_e_os_troncos_seguram_os_corpos() {
+    use crate::{
+        guardados::Dados,
+        terreno::{Pincel, Relevo, Relevos},
+        vegetacao::{Especie, Muda, Plantio, Plantios},
+    };
+
+    let mut app = app("terreno");
+    app.init_resource::<Relevos>().init_resource::<Plantios>();
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    let mut relevo = Relevo::novo(32.0, 65);
+    relevo.pincelar(Pincel::Elevar, Vec2::ZERO, 10.0, 3.0);
+    let plantio = Plantio {
+        especies: vec![Especie {
+            colisor: 1.0,
+            tamanho: (1.0, 2.0),
+            ..default()
+        }],
+        mudas: vec![Muda(0, 8.0, 0.0, 8.0, 0.0, 1.0)],
+    };
+    std::fs::write(raiz.join("relevo.ron"), relevo.texto().unwrap()).unwrap();
+    std::fs::write(raiz.join("plantio.ron"), plantio.texto().unwrap()).unwrap();
+    for (nome, tipo) in [
+        (
+            "Terreno",
+            Tipo::Terreno {
+                arquivo: "relevo.ron".into(),
+            },
+        ),
+        (
+            "Vegetação",
+            Tipo::Vegetacao {
+                arquivo: "plantio.ron".into(),
+            },
+        ),
+    ] {
+        let fisica = com_colisor(&tipo, None);
+        objeto(&mut app, nome, Vec3::ZERO, tipo, fisica);
+    }
+    let morro = cubo(&mut app, "No morro", Vec3::Y * 8.0, Some(Corpo::default()));
+    let tronco = cubo(
+        &mut app,
+        "No tronco",
+        Vec3::new(8.0, 6.0, 8.0),
+        Some(Corpo::default()),
+    );
+    jogar(&mut app, 240);
+    assert!(
+        (posicao(&app, morro).y - 3.5).abs() < 0.15,
+        "{}",
+        posicao(&app, morro)
+    );
+    assert!(
+        (posicao(&app, tronco).y - 2.5).abs() < 0.15,
+        "{}",
+        posicao(&app, tronco)
+    );
+}

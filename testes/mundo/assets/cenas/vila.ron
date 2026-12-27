@@ -1,0 +1,11 @@
+(
+    objetos: [
+        (nome: "Cabana", posicao: (-2.0, 0.9, -1.0), rotacao: (0.0, 20.0, 0.0),
+         tipo: Caixa(tamanho: (2.0, 2.0, 2.0), cor: (190, 90, 60)), fisica: Some((colisores: [(forma: Caixa(tamanho: (2.0, 2.0, 2.0)))]))),
+        (nome: "Celeiro", posicao: (2.0, 1.3, -2.0), rotacao: (0.0, -15.0, 0.0),
+         tipo: Caixa(tamanho: (2.5, 2.8, 2.0), cor: (170, 60, 50)), fisica: Some((colisores: [(forma: Caixa(tamanho: (2.5, 2.8, 2.0)))]))),
+        (nome: "Poço", posicao: (0.0, 0.3, 2.0), rotacao: (0.0, 0.0, 0.0),
+         tipo: Caixa(tamanho: (1.0, 0.8, 1.0), cor: (150, 150, 160)), fisica: Some((colisores: [(forma: Caixa(tamanho: (1.0, 0.8, 1.0)))]))),
+        (nome: "Camera", posicao: (0.0, 3.0, 10.0), rotacao: (0.0, 0.0, 0.0), tipo: Camera),
+    ],
+)

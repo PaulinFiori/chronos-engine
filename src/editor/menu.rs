@@ -181,6 +181,11 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                         criar(ui, nome, nome, s);
                     }
                 });
+                ui.menu_button("Mundo", |ui| {
+                    criar(ui, "Terreno", "Terreno", s);
+                    criar(ui, "Vegetação", "Vegetacao", s);
+                    criar(ui, "Trecho (carregado aos poucos)", "Trecho", s);
+                });
                 ui.menu_button("Luz", |ui| {
                     criar(ui, "Direcional", "Sol", s);
                     criar(ui, "Pontual", "Luz pontual", s);

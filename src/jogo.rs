@@ -29,6 +29,7 @@ use crate::{
         Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Interacao, Pedido, Scripts,
         mapa_das_opcoes, para_dynamic,
     },
+    trechos::Trechos,
     vibracao::{self, Vibracoes},
     visual::VisualNoPlay,
 };
@@ -67,6 +68,8 @@ pub struct Jogo {
     pub esperando_modelos: bool,
     /// Conta os `trocar_cena`, para o som recomeçar na cena nova.
     pub cenas_trocadas: u32,
+    /// A cena que um `trocar_cena` pôs no Play; `None` é a aberta no editor.
+    pub cena_do_jogo: Option<String>,
     /// A cena aberta pelo `trocar_cena`, neste Play.
     pub cena_do_play: Option<String>,
     /// O Play acabou de começar.
@@ -91,6 +94,7 @@ impl Default for Jogo {
             quer_sair: false,
             carregando: false,
             cenas_trocadas: 0,
+            cena_do_jogo: None,
             cena_do_play: None,
             esperando_modelos: false,
             comecou: false,
@@ -720,6 +724,7 @@ pub fn despachar(
         config,
         arquivo_da_cena,
         logicas,
+        mut trechos,
     } = extras;
     if passo.0.is_none() {
         return;
@@ -787,6 +792,11 @@ pub fn despachar(
                     }
                 }
                 Pedido::TrocarCena(arquivo) => proxima_cena = Some(arquivo),
+                Pedido::Trecho(nome, dentro) => {
+                    if let Some(trechos) = &mut trechos {
+                        trechos.forcados.insert(nome, dentro);
+                    }
+                }
                 Pedido::Pausar(pausar) => {
                     jogo.pausa_do_jogo = pausar.unwrap_or(!jogo.pausa_do_jogo);
                 }
@@ -1198,6 +1208,10 @@ pub fn despachar(
                 }
                 mundo.recomecar(&mut commands);
                 jogo.cenas_trocadas += 1;
+                jogo.cena_do_jogo = Some(arquivo.clone());
+                if let Some(trechos) = &mut trechos {
+                    trechos.forcados.clear();
+                }
                 jogo.cena_do_play = Some(arquivo.clone());
                 // A cena nova começa andando.
                 jogo.pausa_do_jogo = false;
@@ -1272,6 +1286,7 @@ pub(crate) struct Extras<'w, 's> {
     opcoes: Option<ResMut<'w, Opcoes>>,
     mesa: Option<ResMut<'w, Mesa>>,
     visual: Option<ResMut<'w, VisualNoPlay>>,
+    trechos: Option<ResMut<'w, Trechos>>,
     config: Option<Res<'w, ConfigDoProjeto>>,
     arquivo_da_cena: Option<Res<'w, ArquivoDaCena>>,
     logicas: Query<'w, 's, &'static Logica>,

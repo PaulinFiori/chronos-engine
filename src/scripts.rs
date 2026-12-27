@@ -434,6 +434,8 @@ pub enum Pedido {
     Mixer(Grupo, f32, f32),
     /// `neblina()`, `exposicao()` e os outros ajustes de aparência.
     Visual(crate::visual::Ajuste),
+    /// Força um Trecho a entrar ou sair.
+    Trecho(String, bool),
     Ligar(String, Ligacao),
     Desligar(String, Ligacao),
     /// Chama `funcao` em todos do grupo.
@@ -1110,6 +1112,14 @@ fn registrar_jogo(
     pedido!("pausar_jogo", || Pedido::Pausar(Some(true)));
     pedido!("continuar_jogo", || Pedido::Pausar(Some(false)));
     pedido!("alternar_pausa", || Pedido::Pausar(None));
+    pedido!("carregar_trecho", |nome: &str| Pedido::Trecho(
+        nome.into(),
+        true
+    ));
+    pedido!("descarregar_trecho", |nome: &str| Pedido::Trecho(
+        nome.into(),
+        false
+    ));
     pedido!("sair_do_jogo", || Pedido::Sair);
     pedido!("salvar_jogo", || Pedido::SalvarJogo(0));
     pedido!("salvar_jogo", |n: i64| Pedido::SalvarJogo(espaco(n)));

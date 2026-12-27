@@ -10,6 +10,7 @@ use super::{
     alcas::{self, Arrasto, Ferramenta, Frente},
     arrastar::{self, Solto},
     icones, orientacao,
+    pincel::{self, Pintura},
     selecao::{self, Selecionado},
     tema,
 };
@@ -22,8 +23,10 @@ use crate::{
     fisica::{Malhas, Modelo},
     jogo::Jogo,
     navegacao::{self, Agentes, Mapa, Nav, area_de},
-    projeto::Item,
+    projeto::{Item, Projeto},
     scripts::Scripts,
+    terreno::Relevos,
+    vegetacao::Plantios,
 };
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +178,8 @@ pub fn usar_mouse(
     ferramenta: Ferramenta,
     preferencias: &Preferencias,
     limites: &Query<&Limites>,
+    pintura: &mut Pintura,
+    projeto: &Projeto,
 ) -> Option<Solto> {
     let (camera, global) = camera;
     // Com a interface ampliada, um ponto do egui vale mais que um da janela.
@@ -201,10 +206,40 @@ pub fn usar_mouse(
     }
     *transform_da_camera = controle.transform();
 
+    // Com um pincel escolhido, o botão esquerdo pinta em vez de selecionar.
+    let principal = selecionado.principal();
+    let pintando = editavel && pintura.ativo(objetos, principal);
+    pintura.pincel.mira = None;
+    if let (true, Some(principal)) = (pintando, principal) {
+        let mira = resposta
+            .hover_pos()
+            .or_else(|| resposta.interact_pointer_pos())
+            .and_then(raio)
+            .and_then(|r| pintura.apontar(objetos, principal, projeto, r));
+        pintura.pincel.mira = mira;
+        let (apertado, dt, shift) = ui.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.stable_dt.min(0.05),
+                i.modifiers.shift,
+            )
+        });
+        match mira {
+            Some(ponto) if apertado && resposta.is_pointer_button_down_on() => {
+                pintura.aplicar(objetos, principal, projeto, ponto, dt, shift);
+                ui.ctx().request_repaint();
+            }
+            _ => pintura.soltar(),
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            pintura.pincel.modo = pincel::Modo::Nenhum;
+        }
+    }
+
     if !editavel || !resposta.dragged_by(egui::PointerButton::Primary) {
         alcas::soltar(arrasto);
     }
-    if editavel && resposta.drag_started_by(egui::PointerButton::Primary) {
+    if editavel && !pintando && resposta.drag_started_by(egui::PointerButton::Primary) {
         let inicio = ui.input(|i| i.pointer.press_origin());
         let principal = selecionado
             .principal()
@@ -297,9 +332,10 @@ pub fn usar_mouse(
             arrastar::etiqueta(ui.ctx(), None);
         }
         if arrastar::zona(ui, resposta.rect) {
-            let ponto = mouse
-                .and_then(raio)
-                .map(|r| onde_cai(objetos, limites, r, controle.alvo));
+            let ponto = mouse.and_then(raio).map(|r| {
+                pincel::no_terreno(objetos, &pintura.relevos, projeto, r)
+                    .map_or_else(|| onde_cai(objetos, limites, r, controle.alvo), |t| t.1)
+            });
             solto = Some(Solto {
                 item,
                 caminho,
@@ -309,10 +345,16 @@ pub fn usar_mouse(
         }
     }
 
-    if resposta.clicked()
+    if !pintando
+        && resposta.clicked()
         && let Some(p) = resposta.interact_pointer_pos()
     {
-        let achado = icones::em(&na_cena, p).or_else(|| no_raio(objetos, limites, raio(p)?));
+        // O terreno fica por último: está debaixo de tudo.
+        let achado = icones::em(&na_cena, p)
+            .or_else(|| no_raio(objetos, limites, raio(p)?))
+            .or_else(|| {
+                pincel::no_terreno(objetos, &pintura.relevos, projeto, raio(p)?).map(|t| t.0)
+            });
         let teclas = ui.input(|i| i.modifiers);
         match achado {
             Some(e) if teclas.command => selecionado.alternar(e),
@@ -388,6 +430,7 @@ pub fn desenhar_guias(
     fisicas: Query<&Fisica>,
     limites: Query<&Limites>,
     malhas: Malhas,
+    pincel: Res<pincel::Pincel>,
 ) {
     let de_malha = |c: &Colisor| matches!(c.forma, Forma::Malha { .. } | Forma::Decomposta);
     // O colisor de malha de um modelo aparece pelos triângulos dele. Muito
@@ -442,6 +485,13 @@ pub fn desenhar_guias(
     }
     for (entidade, transform, tipo) in &objetos {
         let marcado = selecionado.contem(entidade);
+        // O alcance de um trecho aparece sempre, mais forte se selecionado.
+        if let Tipo::Trecho { raio, .. } = tipo {
+            let deitado = Quat::from_rotation_x(FRAC_PI_2);
+            let cor = Color::srgba(0.7, 0.5, 1.0, if marcado { 1.0 } else { 0.35 });
+            let onde = Isometry3d::new(transform.translation, deitado);
+            frente.circle(onde, *raio, cor).resolution(96);
+        }
         if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado && !todos) {
             desenhar_colisores(&mut frente, transform, fisica);
             // Nas formas simples o contorno da seleção já mostra a malha.
@@ -461,7 +511,11 @@ pub fn desenhar_guias(
             }
         }
         // A interface não tem lugar no mundo: nada de setas.
-        if selecionado.principal() == Some(entidade) && !jogo.rodando() && !tipo.e_interface() {
+        if selecionado.principal() == Some(entidade)
+            && !jogo.rodando()
+            && !tipo.e_interface()
+            && !pincel.modo.serve(tipo)
+        {
             alcas::desenhar(&mut frente, *ferramenta, camera.translation, transform);
         }
     }
@@ -488,8 +542,16 @@ pub fn desenhar_navegacao(
     objetos: navegacao::Objetos,
     malhas: Malhas,
     agentes: Res<Agentes>,
+    relevos: Res<Relevos>,
+    plantios: Res<Plantios>,
     mut feita: Local<Option<(Cenario, Mapa)>>,
+    mut versoes: Local<(u64, u64)>,
 ) {
+    // Um relevo ou uma vegetação pintados mudam a área sem mudar a cena.
+    let agora = (relevos.ultima_versao(), plantios.ultima_versao());
+    if std::mem::replace(&mut *versoes, agora) != agora {
+        *feita = None;
+    }
     // Um pouco acima do chão, para não sumir nele.
     let acima = Vec3::Y * 0.05;
     if jogo.rodando()

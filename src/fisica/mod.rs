@@ -198,6 +198,7 @@ impl Colisor {
     /// A forma que combina com o objeto.
     pub fn do_tipo(tipo: &Tipo) -> Self {
         let forma = match tipo {
+            Tipo::Terreno { .. } | Tipo::Vegetacao { .. } => Forma::Malha { convexa: false },
             Tipo::Esfera { .. } => Forma::Esfera { raio: 0.5 },
             Tipo::Capsula { .. } => Forma::Capsula {
                 raio: 0.5,

@@ -428,6 +428,26 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
                 pintor.line_segment([c + direcao * 5.0, c + direcao * 7.5], traco);
             }
         }
+        Tipo::Terreno { .. } => {
+            linha(vec![
+                p(-7.0, 5.0),
+                p(-2.0, -5.0),
+                p(1.0, 1.0),
+                p(3.0, -2.0),
+                p(7.0, 5.0),
+            ]);
+            linha(vec![p(-7.0, 5.0), p(7.0, 5.0)]);
+        }
+        Tipo::Vegetacao { .. } => {
+            fechada(vec![p(0.0, -7.0), p(5.0, 3.0), p(-5.0, 3.0)]);
+            linha(vec![p(0.0, 3.0), p(0.0, 7.0)]);
+        }
+        Tipo::Trecho { .. } => {
+            contorno(-7.0, -7.0, 6.0, 6.0, 1.0);
+            contorno(1.0, -7.0, 6.0, 6.0, 1.0);
+            contorno(-7.0, 1.0, 6.0, 6.0, 1.0);
+            contorno(1.0, 1.0, 6.0, 6.0, 1.0);
+        }
         Tipo::Vazio => {
             fechada(vec![p(0.0, -6.0), p(6.0, 0.0), p(0.0, 6.0), p(-6.0, 0.0)]);
         }
@@ -489,7 +509,7 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
     }
 }
 
-pub fn modelos() -> [(&'static str, Tipo); 16] {
+pub fn modelos() -> [(&'static str, Tipo); 19] {
     let cinza = (180, 180, 180);
     [
         (
@@ -538,6 +558,26 @@ pub fn modelos() -> [(&'static str, Tipo); 16] {
             },
         ),
         ("Vazio", Tipo::Vazio),
+        (
+            "Terreno",
+            Tipo::Terreno {
+                arquivo: String::new(),
+            },
+        ),
+        (
+            "Trecho",
+            Tipo::Trecho {
+                cena: String::new(),
+                raio: 40.0,
+                alvo: String::new(),
+            },
+        ),
+        (
+            "Vegetacao",
+            Tipo::Vegetacao {
+                arquivo: String::new(),
+            },
+        ),
         (
             "Canvas",
             Tipo::Canvas {
@@ -649,7 +689,15 @@ pub fn executar(
                     .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
             }
             // Como na Unity, as formas já nascem com colisor.
-            let fisica = tipo.tem_malha().then(|| Fisica {
+            // Terreno e vegetação nascem na origem do chão, e já colidem.
+            let de_dados = matches!(tipo, Tipo::Terreno { .. } | Tipo::Vegetacao { .. });
+            if de_dados {
+                posicao = Transform::default();
+            }
+            if matches!(tipo, Tipo::Trecho { .. }) {
+                posicao = Transform::default();
+            }
+            let fisica = (tipo.tem_malha() || de_dados).then(|| Fisica {
                 colisores: vec![Colisor::do_tipo(&tipo)],
                 ..default()
             });
@@ -670,7 +718,10 @@ pub fn executar(
                         None => {
                             let numero = ordem.0;
                             let nome = nome_livre(objetos, &HashSet::new(), "Canvas");
-                            let canvas = modelos()[8].1.clone();
+                            let canvas = modelos()
+                                .into_iter()
+                                .find(|m| m.0 == "Canvas")
+                                .map_or(Tipo::Vazio, |m| m.1);
                             let posicao = Transform::default();
                             commands.spawn((NaCena(numero), Name::new(nome), posicao, canvas));
                             ordem = NaCena(numero + 1);
@@ -793,6 +844,18 @@ pub struct Copiado {
     no_osso: Option<NoOsso>,
     navegacao: Option<Nav>,
     visual: Option<Visual>,
+}
+
+/// Gira o conjunto em volta da vertical, pelo primeiro objeto (a raiz).
+pub fn girar(copiados: &mut [Copiado], graus: f32) {
+    let Some(centro) = copiados.first().map(Copiado::posicao) else {
+        return;
+    };
+    let giro = Quat::from_rotation_y(graus.to_radians());
+    for c in copiados {
+        c.transform.translation = centro + giro * (c.transform.translation - centro);
+        c.transform.rotation = giro * c.transform.rotation;
+    }
 }
 
 /// Os objetos e tudo o que está dentro deles, sempre o pai antes do filho.

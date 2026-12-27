@@ -98,6 +98,9 @@ pub(super) fn todas() -> Vec<(&'static str, Value)> {
     vec![
         ("criar_objeto", json!({ "tipo": "Caixa" })),
         ("mudar_objeto", json!({ "id": 0, "nome": "Outra" })),
+        ("editar_terreno", json!({ "id": 0 })),
+        ("editar_vegetacao", json!({ "id": 0 })),
+        ("calcular_luz", json!({})),
         ("excluir_objetos", json!({ "ids": [0] })),
         ("criar_prefab", json!({ "id": 0 })),
         (
@@ -832,4 +835,51 @@ fn a_ia_muda_o_visual_e_escreve_shaders() {
     let material = "(cor: (1, 1, 1), metalico: 0.0, rugosidade: 0.5, shader: \"shaders/c.wgsl\")";
     let saida = t.dados("escrever_arquivo", escrever("materiais/c.ron", material));
     assert!(saida["avisos"][0].is_string(), "{saida}");
+}
+
+#[test]
+fn o_terreno_e_a_vegetacao_se_editam_e_se_desfazem() {
+    let mut t = editando();
+    let terreno = t.dados("criar_objeto", json!({ "tipo": "Terreno" }))["id"].clone();
+    let dados = t.dados(
+        "editar_terreno",
+        json!({
+            "id": terreno,
+            "camadas": [{ "cor": [80, 120, 60] }, { "cor": [120, 90, 60] }],
+            "pinceladas": [
+                { "modo": "elevar", "x": 5.0, "z": 5.0, "raio": 6.0, "forca": 3.0 },
+                { "modo": "pintar", "x": 5.0, "z": 5.0, "raio": 3.0, "camada": 1 },
+            ],
+            "medir": [[5.0, 5.0], [-20.0, -20.0]],
+        }),
+    );
+    let arquivo = dados["arquivo"].as_str().unwrap().to_string();
+    assert!((dados["medidas"][0]["altura"].as_f64().unwrap() - 3.0).abs() < 0.1);
+    assert_eq!(dados["medidas"][1]["altura"], 0.0);
+    assert!(ler(&t, &arquivo).contains("alturas"));
+    t.recusa(
+        "editar_terreno",
+        json!({ "id": terreno, "pinceladas": [{ "modo": "pintar", "x": 0, "z": 0, "raio": 1, "camada": 7 }] }),
+    );
+    t.recusa("editar_terreno", json!({ "id": terreno, "resolucao": 100 }));
+
+    let mato = t.dados("criar_objeto", json!({ "tipo": "Vegetacao" }))["id"].clone();
+    let dados = t.dados(
+        "editar_vegetacao",
+        json!({ "id": mato, "plantar": [{ "x": 5.0, "z": 5.0, "raio": 3.0, "densidade": 1.0 }] }),
+    );
+    let plantio = dados["arquivo"].as_str().unwrap().to_string();
+    let mudas = dados["mudas"].as_u64().unwrap();
+    assert!(mudas > 10, "{mudas}");
+    // As mudas pousam no terreno.
+    assert!(ler(&t, &plantio).contains("mudas"));
+    t.recusa("editar_vegetacao", json!({ "id": terreno }));
+    let dados = t.dados(
+        "editar_vegetacao",
+        json!({ "id": mato, "arrancar": [{ "x": 5.0, "z": 5.0, "raio": 30.0 }] }),
+    );
+    assert_eq!(dados["mudas"], 0);
+    let vazio = ler(&t, &plantio);
+    desfazer(&mut t);
+    assert_ne!(ler(&t, &plantio), vazio);
 }

@@ -1,0 +1,22 @@
+(
+    qualidade: (
+        pontos_por_metro: 4.0,
+        amostras: 64,
+        rebotes: 2,
+    ),
+    lado: 512,
+    objetos: [
+        (
+            nome: "Casa",
+            chave: 16452688599797125764,
+            canto: (387, 1),
+            lados: (48, 32),
+        ),
+        (
+            nome: "Terreno",
+            chave: 5609751178933157603,
+            canto: (1, 1),
+            lados: (384, 384),
+        ),
+    ],
+)

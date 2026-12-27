@@ -576,6 +576,12 @@ pub fn inspecionar(
                 }
             }
         }
+        Some(Item::Terreno) => {
+            ui.weak("Relevo de um Terreno. Esculpa-o pelo objeto, na vista da cena.");
+        }
+        Some(Item::Vegetacao) => {
+            ui.weak("Mudas de uma Vegetação. Pinte-as pelo objeto, na vista da cena.");
+        }
         Some(Item::Shader) => {
             let mudado = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok();
             let atual = painel

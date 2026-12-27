@@ -6,6 +6,7 @@ use bevy_egui::egui;
 use super::inspetor::{escolher, secao};
 use crate::{
     cena::Tipo,
+    luz::{Luz, PedidoDeLuz},
     projeto::{Item, Projeto},
     visual::{
         Ambiente, Ceu, Desfoque, Fundo, Neblina, Pos, Qualidade, QuedaDaNeblina, Sombra,
@@ -83,6 +84,47 @@ pub fn desenhar(
         _ => return None,
     }
     (visual != atual.cloned().unwrap_or_default()).then_some(visual)
+}
+
+/// Calcular a luz indireta dos objetos parados.
+pub fn luz_assada(ui: &mut egui::Ui, luz: &mut Luz) {
+    secao(ui, "Luz pré-calculada", |ui| {
+        ui.weak(
+            "A luz do céu e a rebatida ficam gravadas nos objetos parados. \
+             O Sol e as lâmpadas continuam em tempo real.",
+        );
+        if let Some(andamento) = luz.andamento() {
+            ui.add(egui::ProgressBar::new(andamento).show_percentage());
+            ui.ctx().request_repaint();
+            return;
+        }
+        let q = &mut luz.qualidade;
+        ui.add(
+            egui::Slider::new(&mut q.pontos_por_metro, 0.25..=32.0)
+                .logarithmic(true)
+                .text("Pontos por metro"),
+        );
+        ui.add(
+            egui::Slider::new(&mut q.amostras, 1..=1024)
+                .logarithmic(true)
+                .text("Raios por ponto"),
+        );
+        ui.add(egui::Slider::new(&mut q.rebotes, 0..=6).text("Rebotes"));
+        ui.horizontal(|ui| {
+            if ui.button("Calcular").clicked() {
+                luz.pedido = Some(PedidoDeLuz::Calcular);
+            }
+            if luz.tem_atlas() && ui.button("Apagar").clicked() {
+                luz.pedido = Some(PedidoDeLuz::Apagar);
+            }
+        });
+        if luz.velhos > 0 {
+            ui.label(format!(
+                "{} objeto(s) mudaram desde o cálculo: calcule de novo.",
+                luz.velhos
+            ));
+        }
+    });
 }
 
 /// Sem ajuste, a luz faz sombra com os valores padrão.

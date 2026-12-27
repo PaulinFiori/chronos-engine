@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, Color32};
 
 use super::{
     Objetos, hierarquia, inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_varios,
-    inspetor_visual, tema,
+    inspetor_visual, pincel::Pintura, tema,
 };
 use crate::{
     animacao::{Animacao, Clipes, NoOsso, Previa},
@@ -75,6 +75,7 @@ pub fn desenhar(
     previa_de_particulas: &mut PreviaDeParticulas,
     ossos_do_pai: Option<&[String]>,
     ossos: &[String],
+    pintura: &mut Pintura,
 ) -> Option<egui::Rect> {
     if play.is_some() {
         ui.colored_label(tema::paleta().parado, "No Play: o que mudar some ao Parar.");
@@ -189,6 +190,9 @@ pub fn desenhar(
             editar_tipo(ui, &mut novo, usa_material.is_none(), projeto);
             if novo != *tipo {
                 *tipo = novo;
+            }
+            if play.is_none() {
+                pintura.inspetor(ui, &tipo, projeto);
             }
 
             if matches!(
@@ -684,6 +688,9 @@ pub fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::Sol { .. } => "Luz direcional",
         Tipo::Camera => "Camera",
         Tipo::Vazio => "Objeto vazio",
+        Tipo::Terreno { .. } => "Terreno",
+        Tipo::Vegetacao { .. } => "Vegetação",
+        Tipo::Trecho { .. } => "Trecho",
         Tipo::LuzPontual { .. } => "Luz pontual",
         Tipo::Holofote { .. } => "Holofote",
         Tipo::Modelo { .. } => "Modelo 3D",
@@ -833,6 +840,33 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
                     ui.label("Ângulo (graus)");
                     ui.add(egui::DragValue::new(angulo).range(1.0..=89.0));
                 });
+            });
+        }
+        Tipo::Terreno { arquivo } | Tipo::Vegetacao { arquivo } => {
+            secao(ui, "Arquivo", |ui| {
+                ui.label(arquivo.as_str());
+            });
+        }
+        Tipo::Trecho { cena, raio, alvo } => {
+            secao(ui, "Trecho", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Cena");
+                    let atual = (!cena.is_empty()).then(|| cena.clone());
+                    let cenas = projeto.todos(Item::Cena);
+                    if let Some(novo) = escolher(ui, "cena_do_trecho", atual, cenas, false) {
+                        *cena = novo.unwrap_or_default();
+                    }
+                });
+                medida(ui, "Raio", raio);
+                ui.horizontal(|ui| {
+                    ui.label("Segue");
+                    let dica = egui::TextEdit::singleline(alvo).hint_text("a câmera");
+                    ui.add(dica);
+                });
+                ui.weak(
+                    "A cena entra quando quem é seguido chega a esta distância. \
+                     A câmera e o Sol dela são ignorados.",
+                );
             });
         }
         Tipo::Modelo { arquivo } => {
