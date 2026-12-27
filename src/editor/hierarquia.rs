@@ -14,11 +14,15 @@ use super::{
     tema,
 };
 use crate::{
+    animacao::{Animacao, NoOsso},
     audio::Audio,
     cena::{self, Cena, DoPrefab, Instantaneo, NaCena, Objeto, Tipo, UsaMaterial, UsaScripts},
     fisica::{Colisor, Fisica},
+    fisica::{GerarColisor, PedeColisor},
     logica::Logica,
+    navegacao::Nav,
     parentesco::{Pai, descende},
+    particulas::Particulas,
     ui::Ancora,
 };
 
@@ -31,7 +35,7 @@ pub enum Acao {
     Excluir(Vec<Entity>),
     Colar(Vec<Copiado>),
     /// Um modelo importado, no ponto em que foi solto.
-    Modelo(String, Vec3),
+    Modelo(String, Vec3, Option<GerarColisor>),
     /// Uma cópia nova de um prefab, deslocada do lugar gravado.
     Instanciar(Vec<Copiado>, Vec3),
     /// Põe os primeiros dentro do segundo; sem segundo, volta para a raiz da cena.
@@ -116,7 +120,7 @@ pub fn desenhar(
 
     // Buscando, a lista é plana; sem busca, os filhos ficam dentro dos pais.
     let mut filhos: HashMap<Option<u32>, Vec<Item>> = HashMap::new();
-    for (entidade, numero, nome, _, tipo, _, scripts, _, pai, _, prefab, _) in &lista {
+    for (entidade, numero, nome, _, tipo, _, scripts, _, pai, _, prefab, ..) in &lista {
         let pai = pai.map(|p| p.numero).filter(|_| filtro.is_empty());
         filhos.entry(pai).or_default().push(Item {
             entidade: *entidade,
@@ -610,12 +614,15 @@ pub fn executar(
                 Vec3::ZERO,
             );
         }
-        Acao::Modelo(arquivo, onde) => {
+        Acao::Modelo(arquivo, onde, colisor) => {
             let base = Path::new(&arquivo).file_stem().unwrap_or_default();
             let nome = nome_livre(objetos, &HashSet::new(), &base.to_string_lossy());
             let posicao = Transform::from_translation(onde);
             let tipo = Tipo::Modelo { arquivo };
-            let novo = commands.spawn((ordem, Name::new(nome), posicao, tipo));
+            let mut novo = commands.spawn((ordem, Name::new(nome), posicao, tipo));
+            if let Some(colisor) = colisor {
+                novo.insert(PedeColisor(colisor));
+            }
             selecionado.so(novo.id());
         }
         Acao::Instanciar(copiados, deslocamento) => {
@@ -693,6 +700,10 @@ pub struct Copiado {
     audio: Option<Audio>,
     prefab: Option<DoPrefab>,
     logica: Option<Logica>,
+    animacao: Option<Animacao>,
+    particulas: Option<Particulas>,
+    no_osso: Option<NoOsso>,
+    navegacao: Option<Nav>,
 }
 
 /// Os objetos e tudo o que está dentro deles, sempre o pai antes do filho.
@@ -716,6 +727,9 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
             audio,
             prefab,
             logica,
+            animacao,
+            particulas,
+            (no_osso, nav),
         )) = objetos.get(ramo[i])
         {
             if *tipo != Tipo::Camera {
@@ -735,6 +749,10 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
                     audio: audio.cloned(),
                     prefab: prefab.cloned(),
                     logica: logica.cloned(),
+                    animacao: animacao.cloned(),
+                    particulas: particulas.cloned(),
+                    no_osso: no_osso.cloned(),
+                    navegacao: nav.cloned(),
                 });
             }
         }
@@ -789,6 +807,10 @@ pub fn do_prefab(caminho: &Path) -> Result<Vec<Copiado>, String> {
             audio: o.audio,
             prefab: o.prefab,
             logica: o.logica,
+            animacao: o.animacao,
+            particulas: o.particulas,
+            no_osso: o.no_osso,
+            navegacao: o.navegacao,
         })
         .collect())
 }
@@ -867,6 +889,18 @@ fn colar(
         }
         if let Some(prefab) = &copiado.prefab {
             novo.insert(prefab.clone());
+        }
+        if let Some(animacao) = &copiado.animacao {
+            novo.insert(animacao.clone());
+        }
+        if let Some(no_osso) = &copiado.no_osso {
+            novo.insert(no_osso.clone());
+        }
+        if let Some(nav) = &copiado.navegacao {
+            novo.insert(nav.clone());
+        }
+        if let Some(particulas) = &copiado.particulas {
+            novo.insert(particulas.clone());
         }
         if let Some(logica) = &copiado.logica {
             let mut logica = logica.clone();
@@ -1016,6 +1050,10 @@ mod testes {
             tipo: Tipo::Camera,
             fisica: None,
             audio: None,
+            animacao: None,
+            particulas: None,
+            no_osso: None,
+            navegacao: None,
             prefab: None,
             logica: None,
         };

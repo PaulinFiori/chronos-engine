@@ -1,0 +1,39 @@
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 20.0, cor: (90, 110, 90))),
+    (nome: "Sol", rotacao: (-50.0, 30.0, 0.0), tipo: Sol(lux: 9000.0)),
+    (nome: "Camera", posicao: (0.0, 2.2, -5.2), rotacao: (-163.0, 0.0, 180.0), tipo: Camera),
+    // Anda pela mistura de parado e andando; o clique (ou RT) ataca só com o tronco.
+    (nome: "Jogador", tipo: Modelo(arquivo: "modelos/boneco.glb"), scripts: ["scripts/andar.rhai"],
+     animacao: Some((
+        inicial: Some("locomover"),
+        misturas: {"locomover": (parametro: "velocidade", pontos: [(0.0, "parado"), (2.0, "andando")])},
+        camadas: [(nome: "tronco", osso: "tronco", transicoes: [
+            (para: "atacando", condicoes: [(parametro: "apertou:atirar", operador: Maior, valor: 0.5)]),
+        ])],
+        clipes: {"atacando": (repetir: false, eventos: [(nome: "golpe", quadro: 18, ate: Some(26))])},
+        posicoes: {"parado": (24.0, 190.0), "andando": (190.0, 190.0), "locomover": (106.0, 90.0)},
+     ))),
+    (nome: "Escudo", tipo: Caixa(tamanho: (0.12, 0.45, 0.45), cor: (220, 170, 40)),
+     pai: Some(3), no_osso: Some((osso: "braco_d", posicao: (-0.12, 0.4, 0.0)))),
+    // Espaço: investida, com o movimento vindo da raiz da animação.
+    (nome: "Corredor", posicao: (-2.0, 0.0, -0.5), tipo: Modelo(arquivo: "modelos/boneco.glb"),
+     animacao: Some((
+        inicial: Some("parado"),
+        movimento_da_raiz: true,
+        clipes: {"investida": (repetir: false)},
+        transicoes: [
+            (de: "parado", para: "investida", condicoes: [(parametro: "apertou:pular", operador: Maior, valor: 0.5)]),
+            (de: "investida", para: "parado", ao_terminar: true),
+        ],
+     ))),
+    // Sem modelo: quadros-chave de posição, giro, escala e cor.
+    (nome: "Cubo", posicao: (2.0, 0.6, 0.0), tipo: Caixa(tamanho: (0.7, 0.7, 0.7), cor: (60, 120, 220)),
+     animacao: Some((
+        inicial: Some("girar"),
+        proprias: {"girar": (duracao: 2.0, chaves: [
+            (suave: true, cor: Some((60, 120, 220))),
+            (tempo: 1.0, posicao: (0.0, 0.8, 0.0), giro: (0.0, 180.0, 0.0), escala: (1.4, 1.4, 1.4), cor: Some((230, 60, 60)), suave: true),
+            (tempo: 2.0, giro: (0.0, 360.0, 0.0), cor: Some((60, 120, 220))),
+        ])},
+     ))),
+])

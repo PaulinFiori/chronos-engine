@@ -3,12 +3,13 @@
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32, Stroke, vec2};
 
-use super::{inspetor::secao, tema};
+use super::{inspetor::secao, inspetor_particulas, tema};
 use crate::{
     cena::Tipo,
     fisica::{
         Colisor, Corpo, Fisica, ForcaConstante, Forma, Junta, Personagem, TipoDeCorpo, TipoDeJunta,
     },
+    particulas::Particulas,
 };
 
 const ROTULO: f32 = 96.0;
@@ -18,6 +19,20 @@ pub struct Mudanca {
     /// A física nova, se mudou (vazia é para remover).
     pub fisica: Option<Fisica>,
     pub audio: bool,
+    pub particulas: Option<Particulas>,
+    pub animacao: bool,
+    pub preso: bool,
+    pub navegacao: bool,
+}
+
+/// O que o objeto já tem, para o menu não oferecer de novo.
+#[derive(Clone, Copy)]
+pub struct Componentes {
+    pub audio: bool,
+    pub particulas: bool,
+    pub animacao: bool,
+    pub pode_prender: bool,
+    pub navegacao: bool,
 }
 
 pub fn desenhar(
@@ -25,9 +40,13 @@ pub fn desenhar(
     tipo: &Tipo,
     atual: Option<&Fisica>,
     nomes: &[String],
-    tem_audio: bool,
+    tem: Componentes,
 ) -> Mudanca {
     let mut adicionar_audio = false;
+    let mut animacao = false;
+    let mut preso = false;
+    let mut navegacao = false;
+    let mut particulas = None;
     let atual = atual.cloned().unwrap_or_default();
     let mut f = atual.clone();
 
@@ -68,6 +87,7 @@ pub fn desenhar(
                 &mut p.inclinacao_maxima,
                 0.0..=89.0,
             );
+            numero(ui, "Degrau", &mut p.degrau, 0.0..=1.0);
             numero(ui, "Força de empurrão", &mut p.empurrao, 0.0..=100.0);
             ui.checkbox(&mut p.gravidade, "Usa gravidade");
             ui.checkbox(&mut p.ignora_camera_lenta, "Ignora a câmera lenta");
@@ -122,8 +142,34 @@ pub fn desenhar(
                     menu(ui, &mut f, tipo);
                     ui.separator();
                     let botao = egui::Button::new("Fonte de áudio");
-                    if ui.add_enabled(!tem_audio, botao).clicked() {
+                    if ui.add_enabled(!tem.audio, botao).clicked() {
                         adicionar_audio = true;
+                        ui.close();
+                    }
+                    if let Some(nova) = inspetor_particulas::menu(ui, !tem.particulas) {
+                        particulas = Some(nova);
+                    }
+                    if ui
+                        .add_enabled(!tem.animacao, egui::Button::new("Animação"))
+                        .clicked()
+                    {
+                        animacao = true;
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(!tem.navegacao, egui::Button::new("Navegação"))
+                        .on_hover_text("Agente, obstáculo, salto ou área com custo")
+                        .clicked()
+                    {
+                        navegacao = true;
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(tem.pode_prender, egui::Button::new("Preso a um osso"))
+                        .on_disabled_hover_text("Para objetos dentro de um Modelo 3D")
+                        .clicked()
+                    {
+                        preso = true;
                         ui.close();
                     }
                 })
@@ -142,6 +188,10 @@ pub fn desenhar(
     Mudanca {
         fisica: (f != atual).then_some(f),
         audio: adicionar_audio,
+        particulas,
+        animacao,
+        preso,
+        navegacao,
     }
 }
 
@@ -186,9 +236,15 @@ pub fn menu(ui: &mut egui::Ui, f: &mut Fisica, tipo: &Tipo) {
             altura: 2.0,
         },
         Forma::Malha { convexa: true },
+        Forma::Decomposta,
     ];
     for forma in formas {
-        let pode = tipo.tem_malha() || !matches!(forma, Forma::Malha { .. });
+        let com_malha = tipo.tem_malha() || matches!(tipo, Tipo::Modelo { .. });
+        let pode = match forma {
+            Forma::Malha { .. } => com_malha,
+            Forma::Decomposta => matches!(tipo, Tipo::Modelo { .. }),
+            _ => true,
+        };
         if item(ui, pode, nome_da_forma(forma)) {
             f.colisores.push(Colisor::ajustado(forma, tipo));
         }
@@ -242,6 +298,7 @@ fn nome_da_forma(forma: Forma) -> &'static str {
         Forma::Capsula { .. } => "Capsule Collider",
         Forma::Cilindro { .. } => "Cylinder Collider",
         Forma::Malha { .. } => "Mesh Collider",
+        Forma::Decomposta => "Colisor em partes convexas",
     }
 }
 
@@ -442,6 +499,11 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
         rotulo(ui, "Gatilho", ROTULO);
         ui.checkbox(&mut colisor.gatilho, "Is Trigger");
     });
+    ui.horizontal(|ui| {
+        rotulo(ui, "No começo", ROTULO);
+        ui.checkbox(&mut colisor.desligado, "Desligado")
+            .on_hover_text("Liga com a ação \"Ligar colisor\" ou obj.colisor_ligado = true");
+    });
     vetor(ui, "Centro", &mut colisor.centro);
     let faixa = 0.01..=1000.0;
     match &mut colisor.forma {
@@ -456,6 +518,9 @@ fn editar_colisor(ui: &mut egui::Ui, colisor: &mut Colisor) {
                 rotulo(ui, "Malha", ROTULO);
                 ui.checkbox(convexa, "Convexa");
             });
+        }
+        Forma::Decomposta => {
+            ui.weak("Segue a forma côncava do modelo, também em Rigidbody.");
         }
     }
 

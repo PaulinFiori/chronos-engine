@@ -15,11 +15,14 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    animacao::{Animacao, NoOsso},
     audio::Audio,
     config::ConfigDoProjeto,
     fisica::Fisica,
     logica::Logica,
+    navegacao::Nav,
     parentesco::{self, Pai},
+    particulas::Particulas,
     projeto::{Material, Projeto},
     ui::Ancora,
 };
@@ -61,6 +64,17 @@ pub struct Objeto {
     pub fisica: Option<Fisica>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<Audio>,
+    /// Animações de um modelo: a inicial, ajustes e eventos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animacao: Option<Animacao>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particulas: Option<Particulas>,
+    /// Preso a um osso do modelo que é o pai.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_osso: Option<NoOsso>,
+    /// Agente, obstáculo, salto e área da navegação.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navegacao: Option<Nav>,
     /// Variáveis do Inspetor, grupos e ligações de eventos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logica: Option<Logica>,
@@ -462,6 +476,9 @@ pub type DadosDaCena<'w, 's> = Query<
         Option<&'static Audio>,
         Option<&'static DoPrefab>,
         Option<&'static Logica>,
+        Option<&'static Animacao>,
+        Option<&'static Particulas>,
+        (Option<&'static NoOsso>, Option<&'static Nav>),
     ),
 >;
 
@@ -574,6 +591,10 @@ pub fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Insta
         if objeto.tipo != *tipo {
             alvo.insert(objeto.tipo.clone());
         }
+        // O Play pode ter escondido o objeto.
+        if !objeto.tipo.e_interface() {
+            alvo.insert(Visibility::Inherited);
+        }
         // Sempre reinserido: esquece onde o pai estava antes de restaurar.
         match objeto.pai {
             Some(pai) => alvo.insert(Pai::novo(pai)),
@@ -586,6 +607,22 @@ pub fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Insta
         match &objeto.audio {
             Some(audio) => alvo.insert(audio.clone()),
             None => alvo.remove::<Audio>(),
+        };
+        match &objeto.animacao {
+            Some(animacao) => alvo.insert(animacao.clone()),
+            None => alvo.remove::<Animacao>(),
+        };
+        match &objeto.no_osso {
+            Some(no_osso) => alvo.insert(no_osso.clone()),
+            None => alvo.remove::<NoOsso>(),
+        };
+        match &objeto.navegacao {
+            Some(nav) => alvo.insert(nav.clone()),
+            None => alvo.remove::<Nav>(),
+        };
+        match &objeto.particulas {
+            Some(particulas) => alvo.insert(particulas.clone()),
+            None => alvo.remove::<Particulas>(),
         };
         match &objeto.material {
             Some(arquivo) => alvo.insert(UsaMaterial(arquivo.clone())),
@@ -648,6 +685,18 @@ pub fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) -> Entity {
     }
     if let Some(fisica) = objeto.fisica {
         entidade.insert(fisica);
+    }
+    if let Some(animacao) = objeto.animacao {
+        entidade.insert(animacao);
+    }
+    if let Some(particulas) = objeto.particulas {
+        entidade.insert(particulas);
+    }
+    if let Some(no_osso) = objeto.no_osso {
+        entidade.insert(no_osso);
+    }
+    if let Some(nav) = objeto.navegacao {
+        entidade.insert(nav);
     }
     if let Some(logica) = objeto.logica {
         entidade.insert(logica);
@@ -728,6 +777,20 @@ pub fn instanciar(
     Ok(total)
 }
 
+/// Câmeras e luzes do arquivo ficam de fora: a cena manda nisso.
+fn ajustar_gltf(ajustes: &mut GltfLoaderSettings) {
+    ajustes.load_cameras = false;
+    ajustes.load_lights = false;
+}
+
+/// O arquivo inteiro do modelo, com os mesmos ajustes da cena dele.
+pub fn carregar_gltf(servidor: &AssetServer, arquivo: &str) -> Handle<bevy::gltf::Gltf> {
+    servidor
+        .load_builder()
+        .with_settings(ajustar_gltf)
+        .load(PathBuf::from(arquivo))
+}
+
 /// Cria ou atualiza malha, material e luz quando o `Tipo` ou o material mudam.
 /// Assim o editor só precisa alterar os componentes.
 fn aplicar_tipo(
@@ -783,13 +846,9 @@ fn aplicar_tipo(
                 if tipo.is_changed()
                     && let Some(servidor) = &servidor
                 {
-                    // Câmeras e luzes do arquivo ficam de fora: a cena manda nisso.
                     let cena = servidor
                         .load_builder()
-                        .with_settings(|s: &mut GltfLoaderSettings| {
-                            s.load_cameras = false;
-                            s.load_lights = false;
-                        })
+                        .with_settings(ajustar_gltf)
                         .load(GltfAssetLabel::Scene(0).from_asset(PathBuf::from(arquivo)));
                     entidade.insert((WorldAssetRoot(cena), Visibility::default()));
                 }
@@ -889,6 +948,9 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                 audio,
                 prefab,
                 logica,
+                animacao,
+                particulas,
+                (no_osso, nav),
             )| {
                 let mut objeto = Objeto {
                     nome: nome.to_string(),
@@ -903,10 +965,20 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                     tipo: tipo.clone(),
                     fisica: fisica.filter(|f| !f.vazia()).cloned(),
                     audio: audio.cloned(),
+                    animacao: animacao.cloned(),
+                    particulas: particulas.cloned(),
+                    no_osso: no_osso.cloned(),
+                    navegacao: nav.cloned(),
                     prefab: prefab.cloned(),
                     logica: logica.filter(|l| !l.vazia()).cloned(),
                 };
                 posicionar(&mut objeto, transform);
+                // Quem segue um osso tem a posição recalculada a cada quadro:
+                // gravá-la deixaria a cena sempre "não salva".
+                if objeto.no_osso.is_some() {
+                    objeto.posicao = default();
+                    objeto.rotacao = default();
+                }
                 (ordem.0, objeto)
             },
         )

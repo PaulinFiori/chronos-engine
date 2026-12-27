@@ -504,6 +504,7 @@ fn timers_grupos_e_eventos_ligados_chamam_o_alvo() {
             alvo: "Luz".into(),
             funcao: "acender".into(),
             args: vec![Valor::Inteiro(100)],
+            ..default()
         }],
         ..default()
     });
@@ -574,6 +575,7 @@ fn acao_do_mapa_de_entrada_dispara_o_evento() {
             alvo: String::new(),
             funcao: "pular".into(),
             args: Vec::new(),
+            ..default()
         }],
         ..default()
     });
@@ -821,6 +823,7 @@ fn o_fim_do_som_chama_o_script_e_as_ligacoes() {
             alvo: "Luz".into(),
             funcao: "acender".into(),
             args: Vec::new(),
+            ..default()
         }],
         ..default()
     });
@@ -881,4 +884,330 @@ fn mudar_a_escala_ou_a_fisica_no_play_refaz_o_corpo() {
         .clear();
     jogar(&mut app, 120);
     assert!(posicao(&app, solto).y < 0.0, "{}", posicao(&app, solto));
+}
+
+fn parado(app: &mut App, nome: &str, posicao: Vec3, tamanho: Vec3) -> Entity {
+    let tipo = caixa(tamanho.x, tamanho.y, tamanho.z);
+    let fisica = com_colisor(&tipo, None);
+    objeto(app, nome, posicao, tipo, fisica)
+}
+
+/// Um herói que anda para +x a 3 m/s enquanto `obj.x` for menor que `ate`.
+fn andarilho(app: &mut App, onde: Vec3, ate: f32) -> Entity {
+    let j = heroi(app, onde);
+    let codigo =
+        format!("fn atualizar(obj, dt) {{ if obj.x < {ate:?} {{ obj.x += 3.0 * dt; }} obj }}");
+    script(app, j, "andar.rhai", &codigo);
+    j
+}
+
+#[test]
+fn personagem_sobe_o_degrau_ate_a_altura_dele() {
+    for (altura, sobe) in [(0.15, true), (0.3, true), (0.4, false), (0.6, false)] {
+        let mut app = app(&format!("degrau{altura}"));
+        chao(&mut app);
+        parado(
+            &mut app,
+            "Degrau",
+            Vec3::new(5.0, altura / 2.0, 0.0),
+            Vec3::new(6.0, altura, 4.0),
+        );
+        let j = andarilho(&mut app, Vec3::Y * 0.95, 4.0);
+        jogar(&mut app, 120);
+        let fim = posicao(&app, j);
+        if sobe {
+            assert!(fim.x > 3.9, "degrau {altura}: {fim}");
+            assert!(
+                (fim.y - 0.91 - altura).abs() < 0.04,
+                "degrau {altura}: {fim}"
+            );
+        } else {
+            assert!(fim.x < 1.9 && fim.y < 1.0, "degrau {altura}: {fim}");
+        }
+        sem_erros(&app);
+    }
+}
+
+#[test]
+fn personagem_sobe_e_desce_uma_escada() {
+    let mut app = app("escada");
+    chao(&mut app);
+    // Cinco degraus de 0,25 m de altura e 0,35 m de piso, de cada lado.
+    for i in 1..=5 {
+        let altura = 0.25 * i as f32;
+        let comprimento = 2.0 + 0.7 * (5 - i) as f32;
+        parado(
+            &mut app,
+            &format!("Degrau {i}"),
+            Vec3::new(5.0, altura / 2.0, 0.0),
+            Vec3::new(comprimento, altura, 3.0),
+        );
+    }
+    let j = andarilho(&mut app, Vec3::Y * 0.95, 9.0);
+    let (mut maior, mut no_ar, mut anterior) = (0.0f32, 0, posicao(&app, j));
+    for quadro in 0..200 {
+        jogar(&mut app, 1);
+        let agora = posicao(&app, j);
+        maior = maior.max(agora.y);
+        no_ar += i32::from(quadro > 5 && !app.world().resource::<Mundo>().estados[&j].no_chao);
+        assert!(
+            (agora.y - anterior.y).abs() < 0.3,
+            "pulo de {anterior} a {agora}"
+        );
+        anterior = agora;
+    }
+    assert!(
+        (maior - (1.25 + 0.91)).abs() < 0.05,
+        "não chegou ao topo: {maior}"
+    );
+    assert!(
+        anterior.x > 8.9 && (anterior.y - 0.91).abs() < 0.04,
+        "{anterior}"
+    );
+    assert_eq!(no_ar, 0, "saiu do chão na escada");
+    sem_erros(&app);
+}
+
+#[test]
+fn personagem_so_sobe_rampa_ate_a_inclinacao_maxima() {
+    for (graus, sobe) in [(30.0f32, true), (40.0, true), (50.0, false), (65.0, false)] {
+        let mut app = app(&format!("rampa{graus}"));
+        chao(&mut app);
+        let a = graus.to_radians();
+        let centro = Vec3::new(2.0 + 4.0 * a.cos(), 4.0 * a.sin(), 0.0);
+        let rampa = parado(&mut app, "Rampa", centro, Vec3::new(8.0, 0.2, 4.0));
+        app.world_mut()
+            .get_mut::<Transform>(rampa)
+            .unwrap()
+            .rotation = Quat::from_rotation_z(a);
+        let j = andarilho(&mut app, Vec3::Y * 0.95, 20.0);
+        let mut maior = 0.0f32;
+        for _ in 0..90 {
+            jogar(&mut app, 1);
+            maior = maior.max(posicao(&app, j).y);
+        }
+        let fim = posicao(&app, j);
+        if sobe {
+            assert!(fim.y > 1.8, "rampa {graus}: {fim}");
+        } else {
+            assert!(maior < 1.0, "rampa {graus}: subiu até {maior}");
+        }
+        sem_erros(&app);
+    }
+}
+
+#[test]
+fn degrau_fica_fora_do_arquivo_quando_e_o_padrao() {
+    let padrao = ron::to_string(&Personagem::default()).unwrap();
+    assert!(!padrao.contains("degrau"), "{padrao}");
+    let lido: Personagem = ron::from_str("(raio: 0.5)").unwrap();
+    assert_eq!(lido.degrau, 0.3);
+}
+
+/// Um Modelo 3D com Mesh Collider, ainda sem as partes do arquivo.
+fn modelo_com_malha(app: &mut App, posicao: Vec3, convexa: bool) -> Entity {
+    let tipo = Tipo::Modelo {
+        arquivo: "modelos/x.glb".into(),
+    };
+    let fisica = Fisica {
+        colisores: vec![Colisor::novo(Forma::Malha { convexa })],
+        ..default()
+    };
+    objeto(app, "Cenario", posicao, tipo, fisica)
+}
+
+/// O que o carregamento do arquivo faria: uma parte com malha dentro do objeto.
+fn parte(app: &mut App, pai: Entity, onde: Vec3, tamanho: Vec3) {
+    let malha = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::from_size(tamanho));
+    app.world_mut().spawn((
+        ChildOf(pai),
+        Mesh3d(malha),
+        Transform::from_translation(onde),
+    ));
+}
+
+#[test]
+fn o_jogo_espera_o_modelo_e_o_colisor_segue_a_malha() {
+    let mut app = app("malha-do-modelo");
+    let cenario = modelo_com_malha(&mut app, Vec3::ZERO, false);
+    let j = andarilho(&mut app, Vec3::Y * 0.95, 20.0);
+    jogar(&mut app, 30);
+    assert_eq!(posicao(&app, j), Vec3::Y * 0.95);
+    assert!(app.world().resource::<Jogo>().esperando_modelos);
+
+    // Um chão e uma parede em x = 3, como partes do mesmo arquivo.
+    parte(
+        &mut app,
+        cenario,
+        Vec3::new(0.0, -0.1, 0.0),
+        Vec3::new(20.0, 0.2, 6.0),
+    );
+    parte(
+        &mut app,
+        cenario,
+        Vec3::new(3.5, 1.5, 0.0),
+        Vec3::new(1.0, 3.0, 6.0),
+    );
+    jogar(&mut app, 120);
+    let fim = posicao(&app, j);
+    assert!(!app.world().resource::<Jogo>().esperando_modelos);
+    assert!((fim.x - 2.59).abs() < 0.05, "atravessou a parede: {fim}");
+    assert!((fim.y - 0.9).abs() < 0.08, "atravessou o chão: {fim}");
+    sem_erros(&app);
+}
+
+#[test]
+fn modelo_sem_malha_nao_trava_o_jogo() {
+    let mut app = app("modelo-vazio");
+    let cenario = modelo_com_malha(&mut app, Vec3::ZERO, false);
+    app.world_mut()
+        .spawn((ChildOf(cenario), Transform::default()));
+    jogar(&mut app, 5);
+    assert!(!app.world().resource::<Jogo>().esperando_modelos);
+    let avisos = &app.world().resource::<Console>().0;
+    assert!(
+        avisos.iter().any(|l| l.contains("Mesh Collider")),
+        "{avisos:?}"
+    );
+}
+
+/// Uma caixa que é gatilho e segue um osso de `dono` (o `NaCena` dele).
+fn caixa_de_osso(app: &mut App, nome: &str, dono: u32, posicao: Vec3) -> Entity {
+    let mut colisor = Colisor::novo(Forma::Caixa {
+        tamanho: (1.0, 1.0, 1.0),
+    });
+    colisor.gatilho = true;
+    let fisica = Fisica {
+        colisores: vec![colisor],
+        ..default()
+    };
+    let e = objeto(app, nome, posicao, Tipo::Vazio, fisica);
+    app.world_mut().entity_mut(e).insert((
+        crate::animacao::NoOsso::default(),
+        crate::animacao::NoLugar,
+        crate::parentesco::Pai::novo(dono),
+    ));
+    e
+}
+
+#[test]
+fn caixa_de_dano_acerta_os_outros_e_nao_o_dono() {
+    let mut app = app("caixa-de-dano");
+    // A cápsula do personagem, o modelo dentro dela e a caixa num osso dele.
+    let tipo = caixa(1.0, 2.0, 1.0);
+    let heroi = objeto(
+        &mut app,
+        "Heroi",
+        Vec3::ZERO,
+        tipo.clone(),
+        com_colisor(&tipo, None),
+    );
+    let modelo = objeto(&mut app, "Modelo", Vec3::ZERO, Tipo::Vazio, default());
+    let numero = |app: &App, e: Entity| app.world().get::<NaCena>(e).unwrap().0;
+    let do_heroi = numero(&app, heroi);
+    app.world_mut()
+        .entity_mut(modelo)
+        .insert(crate::parentesco::Pai::novo(do_heroi));
+    let dono = numero(&app, modelo);
+    let punho = caixa_de_osso(&mut app, "Punho", dono, Vec3::X * 0.5);
+    let alvo = cubo(&mut app, "Alvo", Vec3::X * 3.0, None);
+    script(
+        &mut app,
+        punho,
+        "punho",
+        "fn ao_iniciar(obj) { obj.acertos = 0; obj.ultimo = \"\"; obj }
+         fn ao_entrar_gatilho(obj, outro) { obj.acertos += 1; obj.ultimo = outro; obj }",
+    );
+    jogar(&mut app, 3);
+    assert_eq!(valor(&app, punho, "acertos"), 0, "acertou o próprio dono");
+
+    // O osso leva a caixa até o alvo.
+    app.world_mut()
+        .get_mut::<Transform>(punho)
+        .unwrap()
+        .translation = Vec3::X * 2.6;
+    jogar(&mut app, 3);
+    assert_eq!(valor(&app, punho, "acertos"), 1);
+    assert!(posicao(&app, punho).distance(Vec3::X * 2.6) < 1e-3);
+    assert_eq!(posicao(&app, alvo), Vec3::X * 3.0);
+
+    // Desligada ela não acerta; religada dentro do alvo, acerta de novo.
+    let desligar = |app: &mut App, ligado: bool| {
+        app.world_mut()
+            .resource_mut::<Mundo>()
+            .estados
+            .entry(punho)
+            .or_default()
+            .variaveis
+            .insert("colisor_ligado".into(), ligado.into());
+    };
+    desligar(&mut app, false);
+    jogar(&mut app, 3);
+    desligar(&mut app, true);
+    jogar(&mut app, 3);
+    assert_eq!(valor(&app, punho, "acertos"), 2);
+    sem_erros(&app);
+}
+
+#[test]
+fn colisor_em_partes_segue_o_vao_de_um_modelo_dinamico() {
+    let mut app = app("partes-convexas");
+    chao(&mut app);
+    let tipo = Tipo::Modelo {
+        arquivo: "modelos/x.glb".into(),
+    };
+    let fisica = Fisica {
+        corpo: Some(Corpo::default()),
+        colisores: vec![Colisor::novo(Forma::Decomposta)],
+        ..default()
+    };
+    // Uma ponte: tampo e dois pés. Cai por cima de um cubo que cabe no vão.
+    let ponte = objeto(&mut app, "Ponte", Vec3::Y * 1.0, tipo, fisica);
+    parte(&mut app, ponte, Vec3::Y * 0.9, Vec3::new(3.0, 0.2, 1.0));
+    for x in [-1.3, 1.3] {
+        parte(&mut app, ponte, Vec3::X * x, Vec3::new(0.4, 1.6, 1.0));
+    }
+    let dentro = cubo(&mut app, "Dentro", Vec3::Y * 0.5, Some(Corpo::default()));
+    jogar(&mut app, 180);
+    // Com um casco, o cubo seria cuspido para fora do vão.
+    let cubo = posicao(&app, dentro);
+    assert!(cubo.x.abs() < 0.2 && cubo.y < 0.7, "cubo em {cubo}");
+    let ponte = posicao(&app, ponte);
+    assert!(ponte.y < 0.95 && ponte.y > 0.6, "ponte em {ponte}");
+    sem_erros(&app);
+}
+
+#[test]
+fn gerar_colisor_faz_uma_caixa_por_parte() {
+    let mut app = app("gerar-colisor");
+    app.add_systems(Update, super::gerar::atender);
+    let tipo = Tipo::Modelo {
+        arquivo: "modelos/x.glb".into(),
+    };
+    let modelo = objeto(&mut app, "Mesa", Vec3::ZERO, tipo, default());
+    app.world_mut()
+        .entity_mut(modelo)
+        .insert(super::PedeColisor(super::GerarColisor::CaixaPorParte));
+    app.update();
+    // Sem o modelo carregado o pedido espera.
+    assert!(app.world().get::<super::PedeColisor>(modelo).is_some());
+    parte(&mut app, modelo, Vec3::Y, Vec3::new(2.0, 0.2, 1.0));
+    parte(&mut app, modelo, Vec3::X, Vec3::new(0.2, 1.0, 0.2));
+    app.update();
+    app.update();
+    assert!(app.world().get::<super::PedeColisor>(modelo).is_none());
+    let fisica = app.world().get::<Fisica>(modelo).unwrap();
+    let mut centros: Vec<_> = fisica.colisores.iter().map(|c| c.centro).collect();
+    centros.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(centros, [(0.0, 1.0, 0.0), (1.0, 0.0, 0.0)]);
+}
+
+#[test]
+fn colisor_em_partes_vai_e_volta_no_arquivo() {
+    let colisor = Colisor::novo(Forma::Decomposta);
+    let texto = ron::to_string(&colisor).unwrap();
+    assert_eq!(ron::from_str::<Colisor>(&texto).unwrap(), colisor);
 }

@@ -6,8 +6,12 @@ use bevy_egui::egui;
 
 use super::{Objetos, tema};
 use crate::{
-    entrada::Acao,
+    acoes::{self, AcaoPronta},
+    animacao::Clipes,
+    cena::Tipo,
+    config::ConfigDoProjeto,
     logica::{Ligacao, Logica, Valor},
+    projeto::{Item, Projeto},
 };
 
 /// Os que a engine emite sozinha.
@@ -25,17 +29,36 @@ const DA_ENGINE: [(&str, &str); 8] = [
 /// A janela "Ligar evento".
 struct Rascunho {
     entidade: Entity,
+    /// A ligação que se está editando; `None` é uma nova.
+    indice: Option<usize>,
     evento: String,
-    /// `true` deixa digitar o nome do evento.
+    /// `true` deixa escolher o evento (um próprio).
     proprio: bool,
     alvo: String,
+    /// `None` chama uma função de script.
+    acao: Option<AcaoPronta>,
     funcao: String,
     args: String,
+    atraso: f32,
+    /// O nome que se digita para declarar um evento.
+    novo: String,
+}
+
+/// O que a janela oferece nas listas.
+struct Listas {
+    objetos: Vec<String>,
+    eventos: Vec<String>,
+    /// Funções dos scripts do alvo.
+    funcoes: Vec<String>,
+    animacoes: Vec<String>,
+    prefabs: Vec<String>,
+    cenas: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct Painel {
     rascunho: Option<Rascunho>,
+    conferido: bool,
 }
 
 pub enum Pedido {
@@ -46,6 +69,19 @@ pub enum Pedido {
         /// Parâmetros depois do `obj`; `None` só abre.
         parametros: Option<Vec<String>>,
     },
+    /// Acrescenta um evento à lista do projeto.
+    Declarar(String),
+}
+
+/// Os nomes das funções de um script que um evento pode chamar.
+fn funcoes(codigo: &str) -> Vec<String> {
+    codigo
+        .lines()
+        .filter_map(|linha| linha.trim_start().strip_prefix("fn "))
+        .filter_map(|resto| resto.split_once('('))
+        .map(|(nome, _)| nome.trim().to_string())
+        .filter(|n| !matches!(n.as_str(), "atualizar" | "variaveis"))
+        .collect()
 }
 
 /// `emitir("morreu")` num script faz o evento aparecer na lista.
@@ -72,14 +108,16 @@ fn nome_de_funcao(objeto: &str, evento: &str) -> String {
 }
 
 impl Painel {
+    #[allow(clippy::too_many_arguments)]
     pub fn desenhar(
         &mut self,
         ui: &mut egui::Ui,
         commands: &mut Commands,
         objetos: &Objetos,
         selecionados: &[Entity],
-        raiz: &std::path::Path,
-        acoes: &[Acao],
+        projeto: &Projeto,
+        config: &ConfigDoProjeto,
+        clipes: &Clipes,
     ) -> Option<Pedido> {
         let mut pedido = None;
         let [entidade] = selecionados else {
@@ -92,6 +130,8 @@ impl Painel {
         let nome = objeto.2.to_string();
         let atual = objeto.11.cloned().unwrap_or_default();
         let mut logica = atual.clone();
+        let raiz = &projeto.raiz;
+        let acoes = &config.acoes;
 
         let mut eventos: Vec<(String, String)> = Vec::new();
         for script in objeto.6.iter().flat_map(|s| &s.0) {
@@ -100,7 +140,17 @@ impl Painel {
                 eventos.push((evento.clone(), evento));
             }
         }
+        eventos.extend(config.eventos.iter().map(|e| (e.clone(), e.clone())));
         eventos.extend(DA_ENGINE.map(|(e, n)| (e.to_string(), n.to_string())));
+        if matches!(objeto.4, Tipo::Modelo { .. }) || objeto.12.is_some() {
+            for evento in objeto.12.iter().flat_map(|a| a.eventos()) {
+                eventos.push((evento.clone(), format!("Animação: {evento}")));
+            }
+            eventos.push(("ao_terminar_animacao".into(), "Animação terminou".into()));
+        }
+        if objeto.14.1.is_some_and(|n| n.agente.is_some()) {
+            eventos.push(("ao_chegar".into(), "Chegou ao destino".into()));
+        }
         if objeto.9.is_some() {
             eventos.push(("ao_terminar_som".into(), "Som terminou".into()));
         }
@@ -117,6 +167,12 @@ impl Painel {
         let mut vistos = std::collections::HashSet::new();
         eventos.retain(|e| vistos.insert(e.0.clone()));
 
+        // `CHRONOS_LIGAR=ao_iniciar` abre a janela, para as capturas.
+        if !std::mem::replace(&mut self.conferido, true)
+            && let Ok(evento) = std::env::var("CHRONOS_LIGAR")
+        {
+            self.abrir(*entidade, &nome, &evento, false);
+        }
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -146,14 +202,27 @@ impl Painel {
                         } else {
                             &ligacao.alvo
                         };
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add_space(14.0);
                             if ui.small_button("✖").on_hover_text("Desligar").clicked() {
                                 remover = Some(i);
                             }
+                            if ui.small_button("✏").on_hover_text("Editar").clicked() {
+                                self.editar(*entidade, i, ligacao);
+                            }
+                            let atraso = if ligacao.atraso > 0.0 {
+                                format!(" após {:.1} s", ligacao.atraso)
+                            } else {
+                                String::new()
+                            };
+                            if let Some(acao) = &ligacao.acao {
+                                ui.label(format!("» {alvo}: {}{atraso}", acao.descricao()));
+                                return;
+                            }
                             let args: Vec<String> =
                                 ligacao.args.iter().map(Valor::como_texto).collect();
-                            let texto = format!("» {alvo}.{}({})", ligacao.funcao, args.join(", "));
+                            let texto =
+                                format!("» {alvo}.{}({}){atraso}", ligacao.funcao, args.join(", "));
                             if ui.link(texto).clicked() {
                                 pedido = Some(Pedido::Funcao {
                                     alvo: alvo.clone(),
@@ -173,22 +242,32 @@ impl Painel {
                 }
             });
 
-        let nomes: Vec<String> = objetos.iter().map(|o| o.2.to_string()).collect();
-        if let Some(novo) = self.janela(ui.ctx(), *entidade, &nome, nomes) {
-            let alvo = if novo.alvo.is_empty() {
-                nome.clone()
-            } else {
-                novo.alvo.clone()
-            };
-            let mut parametros = vec!["outro".to_string()];
-            parametros.extend((1..=novo.args.len()).map(|n| format!("arg{n}")));
-            pedido = Some(Pedido::Funcao {
-                alvo,
-                funcao: novo.funcao.clone(),
-                parametros: Some(parametros),
-            });
-            if !logica.eventos.contains(&novo) {
-                logica.eventos.push(novo);
+        if self.rascunho.is_some() {
+            let listas = self.listas(&nome, objetos, projeto, config, clipes);
+            let (novo, declarar) = self.janela(ui.ctx(), *entidade, &nome, &listas);
+            if let Some(declarar) = declarar {
+                pedido = Some(Pedido::Declarar(declarar));
+            }
+            if let Some((indice, novo)) = novo {
+                // Uma função nova é criada no script de quem recebe.
+                if novo.acao.is_none() {
+                    let alvo = if novo.alvo.is_empty() {
+                        nome.clone()
+                    } else {
+                        novo.alvo.clone()
+                    };
+                    let mut parametros = vec!["outro".to_string()];
+                    parametros.extend((1..=novo.args.len()).map(|n| format!("arg{n}")));
+                    pedido = Some(Pedido::Funcao {
+                        alvo,
+                        funcao: novo.funcao.clone(),
+                        parametros: Some(parametros),
+                    });
+                }
+                match indice.and_then(|i| logica.eventos.get_mut(i)) {
+                    Some(antiga) => *antiga = novo,
+                    None => logica.eventos.push(novo),
+                }
             }
         }
         if logica != atual {
@@ -204,41 +283,131 @@ impl Painel {
     fn abrir(&mut self, entidade: Entity, nome: &str, evento: &str, proprio: bool) {
         self.rascunho = Some(Rascunho {
             entidade,
+            indice: None,
             evento: evento.to_string(),
             proprio,
             alvo: String::new(),
+            acao: Some(AcaoPronta::TocarSom),
             funcao: nome_de_funcao(nome, evento),
             args: String::new(),
+            atraso: 0.0,
+            novo: String::new(),
         });
     }
 
-    /// Devolve a ligação quando a pessoa confirma.
+    fn editar(&mut self, entidade: Entity, indice: usize, l: &Ligacao) {
+        self.rascunho = Some(Rascunho {
+            entidade,
+            indice: Some(indice),
+            evento: l.evento.clone(),
+            proprio: false,
+            alvo: l.alvo.clone(),
+            acao: l.acao.clone(),
+            funcao: l.funcao.clone(),
+            args: l
+                .args
+                .iter()
+                .map(Valor::como_texto)
+                .collect::<Vec<_>>()
+                .join(", "),
+            atraso: l.atraso,
+            novo: String::new(),
+        });
+    }
+
+    fn listas(
+        &self,
+        nome: &str,
+        objetos: &Objetos,
+        projeto: &Projeto,
+        config: &ConfigDoProjeto,
+        clipes: &Clipes,
+    ) -> Listas {
+        let alvo = self
+            .rascunho
+            .as_ref()
+            .map(|r| r.alvo.as_str())
+            .filter(|a| !a.is_empty())
+            .unwrap_or(nome);
+        let mut nomes: Vec<String> = objetos.iter().map(|o| o.2.to_string()).collect();
+        nomes.sort();
+        let ler = |arquivo: &String| {
+            std::fs::read_to_string(projeto.raiz.join(arquivo)).unwrap_or_default()
+        };
+        let mut eventos = config.eventos.clone();
+        for script in projeto.todos(Item::Script) {
+            eventos.extend(emitidos(&ler(&script)));
+        }
+        eventos.sort();
+        eventos.dedup();
+        let do_alvo = objetos.iter().find(|o| o.2.as_str() == alvo);
+        let funcoes = do_alvo
+            .and_then(|o| o.6)
+            .map(|scripts| scripts.0.iter().flat_map(|a| funcoes(&ler(a))).collect())
+            .unwrap_or_default();
+        let animacoes = do_alvo.map_or_else(Vec::new, |o| {
+            let do_modelo = match o.4 {
+                Tipo::Modelo { arquivo } => clipes.0.get(arquivo.as_str()),
+                _ => None,
+            };
+            let do_modelo = do_modelo.map_or(&[][..], |c| c.as_slice());
+            o.12.cloned().unwrap_or_default().estados(do_modelo)
+        });
+        Listas {
+            objetos: nomes,
+            eventos,
+            funcoes,
+            animacoes,
+            prefabs: projeto.todos(Item::Prefab),
+            cenas: projeto.todos(Item::Cena),
+        }
+    }
+
+    /// Devolve a ligação quando a pessoa confirma, e um evento a declarar.
     fn janela(
         &mut self,
         ctx: &egui::Context,
         entidade: Entity,
         nome: &str,
-        mut nomes: Vec<String>,
-    ) -> Option<Ligacao> {
+        listas: &Listas,
+    ) -> (Option<(Option<usize>, Ligacao)>, Option<String>) {
         // Trocar de objeto descarta a janela.
-        let mut r = self.rascunho.take().filter(|r| r.entidade == entidade)?;
-        nomes.sort();
-        let (mut ligar, mut fechar) = (false, false);
+        let Some(mut r) = self.rascunho.take().filter(|r| r.entidade == entidade) else {
+            return (None, None);
+        };
+        let (mut ligar, mut fechar, mut declarar) = (false, false, None);
         let modal = egui::Modal::new("ligar_evento".into())
             .frame(tema::cartao().inner_margin(12))
             .show(ctx, |ui| {
-                ui.set_width(320.0);
+                ui.set_width(380.0);
                 ui.label(tema::titulo("Ligar evento"));
                 egui::Grid::new("ligacao").num_columns(2).show(ui, |ui| {
                     ui.label("Evento");
                     if r.proprio {
-                        if ui.text_edit_singleline(&mut r.evento).changed() {
-                            r.funcao = nome_de_funcao(nome, &r.evento);
-                        }
+                        lista(ui, "evento", &mut r.evento, &listas.eventos);
+                        ui.end_row();
+                        ui.label("Declarar outro");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.novo)
+                                    .hint_text("abriu")
+                                    .desired_width(160.0),
+                            );
+                            let limpo = r.novo.trim().to_string();
+                            if ui
+                                .add_enabled(!limpo.is_empty(), egui::Button::new("Declarar"))
+                                .clicked()
+                            {
+                                declarar = Some(limpo.clone());
+                                r.evento = limpo;
+                                r.novo.clear();
+                            }
+                        });
                     } else {
                         ui.monospace(&r.evento);
                     }
                     ui.end_row();
+
                     ui.label("Quem recebe");
                     let mostrado = if r.alvo.is_empty() {
                         format!("{nome} (o próprio)")
@@ -248,7 +417,7 @@ impl Painel {
                     egui::ComboBox::from_id_salt("alvo_do_evento")
                         .selected_text(mostrado)
                         .show_ui(ui, |ui| {
-                            for outro in &nomes {
+                            for outro in &listas.objetos {
                                 let valor = if outro == nome {
                                     String::new()
                                 } else {
@@ -258,20 +427,63 @@ impl Painel {
                             }
                         });
                     ui.end_row();
-                    ui.label("Função");
-                    ui.text_edit_singleline(&mut r.funcao);
+
+                    ui.label("O que fazer");
+                    let mostrado = r.acao.as_ref().map_or("Chamar função", AcaoPronta::nome);
+                    egui::ComboBox::from_id_salt("acao_do_evento")
+                        .selected_text(mostrado)
+                        .height(360.0)
+                        .show_ui(ui, |ui| {
+                            for modelo in acoes::modelos() {
+                                let escolhida =
+                                    r.acao.as_ref().is_some_and(|a| a.nome() == modelo.nome());
+                                if ui.selectable_label(escolhida, modelo.nome()).clicked()
+                                    && !escolhida
+                                {
+                                    r.acao = Some(modelo);
+                                }
+                            }
+                            // Desligar a emissão é o outro valor de "Ligar".
+                            let desligar = AcaoPronta::Emissao(false);
+                            let escolhida = r.acao.as_ref() == Some(&desligar);
+                            if ui.selectable_label(escolhida, desligar.nome()).clicked() {
+                                r.acao = Some(desligar);
+                            }
+                            if ui
+                                .selectable_label(r.acao.is_none(), "Chamar função")
+                                .clicked()
+                            {
+                                r.acao = None;
+                            }
+                        });
                     ui.end_row();
-                    ui.label("Argumentos");
-                    ui.add(egui::TextEdit::singleline(&mut r.args).hint_text("10, abrir"));
+
+                    parametros(ui, &mut r, listas);
+
+                    ui.label("Atraso (s)");
+                    ui.add(
+                        egui::DragValue::new(&mut r.atraso)
+                            .speed(0.05)
+                            .range(0.0..=3600.0),
+                    );
                     ui.end_row();
                 });
-                let valida = r
-                    .funcao
-                    .starts_with(|c: char| c.is_alphabetic() || c == '_')
-                    && r.funcao.chars().all(|c| c.is_alphanumeric() || c == '_')
-                    && !r.evento.trim().is_empty();
+                let valida = !r.evento.trim().is_empty()
+                    && match &r.acao {
+                        Some(acao) => !acao.incompleta(),
+                        None => {
+                            r.funcao
+                                .starts_with(|c: char| c.is_alphabetic() || c == '_')
+                                && r.funcao.chars().all(|c| c.is_alphanumeric() || c == '_')
+                        }
+                    };
                 ui.horizontal(|ui| {
-                    ligar = ui.add_enabled(valida, egui::Button::new("Ligar")).clicked();
+                    let texto = if r.indice.is_some() {
+                        "Salvar"
+                    } else {
+                        "Ligar"
+                    };
+                    ligar = ui.add_enabled(valida, egui::Button::new(texto)).clicked();
                     fechar = ui.button("Cancelar").clicked();
                 });
             });
@@ -279,20 +491,127 @@ impl Painel {
             let args = r
                 .args
                 .split(',')
-                .filter(|a| !a.trim().is_empty())
+                .filter(|a| r.acao.is_none() && !a.trim().is_empty())
                 .map(Valor::de_texto)
                 .collect();
-            return Some(Ligacao {
+            let funcao = if r.acao.is_none() {
+                r.funcao
+            } else {
+                String::new()
+            };
+            let ligacao = Ligacao {
                 evento: r.evento.trim().to_string(),
                 alvo: r.alvo,
-                funcao: r.funcao,
+                funcao,
                 args,
-            });
+                acao: r.acao,
+                atraso: r.atraso,
+            };
+            return (Some((r.indice, ligacao)), declarar);
         }
         if !fechar && !modal.should_close() {
             self.rascunho = Some(r);
         }
-        None
+        (None, declarar)
+    }
+}
+
+/// Uma lista suspensa de nomes.
+fn lista(ui: &mut egui::Ui, id: &str, valor: &mut String, nomes: &[String]) {
+    let mostrado = if valor.is_empty() {
+        "Escolher…"
+    } else {
+        valor.as_str()
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(mostrado.to_string())
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            if nomes.is_empty() {
+                ui.weak("Nada para escolher.");
+            }
+            for nome in nomes {
+                ui.selectable_value(valor, nome.clone(), nome);
+            }
+        });
+}
+
+/// As linhas de cada ação.
+fn parametros(ui: &mut egui::Ui, r: &mut Rascunho, listas: &Listas) {
+    let Some(acao) = &mut r.acao else {
+        ui.label("Função");
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut r.funcao).desired_width(180.0));
+            ui.menu_button("Existentes", |ui| {
+                if listas.funcoes.is_empty() {
+                    ui.weak("O alvo não tem funções.");
+                }
+                for nome in &listas.funcoes {
+                    if ui.button(nome).clicked() {
+                        r.funcao = nome.clone();
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.end_row();
+        ui.label("Argumentos");
+        ui.add(egui::TextEdit::singleline(&mut r.args).hint_text("10, abrir"));
+        ui.end_row();
+        return;
+    };
+    match acao {
+        AcaoPronta::Animar(x) => {
+            ui.label("Animação");
+            lista(ui, "animacao", x, &listas.animacoes);
+            ui.end_row();
+        }
+        AcaoPronta::AndarAte(x) => {
+            ui.label("Objeto");
+            lista(ui, "andar", x, &listas.objetos);
+            ui.end_row();
+        }
+        AcaoPronta::Criar(x) => {
+            ui.label("Prefab");
+            lista(ui, "prefab", x, &listas.prefabs);
+            ui.end_row();
+        }
+        AcaoPronta::TrocarCena(x) => {
+            ui.label("Cena");
+            lista(ui, "cena", x, &listas.cenas);
+            ui.end_row();
+        }
+        AcaoPronta::Emitir(x) => {
+            ui.label("Evento a emitir");
+            lista(ui, "emitir", x, &listas.eventos);
+            ui.end_row();
+        }
+        AcaoPronta::Rajada(quantas) => {
+            ui.label("Quantidade");
+            ui.horizontal(|ui| {
+                let mut propria = quantas.is_some();
+                if ui.checkbox(&mut propria, "Outra").changed() {
+                    *quantas = propria.then_some(20);
+                }
+                if let Some(n) = quantas {
+                    ui.add(egui::DragValue::new(n).range(1..=1000));
+                }
+            });
+            ui.end_row();
+        }
+        AcaoPronta::Vibrar { forca, segundos } => {
+            ui.label("Força");
+            ui.add(egui::Slider::new(forca, 0.0..=1.0));
+            ui.end_row();
+            ui.label("Duração (s)");
+            ui.add(
+                egui::DragValue::new(segundos)
+                    .speed(0.02)
+                    .range(0.05..=10.0),
+            );
+            ui.end_row();
+        }
+        _ => {}
     }
 }
 

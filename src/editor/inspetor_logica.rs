@@ -31,6 +31,29 @@ pub fn desenhar(
             }
         });
     }
+    if !scripts.is_empty() || logica.jogador > 0 || !logica.eventos.is_empty() {
+        secao(ui, "Jogador", |ui| {
+            let nome = |j: u8| match j {
+                0 => "Qualquer um".to_string(),
+                j => format!("Jogador {j}"),
+            };
+            ui.horizontal(|ui| {
+                ui.label("Controle");
+                egui::ComboBox::from_id_salt(("jogador", entidade))
+                    .selected_text(nome(logica.jogador))
+                    .show_ui(ui, |ui| {
+                        for j in 0..=4 {
+                            ui.selectable_value(&mut logica.jogador, j, nome(j));
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "De quem o jogo.acao e o jogo.controle deste objeto ouvem. \
+                         O jogador 1 tem também o teclado e o mouse.",
+                    );
+            });
+        });
+    }
     secao(ui, "Grupos", |ui| grupos(ui, entidade, &mut logica.grupos));
     if logica != atual.cloned().unwrap_or_default() {
         if logica.vazia() {
@@ -41,7 +64,7 @@ pub fn desenhar(
     }
 }
 
-fn declaradas(scripts: &[String], projeto: &Projeto) -> Vec<Declaracao> {
+pub fn declaradas(scripts: &[String], projeto: &Projeto) -> Vec<Declaracao> {
     scripts
         .iter()
         .filter_map(|a| std::fs::read_to_string(projeto.raiz.join(a)).ok())

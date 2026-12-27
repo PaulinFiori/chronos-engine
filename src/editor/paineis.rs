@@ -20,17 +20,21 @@ pub enum Painel {
     Console,
     Script,
     Eventos,
+    Controle,
+    Animador,
 }
 
 impl Painel {
     /// Os que podem ser fechados, na ordem do menu Janela. A vista fica sempre.
-    pub const FECHAVEIS: [Self; 6] = [
+    pub const FECHAVEIS: [Self; 8] = [
         Self::Hierarquia,
         Self::Inspetor,
         Self::Projeto,
         Self::Console,
         Self::Script,
         Self::Eventos,
+        Self::Controle,
+        Self::Animador,
     ];
 
     pub fn nome(self) -> &'static str {
@@ -42,6 +46,8 @@ impl Painel {
             Self::Console => "Console",
             Self::Script => "Script",
             Self::Eventos => "Eventos",
+            Self::Controle => "Controle",
+            Self::Animador => "Animador",
         }
     }
 }
@@ -125,8 +131,8 @@ impl Layout {
         }
         // Projeto e Console voltam para perto um do outro; o Script, da vista.
         let par = match painel {
-            Painel::Script => Some(Painel::Vista),
-            Painel::Eventos => Some(Painel::Inspetor),
+            Painel::Script | Painel::Animador => Some(Painel::Vista),
+            Painel::Eventos | Painel::Controle => Some(Painel::Inspetor),
             Painel::Projeto => Some(Painel::Console),
             Painel::Console => Some(Painel::Projeto),
             _ => None,
@@ -268,7 +274,7 @@ impl TabViewer for Visor<'_> {
             Painel::Hierarquia => [false, true],
             // Estreito demais, o inspetor rola de lado em vez de cortar.
             Painel::Inspetor => [true, true],
-            Painel::Eventos => [false, false],
+            Painel::Eventos | Painel::Controle | Painel::Animador => [false, false],
         }
     }
 

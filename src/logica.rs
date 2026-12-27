@@ -6,9 +6,14 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::acoes::AcaoPronta;
+
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct Logica {
+    /// De qual jogador o objeto ouve o controle (1 a 4); 0 é de qualquer um.
+    #[serde(skip_serializing_if = "e_qualquer")]
+    pub jogador: u8,
     /// Só o que foi mudado no Inspetor; o resto vale o padrão do script.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub variaveis: BTreeMap<String, Valor>,
@@ -18,6 +23,14 @@ pub struct Logica {
     pub eventos: Vec<Ligacao>,
 }
 
+fn e_na_hora(atraso: &f32) -> bool {
+    *atraso <= 0.0
+}
+
+fn e_qualquer(jogador: &u8) -> bool {
+    *jogador == 0
+}
+
 impl Logica {
     pub fn vazia(&self) -> bool {
         *self == Self::default()
@@ -25,14 +38,22 @@ impl Logica {
 }
 
 /// Quando `evento` acontece neste objeto, chama `funcao` nos scripts do alvo.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Ligacao {
     pub evento: String,
     /// Nome do objeto que recebe; vazio é o próprio.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub alvo: String,
+    /// Vazia quando há uma `acao`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub funcao: String,
+    /// Uma ação pronta, no lugar de chamar uma função.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acao: Option<AcaoPronta>,
+    /// Segundos (do tempo do mundo) antes de acontecer.
+    #[serde(default, skip_serializing_if = "e_na_hora")]
+    pub atraso: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<Valor>,
 }

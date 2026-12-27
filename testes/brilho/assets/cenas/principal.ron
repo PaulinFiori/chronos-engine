@@ -1,0 +1,24 @@
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 20.0, cor: (70, 75, 85)), fisica: Some((colisores: [(forma: Caixa(tamanho: (20.0, 0.1, 20.0)))]))),
+    (nome: "Sol", rotacao: (-50.0, 30.0, 0.0), tipo: Sol(lux: 2500.0)),
+    (nome: "Camera", posicao: (0.0, 2.6, -7.0), rotacao: (-164.0, 0.0, 180.0), tipo: Camera),
+    // Fonte que cai e quica, com rastro.
+    (nome: "Fonte", posicao: (2.4, 0.4, 0.0), tipo: Vazio, particulas: Some((
+        por_segundo: 25.0, vida: (2.0, 2.6), velocidade: (3.0, 4.0), abertura: 20.0, gravidade: 1.0,
+        tamanho: (0.12, 0.08), cor: (90, 200, 255, 255), cor_final: (40, 90, 255, 0), brilho: 4.0,
+        rastro: 0.15, colisao: Some((quique: 0.6))))),
+    // Folha de quadros, num anel, com curvas, e um segundo emissor em caixa.
+    (nome: "Portal", posicao: (0.0, 1.2, 0.0), tipo: Vazio, particulas: Some((
+        nome: "anel", emissao: Anel, raio: 0.9, direcao: (0.0, 0.0, -1.0), abertura: 0.0,
+        por_segundo: 60.0, maximo: 300, velocidade: (0.05, 0.2), vida: (1.0, 1.4),
+        textura: Some("imagens/folha.png"), folha: (2, 2), quadros_por_segundo: 6.0,
+        curva_de_tamanho: [(0.0, 0.0), (0.2, 0.3), (1.0, 0.05)],
+        curva_de_cor: [(0.0, (255, 255, 255, 255)), (0.4, (255, 120, 40, 255)), (1.0, (120, 20, 200, 0))],
+        brilho: 3.0,
+        outros: [(nome: "poeira", emissao: Caixa(tamanho: (2.0, 2.0, 0.5)), por_segundo: 20.0,
+            velocidade: (0.1, 0.3), tamanho: (0.05, 0.0), cor: (255, 240, 160, 200))]))),
+    // Pela superfície do próprio cubo.
+    (nome: "Cubo", posicao: (-2.4, 0.8, 0.0), rotacao: (0.0, 30.0, 0.0), tipo: Caixa(tamanho: (0.9, 0.9, 0.9), cor: (40, 40, 50)), particulas: Some((
+        emissao: Malha, abertura: 5.0, por_segundo: 150.0, maximo: 400, velocidade: (0.2, 0.5), vida: (0.5, 0.9),
+        tamanho: (0.08, 0.0), cor: (120, 255, 140, 255), cor_final: (20, 120, 60, 0), brilho: 3.0))),
+])

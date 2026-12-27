@@ -1,6 +1,6 @@
 [package]
 name = "chronos_engine"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
@@ -21,6 +21,8 @@ rfd = "0.18"
 serde_json = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 dunce = "1.0.5"
+# As chaves da raiz para o movimento vindo da animação (o mesmo do Bevy).
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 # Servidor MCP do editor: HTTP, token aleatório e a imagem da vista em PNG.
 tiny_http = "0.12"
 getrandom = "0.4"

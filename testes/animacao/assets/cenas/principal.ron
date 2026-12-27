@@ -1,0 +1,9 @@
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 20.0, cor: (90, 110, 90))),
+    (nome: "Sol", rotacao: (-50.0, 30.0, 0.0), tipo: Sol(lux: 9000.0)),
+    (nome: "Camera", posicao: (2.2, 1.6, -3.6), rotacao: (-170.0, 30.0, 180.0), tipo: Camera),
+    (nome: "Boneco", tipo: Modelo(arquivo: "modelos/boneco.glb"), scripts: ["scripts/boneco.rhai"],
+     animacao: Some((inicial: Some("parado"), clipes: {
+        "atacando": (repetir: false, eventos: [(nome: "golpe", quadro: 18, ate: Some(26))]),
+     }))),
+])

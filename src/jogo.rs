@@ -3,20 +3,27 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
+use bevy::{
+    ecs::system::SystemParam, input::gamepad::GamepadRumbleRequest, prelude::*,
+    window::PrimaryWindow,
+};
 use rhai::Dynamic;
 
 use crate::{
+    acoes::{self, Disparo},
+    animacao::{self, Animados, Aviso, Clipes, Tocadores},
     cena::{self, Instantaneo, NaCena, PedidoDeCena, Tipo, UsaScripts},
     config::ConfigDoProjeto,
     console::Console,
     cursor::Trava,
-    entrada::{MouseAcumulado, juntar_mouse},
+    entrada::{Entradas, MouseAcumulado, juntar_mouse},
     fisica::{Mundo, alvos_do_raio},
     logica::Logica,
     parentesco::Pai,
+    particulas::Emissores,
     projeto::Projeto,
     scripts::{Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Pedido, Scripts, para_dynamic},
+    vibracao::{self, Vibracoes},
 };
 
 /// Eventos que geram outros eventos param aqui, para não travar o quadro.
@@ -43,6 +50,8 @@ pub struct Jogo {
     pub area_do_jogo: Option<Rect>,
     /// O cursor preso pelo `travar_mouse`.
     pub trava: Trava,
+    /// Há um Mesh Collider de modelo ainda carregando: o jogo espera.
+    pub esperando_modelos: bool,
     /// Conta os `trocar_cena`, para o som recomeçar na cena nova.
     pub cenas_trocadas: u32,
     /// A cena aberta pelo `trocar_cena`, neste Play.
@@ -67,6 +76,7 @@ impl Default for Jogo {
             trava: Trava::default(),
             cenas_trocadas: 0,
             cena_do_play: None,
+            esperando_modelos: false,
             comecou: false,
             antes: None,
             quadros_pedidos: 0,
@@ -77,7 +87,12 @@ impl Default for Jogo {
 
 impl Jogo {
     fn deve_avancar(&self) -> bool {
-        self.modo == Modo::Jogando || self.quadros_pedidos > 0
+        !self.esperando_modelos && (self.modo == Modo::Jogando || self.quadros_pedidos > 0)
+    }
+
+    /// O primeiro passo do Play ainda não rodou.
+    pub fn comecando(&self) -> bool {
+        self.comecou
     }
 
     pub fn rodando(&self) -> bool {
@@ -97,6 +112,7 @@ impl Jogo {
         self.modo = Modo::Jogando;
         self.quadros_pedidos = 0;
         self.passos = 0;
+        self.esperando_modelos = false;
         self.trava = Trava::default();
     }
 
@@ -168,9 +184,23 @@ impl Plugin for JogoPlugin {
             .init_resource::<Passo>()
             .init_resource::<Mundo>()
             .init_resource::<MouseAcumulado>()
+            .init_resource::<Entradas>()
+            .init_resource::<Vibracoes>()
+            .add_message::<GamepadRumbleRequest>()
+            .add_systems(
+                Update,
+                (
+                    vibracao::atender,
+                    acoes::aplicar_visibilidade,
+                    acoes::aplicar_cor,
+                ),
+            )
             .insert_resource(Time::<Fixed>::from_hz(60.0))
             .configure_sets(FixedUpdate, FimDoPasso.after(PassoDoJogo))
-            .add_systems(PreUpdate, juntar_mouse.after(bevy::input::InputSystems))
+            .add_systems(
+                PreUpdate,
+                (juntar_mouse, juntar_entradas, avisar_controles).after(bevy::input::InputSystems),
+            )
             .add_systems(FixedUpdate, simular.in_set(PassoDoJogo))
             .add_systems(FixedUpdate, despachar.in_set(FimDoPasso));
     }
@@ -247,10 +277,51 @@ fn chamar_global(
     }
 }
 
+/// Guarda o que foi apertado até um passo do jogo ver.
+pub(crate) fn juntar_entradas(
+    jogo: Res<Jogo>,
+    mut entradas: ResMut<Entradas>,
+    teclado: Option<Res<ButtonInput<KeyCode>>>,
+    botoes: Option<Res<ButtonInput<MouseButton>>>,
+    controles: Query<(Entity, &Gamepad, Option<&Name>)>,
+    janela: Query<&Window, With<PrimaryWindow>>,
+    config: Option<Res<ConfigDoProjeto>>,
+) {
+    // Fora do Play (ou pausado) não há passo para ver os toques.
+    if !jogo.deve_avancar() {
+        entradas.consumir();
+    }
+    // Em segundo plano, o controle é de outro programa.
+    let em_foco = janela.iter().next().is_none_or(|j| j.focused);
+    let zona = config.map_or_else(|| ConfigDoProjeto::default().zona_morta, |c| c.zona_morta);
+    entradas.juntar(
+        teclado.as_deref(),
+        botoes.as_deref(),
+        controles
+            .iter()
+            .filter(|_| em_foco)
+            .map(|(e, c, n)| (e, c, n.map_or("", Name::as_str))),
+        zona,
+    );
+}
+
+fn avisar_controles(
+    novos: Query<Option<&Name>, Added<Gamepad>>,
+    mut saidos: RemovedComponents<Gamepad>,
+    mut console: ResMut<Console>,
+) {
+    for nome in &novos {
+        let nome = nome.map_or("sem nome", Name::as_str);
+        console.escrever(format!("Controle conectado: {nome}"));
+    }
+    for _ in saidos.read() {
+        console.escrever("Controle desconectado.");
+    }
+}
+
 #[derive(SystemParam)]
 struct Controles<'w, 's> {
-    teclado: Res<'w, ButtonInput<KeyCode>>,
-    botoes: Option<Res<'w, ButtonInput<MouseButton>>>,
+    entradas: ResMut<'w, Entradas>,
     mouse: ResMut<'w, MouseAcumulado>,
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     cameras: Query<'w, 's, &'static Camera, With<NaCena>>,
@@ -302,6 +373,7 @@ fn simular(
     let mut nomes = BTreeSet::new();
     let mut grupos: HashMap<String, Vec<String>> = HashMap::new();
     let mut posicoes = Vec::new();
+    let mut jogadores = HashMap::new();
     let mut ordem: Vec<_> = atores.iter().map(|a| (a.1.0, a.0)).collect();
     ordem.sort_unstable();
     for &(_, entidade) in &ordem {
@@ -309,6 +381,9 @@ fn simular(
             continue;
         };
         nomes.insert(nome.to_string());
+        if let Some(jogador) = logica.map(|l| l.jogador).filter(|j| *j > 0) {
+            jogadores.insert(entidade, jogador);
+        }
         for grupo in logica.iter().flat_map(|l| &l.grupos) {
             grupos
                 .entry(grupo.clone())
@@ -319,6 +394,7 @@ fn simular(
         posicoes.push((nome.to_string(), transform.translation));
     }
     scripts.definir_objetos(nomes, grupos);
+    scripts.definir_jogadores(jogadores);
 
     // Teclas e mouse não chegam aos scripts enquanto se usa o editor.
     let movimento = std::mem::take(&mut controles.mouse.movimento);
@@ -336,8 +412,9 @@ fn simular(
         default()
     };
     let comandos = Comandos {
-        teclado: (jogo.teclado_livre || travado).then_some(&*controles.teclado),
-        botoes: controles.botoes.as_deref().filter(|_| mouse_livre),
+        entradas: &controles.entradas,
+        teclado: jogo.teclado_livre || travado,
+        botoes: mouse_livre,
         mouse,
         acoes: controles.config.as_deref().map_or(&[], |c| &c.acoes),
     };
@@ -347,7 +424,14 @@ fn simular(
             entrada.com_variaveis(ator.2.as_str(), &estado.variaveis);
         }
     }
-    let apertadas = entrada.apertadas.clone();
+    controles.entradas.consumir();
+    let quem_apertou = entrada.clone();
+    // O jogador de cada objeto que emite, para o `ao_apertar` ser só do dele.
+    let jogador_do_nome: HashMap<String, u8> = ordem
+        .iter()
+        .filter_map(|(_, e)| atores.get(*e).ok())
+        .filter_map(|a| Some((a.2.to_string(), a.5?.jogador)))
+        .collect();
     scripts.entrada = entrada;
     scripts.definir_alvos(alvos_do_raio(&mundo, |e| {
         atores.get(e).ok().map(|ator| *ator.3)
@@ -424,6 +508,7 @@ fn simular(
         }
     }
 
+    scripts.vencer_adiadas(dt);
     for (entidade, arquivo, funcao) in scripts.vencidas(dt) {
         if entidade == GLOBAL {
             chamar_global(&mut scripts, &projeto, &mut console, &arquivo, &funcao, &[]);
@@ -486,10 +571,11 @@ fn simular(
     let teclas: Vec<(String, String)> = scripts
         .ligacoes
         .iter()
-        .filter(|(_, l)| {
+        .filter(|(de, l)| {
+            let jogador = jogador_do_nome.get(de).copied().unwrap_or(0);
             l.evento
                 .strip_prefix("ao_apertar:")
-                .is_some_and(|a| apertadas.iter().any(|x| x == a))
+                .is_some_and(|a| quem_apertou.apertadas_de(jogador).iter().any(|x| x == a))
         })
         .map(|(origem, l)| (origem.clone(), l.evento.clone()))
         .filter(|par| avisados.insert(par.clone()))
@@ -508,9 +594,25 @@ fn simular(
     }
 }
 
+/// O que as animações precisam no fim do quadro.
+#[derive(SystemParam)]
+pub struct Animacoes<'w, 's> {
+    clipes: Option<Res<'w, Clipes>>,
+    tocadores: Option<ResMut<'w, Tocadores>>,
+    objetos: Animados<'w, 's>,
+}
+
+impl Animacoes<'_, '_> {
+    fn atender(&mut self, scripts: &Scripts, console: &mut Console, mundo: &mut Mundo) {
+        if let (Some(clipes), Some(tocadores)) = (&self.clipes, &mut self.tocadores) {
+            animacao::atender(tocadores, clipes, scripts, console, mundo, &self.objetos);
+        }
+    }
+}
+
 /// Atende o que os scripts pediram durante o quadro.
 #[allow(clippy::too_many_arguments)]
-fn despachar(
+pub fn despachar(
     mut commands: Commands,
     mut jogo: ResMut<Jogo>,
     passo: Res<Passo>,
@@ -521,6 +623,9 @@ fn despachar(
     mut mundo: ResMut<Mundo>,
     pais: Query<(Entity, &Pai)>,
     tipos: Query<&Tipo>,
+    mut animacoes: Animacoes,
+    mut emissores: Option<ResMut<Emissores>>,
+    mut vibracoes: Option<ResMut<Vibracoes>>,
 ) {
     if passo.0.is_none() {
         return;
@@ -543,6 +648,7 @@ fn despachar(
             }
             scripts.pedir(Pedido::Destruir(nome));
         }
+        animacoes.atender(&scripts, &mut console, &mut mundo);
         let pedidos = scripts.tirar_pedidos();
         if pedidos.is_empty() {
             break;
@@ -550,6 +656,7 @@ fn despachar(
         for pedido in pedidos {
             // (alvo, função, extras)
             let mut chamadas: Vec<(String, String, Vec<Dynamic>)> = Vec::new();
+            let mut disparos: Vec<Disparo> = Vec::new();
             match pedido {
                 Pedido::Emitir {
                     origem,
@@ -561,17 +668,20 @@ fn despachar(
                         if *de != origem || ligacao.evento != evento {
                             continue;
                         }
-                        let alvo = if ligacao.alvo.is_empty() {
-                            &origem
-                        } else {
-                            &ligacao.alvo
+                        let disparo = Disparo {
+                            origem: origem.clone(),
+                            ligacao: ligacao.clone(),
+                            outro: outro.clone(),
+                            args: args.clone(),
                         };
-                        let mut extras = vec![Dynamic::from(outro.clone())];
-                        extras.extend(ligacao.args.iter().map(para_dynamic));
-                        extras.extend(args.iter().cloned());
-                        chamadas.push((alvo.clone(), ligacao.funcao.clone(), extras));
+                        if ligacao.atraso > 0.0 {
+                            scripts.adiar(disparo);
+                        } else {
+                            disparos.push(disparo);
+                        }
                     }
                 }
+                Pedido::Disparar(disparo) => disparos.push(*disparo),
                 Pedido::Avisar {
                     grupo,
                     funcao,
@@ -583,6 +693,86 @@ fn despachar(
                     }
                 }
                 Pedido::TrocarCena(arquivo) => proxima_cena = Some(arquivo),
+                Pedido::Vibrar(vibracao) => {
+                    if let Some(vibracoes) = &mut vibracoes {
+                        vibracoes.pedir(vibracao);
+                    }
+                }
+                Pedido::PararVibracao => {
+                    if let Some(vibracoes) = &mut vibracoes {
+                        vibracoes.parar();
+                    }
+                }
+                Pedido::Agente(entidade, destino) => {
+                    mundo.estados.entry(entidade).or_default().destino = Some(destino);
+                }
+                Pedido::Chegou(entidade) => {
+                    let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
+                    else {
+                        continue;
+                    };
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    chamar_nos_scripts(
+                        &mut scripts,
+                        &projeto,
+                        &mut console,
+                        Dono {
+                            objeto: entidade,
+                            nome: nome.as_str(),
+                        },
+                        usados,
+                        "ao_chegar",
+                        &[],
+                        &mut transform,
+                        estado,
+                    );
+                    scripts.pedir(Pedido::Emitir {
+                        origem: nome.to_string(),
+                        evento: "ao_chegar".into(),
+                        outro: nome.to_string(),
+                        args: Vec::new(),
+                    });
+                }
+                Pedido::Particulas(entidade, rajada) => {
+                    if let Some(emissores) = &mut emissores {
+                        emissores.pedir(entidade, rajada);
+                    }
+                }
+                Pedido::Animacao(entidade, aviso) => {
+                    let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
+                    else {
+                        continue;
+                    };
+                    let (funcao, parametro, evento) = match aviso {
+                        Aviso::Marca(marca) => ("ao_animacao", marca.clone(), marca),
+                        Aviso::Terminou(clipe) => (
+                            "ao_terminar_animacao",
+                            clipe,
+                            "ao_terminar_animacao".to_string(),
+                        ),
+                    };
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    chamar_nos_scripts(
+                        &mut scripts,
+                        &projeto,
+                        &mut console,
+                        Dono {
+                            objeto: entidade,
+                            nome: nome.as_str(),
+                        },
+                        usados,
+                        funcao,
+                        &[parametro.into()],
+                        &mut transform,
+                        estado,
+                    );
+                    scripts.pedir(Pedido::Emitir {
+                        origem: nome.to_string(),
+                        evento,
+                        outro: nome.to_string(),
+                        args: Vec::new(),
+                    });
+                }
                 Pedido::SomTerminou(entidade) => {
                     let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
                     else {
@@ -696,6 +886,39 @@ fn despachar(
                     }
                 }
             }
+            for Disparo {
+                origem,
+                ligacao,
+                outro,
+                args,
+            } in disparos
+            {
+                let alvo = if ligacao.alvo.is_empty() {
+                    origem
+                } else {
+                    ligacao.alvo
+                };
+                let Some(acao) = ligacao.acao else {
+                    let mut extras = vec![Dynamic::from(outro)];
+                    extras.extend(ligacao.args.iter().map(para_dynamic));
+                    extras.extend(args);
+                    chamadas.push((alvo, ligacao.funcao, extras));
+                    continue;
+                };
+                let Some(&entidade) = por_nome.get(&alvo) else {
+                    console.escrever(format!("Evento: não há objeto \"{alvo}\""));
+                    continue;
+                };
+                let Ok((_, _, _, transform, _, _)) = atores.get(entidade) else {
+                    continue;
+                };
+                let alvo = acoes::Alvo {
+                    entidade,
+                    nome: &alvo,
+                    posicao: transform.translation,
+                };
+                acoes::executar(&acao, alvo, &scripts, &mut mundo, &mut console);
+            }
             for (alvo, funcao, extras) in chamadas {
                 let Some(&entidade) = por_nome.get(&alvo) else {
                     console.escrever(format!("Evento: não há objeto \"{alvo}\""));
@@ -790,10 +1013,13 @@ pub fn preparar_passo_de_teste(world: &mut World) {
     world.init_resource::<Time>();
     world.init_resource::<Passo>();
     world.init_resource::<MouseAcumulado>();
+    world.init_resource::<Entradas>();
     world.init_resource::<ButtonInput<KeyCode>>();
+    world.init_resource::<Clipes>();
+    world.init_resource::<Tocadores>();
     world.add_schedule(Schedule::new(FixedUpdate));
     world.schedule_scope(FixedUpdate, |_, passo| {
-        passo.add_systems((simular, despachar).chain());
+        passo.add_systems((juntar_entradas, simular, animacao::avancar, despachar).chain());
     });
 }
 

@@ -10,6 +10,7 @@ mod versoes;
 #[allow(dead_code)]
 #[path = "../../src/editor/seletor.rs"]
 mod seletor;
+#[allow(dead_code)]
 #[path = "../../src/editor/tema.rs"]
 mod tema;
 

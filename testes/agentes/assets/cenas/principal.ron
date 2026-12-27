@@ -1,0 +1,40 @@
+// Sem nenhum script. O azul patrulha e passa pela ligação de salto até a
+// plataforma; o vermelho persegue o alvo evitando a lama e o carrinho
+// amarelo em vaivém; o verde, mais largo, não cabe no vão e dá a volta.
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 24.0, cor: (90, 110, 90)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (24.0, 0.1, 24.0)), centro: (0.0, -0.05, 0.0))]))),
+    (nome: "Sol", rotacao: (-55.0, 30.0, 0.0), tipo: Sol(lux: 8000.0)),
+    (nome: "Camera", posicao: (0.0, 19.0, 14.0), rotacao: (-54.0, 0.0, 0.0), tipo: Camera),
+    (nome: "Muro esquerdo", posicao: (-7.0, 1.0, 0.0), tipo: Caixa(tamanho: (10.0, 2.0, 0.5), cor: (80, 90, 120)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (10.0, 2.0, 0.5)))]))),
+    (nome: "Muro direito", posicao: (3.75, 1.0, 0.0), tipo: Caixa(tamanho: (8.5, 2.0, 0.5), cor: (80, 90, 120)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (8.5, 2.0, 0.5)))]))),
+    (nome: "Plataforma", posicao: (8.0, 0.75, -7.0), tipo: Caixa(tamanho: (5.0, 1.5, 5.0), cor: (120, 110, 90)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (5.0, 1.5, 5.0)))]))),
+    (nome: "Salto de baixo", posicao: (4.6, 0.0, -7.0), tipo: Vazio,
+     navegacao: Some((salto: Some((ate: "Salto de cima", altura: 1.2))))),
+    (nome: "Salto de cima", posicao: (6.4, 1.5, -7.0), tipo: Vazio),
+    (nome: "Lama", posicao: (-1.0, 0.02, 4.5), escala: (6.0, 0.04, 4.0), tipo: Vazio,
+     navegacao: Some((area: Some(8.0)))),
+    (nome: "Lama (desenho)", posicao: (-1.0, 0.02, 4.5), tipo: Caixa(tamanho: (6.0, 0.04, 4.0), cor: (110, 80, 50))),
+    (nome: "Carrinho", posicao: (3.0, 0.6, 5.0), tipo: Caixa(tamanho: (0.6, 1.2, 3.0), cor: (230, 190, 40)),
+     navegacao: Some((obstaculo: true)),
+     animacao: Some((
+        inicial: Some("vaivem"),
+        proprias: {"vaivem": (duracao: 4.0, chaves: [
+            (suave: true),
+            (tempo: 2.0, posicao: (0.0, 0.0, -3.0), suave: true),
+            (tempo: 4.0),
+        ])},
+     ))),
+    (nome: "Ponto A", posicao: (-8.0, 0.0, -7.0), tipo: Vazio),
+    (nome: "Ponto B", posicao: (8.5, 1.5, -7.0), tipo: Vazio),
+    (nome: "Alvo", posicao: (7.0, 0.5, 7.0), tipo: Esfera(raio: 0.5, cor: (240, 240, 240))),
+    (nome: "Azul", posicao: (-8.0, 0.9, -5.0), tipo: Capsula(raio: 0.4, comprimento: 1.0, cor: (60, 130, 230)),
+     navegacao: Some((agente: Some((destino: Patrulha, patrulha: ["Ponto A", "Ponto B"]))))),
+    (nome: "Vermelho", posicao: (-8.0, 0.9, 4.5), tipo: Capsula(raio: 0.4, comprimento: 1.0, cor: (200, 70, 50)),
+     navegacao: Some((agente: Some((destino: Objeto("Alvo"), velocidade: 2.0, parada: 1.2))))),
+    (nome: "Verde", posicao: (-1.0, 0.9, -4.0), tipo: Capsula(raio: 0.9, comprimento: 0.2, cor: (60, 170, 80)),
+     navegacao: Some((agente: Some((destino: Objeto("Alvo"), velocidade: 2.0, parada: 2.0, raio: 0.9))))),
+])

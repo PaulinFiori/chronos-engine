@@ -8,6 +8,7 @@ Planejamento. **Os itens sem marca ainda não existem.**
 4. [MCP: acesso para IAs](#4-mcp-acesso-para-ias)
 5. [Tema claro e escuro](#5-tema-claro-e-escuro)
 6. [Jogos 2D](#6-jogos-2d) (depois do MCP)
+7. [Ferramentas para qualquer jogo](#7-ferramentas-para-qualquer-jogo)
 
 ---
 
@@ -312,6 +313,72 @@ mesmo build. Vem **depois do MCP**.
 
 **Pronto quando:** dá para montar um jogo 2D simples no editor, dar Play e gerar
 o build.
+
+---
+
+## 7. Ferramentas para qualquer jogo
+
+Pedido em 27/12/2026. Animação, gamepad, colisor, partículas, navegação e
+eventos foram feitos pensando no que o GDD do Chronos Edge pede. Devem passar a
+servir a **qualquer jogo, e a qualquer pessoa que use a engine**: o que for comum
+se faz pelo editor, sem depender de script. As listas abaixo são sugestões a
+confirmar antes de cada plano.
+
+### Gamepad: mapear tudo — feito em 27/12/2026
+
+- [x] Botão central, C, Z e 16 extras (traseiros), até onde o sistema os entrega.
+      No Windows (XInput) o central e os traseiros não chegam; o Steam pode
+      interceptar o central. Sem o aparelho, não conferido.
+- [x] `apertou` e `soltou` de cada botão em `jogo.controle`.
+- [x] Capturar a tecla ou o botão apertando, nas configurações do projeto.
+- [x] Vibração (`vibrar`), parando na pausa e no Parar.
+- [x] Até 4 jogadores, cada um com o seu controle (Inspetor > Jogador).
+- [x] Nomes dos botões conforme o controle (Xbox, PlayStation, Nintendo).
+- [x] Painel Controle, que mostra ao vivo o que o controle manda.
+
+### Animação — feito em 27/12/2026
+
+- [x] Misturar pela velocidade (ou outro valor) sem script.
+- [x] Camadas por osso (atacar andando) e movimento vindo da animação (root
+      motion; só deslocamento, sem giro).
+- [x] Editor de estados e transições, com condições (painel Animador).
+- [x] Prender um objeto a um osso (Inspetor > Preso a um osso).
+- [x] Animar posição, giro, escala e cor por quadros-chave, com ou sem modelo
+      (sem prévia no editor: vê-se no Play).
+
+### Partículas — feito em 27/12/2026
+
+- [x] Textura e folha de quadros, curvas de tamanho e cor ao longo da vida.
+- [x] Formas de emissão (esfera, cone, caixa, anel, superfície do objeto),
+      rastros e colisão com o cenário (sem empurrar nada; só no Play).
+- [x] Vários emissores por objeto.
+- [x] Bloom opcional, desligado por padrão (Configurações do projeto).
+
+### Colisor — feito em 27/12/2026
+
+- Gerar ao importar o modelo, inteiro ou por parte.
+- Decomposição convexa, para corpos dinâmicos de forma côncava.
+- Caixas de dano presas aos ossos.
+
+Gerar ao importar ou pelo Inspetor (caixa, caixa por parte, malha, casco ou
+várias partes convexas), e caixas de dano presas a ossos, ligadas por evento. A
+decomposição é uma aproximação; a caixa segue o osso com um quadro de atraso.
+
+### Navegação — feito em 27/12/2026
+
+- Componente de agente: destino, velocidade e desvio pelo Inspetor.
+- Vários tamanhos de agente.
+- Obstáculos que se movem, saltos, descidas e áreas com custo.
+
+Componente Navegação no objeto: agente (seguir, ir a um ponto, patrulhar, parar,
+desviar), tamanhos por agente, obstáculo que se move, ligações de salto e
+descida e áreas com custo. Descida de beirais não é automática.
+
+### Eventos — feito em 27/12/2026
+
+- [x] Ligar um evento a uma ação pronta, sem escrever função.
+- [x] Várias ações por evento, com atraso opcional.
+- [x] Eventos próprios declarados e escolhidos em listas.
 
 ---
 

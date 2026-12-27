@@ -268,7 +268,7 @@ fn ao_iniciar(obj) {
 // Roda a cada quadro do Play (60 por segundo). Devolva o `obj` no final.
 // obj: x, y, z, rot_x, rot_y, rot_z (graus). O que se põe nele fica guardado.
 // dt: tempo do mundo (segue a câmera lenta). jogo.dt_real: tempo real.
-// jogo.acao.pular, jogo.tecla.w, jogo.objetos[\"Nome\"].x
+// jogo.acao.pular, jogo.valor.frente (teclado e controle), jogo.objetos[\"Nome\"].x
 // Mais em Ajuda > API dos scripts.
 fn atualizar(obj, dt, jogo) {
     obj

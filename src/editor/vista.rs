@@ -15,10 +15,14 @@ use super::{
 };
 use crate::{
     cena::{Limites, NaCena, Tipo},
+    config::ConfigDoProjeto,
     config::Preferencias,
     fisica::{Colisor, Fisica, Forma},
+    fisica::{Malhas, Modelo},
     jogo::Jogo,
+    navegacao::{self, Agentes, Mapa, Nav, area_de},
     projeto::Item,
+    scripts::Scripts,
 };
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
@@ -382,7 +386,37 @@ pub fn desenhar_guias(
     preferencias: Res<Preferencias>,
     fisicas: Query<&Fisica>,
     limites: Query<&Limites>,
+    malhas: Malhas,
 ) {
+    let de_malha = |c: &Colisor| matches!(c.forma, Forma::Malha { .. } | Forma::Decomposta);
+    // O colisor de malha de um modelo aparece pelos triângulos dele. Muito
+    // pesado para desenhar, ou de outra forma, mostra a caixa.
+    let desenhar_malha = |gizmos: &mut Gizmos<Frente>,
+                          entidade,
+                          transform: &Transform,
+                          tipo: &Tipo,
+                          fisica: &Fisica| {
+        let centro = fisica
+            .colisores
+            .iter()
+            .find(|c| de_malha(c))
+            .map_or(Vec3::ZERO, |c| c.centro.into());
+        if matches!(tipo, Tipo::Modelo { .. })
+            && let Modelo::Pronto(t) = malhas.do_modelo(entidade)
+            && t.indices.len() <= MAXIMO_DE_TRIANGULOS
+        {
+            for triangulo in &t.indices {
+                let [a, b, c] =
+                    triangulo.map(|i| transform.transform_point(t.vertices[i as usize] + centro));
+                gizmos.linestrip([a, b, c, a], VERDE_DO_COLISOR);
+            }
+        } else if let Some(caixa) = caixa(tipo, limites.get(entidade).ok()) {
+            let cantos = cantos(transform, caixa);
+            for (a, b) in arestas() {
+                gizmos.line(cantos[a], cantos[b], VERDE_DO_COLISOR);
+            }
+        }
+    };
     // No Play os colisores de todos aparecem nas duas abas, se pedido.
     let todos = jogo.rodando() && preferencias.colisores_no_play;
     if todos {
@@ -391,15 +425,8 @@ pub fn desenhar_guias(
                 continue;
             };
             desenhar_colisores(&mut frente, transform, fisica);
-            // O colisor de malha tem a forma do objeto: mostra a caixa dele.
-            let de_malha = |c: &Colisor| matches!(c.forma, Forma::Malha { .. });
-            if fisica.colisores.iter().any(de_malha)
-                && let Some(caixa) = caixa(tipo, limites.get(entidade).ok())
-            {
-                let cantos = cantos(transform, caixa);
-                for (a, b) in arestas() {
-                    frente.line(cantos[a], cantos[b], VERDE_DO_COLISOR);
-                }
+            if fisica.colisores.iter().any(de_malha) {
+                desenhar_malha(&mut frente, entidade, transform, tipo, fisica);
             }
         }
     }
@@ -416,6 +443,10 @@ pub fn desenhar_guias(
         let marcado = selecionado.contem(entidade);
         if let Some(fisica) = fisicas.get(entidade).ok().filter(|_| marcado && !todos) {
             desenhar_colisores(&mut frente, transform, fisica);
+            // Nas formas simples o contorno da seleção já mostra a malha.
+            if matches!(tipo, Tipo::Modelo { .. }) && fisica.colisores.iter().any(de_malha) {
+                desenhar_malha(&mut frente, entidade, transform, tipo, fisica);
+            }
         }
         if !marcado {
             continue;
@@ -431,6 +462,118 @@ pub fn desenhar_guias(
         // A interface não tem lugar no mundo: nada de setas.
         if selecionado.principal() == Some(entidade) && !jogo.rodando() && !tipo.e_interface() {
             alcas::desenhar(&mut frente, *ferramenta, camera.translation, transform);
+        }
+    }
+}
+
+/// Acima disso os triângulos deixam o editor lento.
+const MAXIMO_DE_TRIANGULOS: usize = 5000;
+
+const AZUL_DA_AREA: Color = Color::srgba(0.25, 0.65, 1.0, 0.55);
+
+/// O cenário de que a área desenhada foi calculada.
+type Cenario = Vec<(Entity, Transform, Tipo, Fisica)>;
+
+/// A área navegável na aba Cena (Janela > Área navegável) e, no Play, o
+/// caminho que o selecionado pediu.
+pub fn desenhar_navegacao(
+    mut gizmos: Gizmos,
+    aba: Res<Aba>,
+    jogo: Res<Jogo>,
+    preferencias: Res<Preferencias>,
+    selecionado: Res<Selecionado>,
+    scripts: Res<Scripts>,
+    config: Res<ConfigDoProjeto>,
+    objetos: navegacao::Objetos,
+    malhas: Malhas,
+    agentes: Res<Agentes>,
+    mut feita: Local<Option<(Cenario, Mapa)>>,
+) {
+    // Um pouco acima do chão, para não sumir nele.
+    let acima = Vec3::Y * 0.05;
+    if jogo.rodando()
+        && let Some(pontos) = selecionado.principal().and_then(|e| scripts.caminho_de(e))
+    {
+        gizmos.linestrip(pontos, Color::srgb(1.0, 0.85, 0.2));
+    }
+    // O que falta do caminho do agente selecionado.
+    if jogo.rodando()
+        && let Some(pontos) = selecionado.principal().and_then(|e| agentes.caminho(e))
+    {
+        let linha = pontos.into_iter().map(|p| p + acima);
+        gizmos.linestrip(linha, Color::srgb(1.0, 0.85, 0.2));
+    }
+    if !preferencias.area_navegavel || *aba != Aba::Cena {
+        *feita = None;
+        return;
+    }
+    let cenario: Cenario = objetos
+        .iter()
+        .filter(|o| navegacao::e_cenario(o.3, o.4))
+        .map(|o| (o.0, *o.1, o.2.clone(), o.3.clone()))
+        .collect();
+    let mudou = feita
+        .as_ref()
+        .is_none_or(|(antes, mapa)| *antes != cenario || mapa.config != config.navegacao);
+    // Durante o Play fica a área do começo dele.
+    if mudou && (!jogo.rodando() || feita.is_none()) {
+        *feita = navegacao::reunir(&objetos, &malhas)
+            .map(|g| (cenario, Mapa::novo(g, config.navegacao)));
+    }
+    if let Some((_, mapa)) = &*feita {
+        for (a, b) in mapa.grade().arestas() {
+            gizmos.line(a + acima, b + acima, AZUL_DA_AREA);
+        }
+    }
+}
+
+/// Área com custo, salto e patrulha do que está selecionado.
+pub fn desenhar_ligacoes(
+    mut gizmos: Gizmos<Frente>,
+    aba: Res<Aba>,
+    selecionado: Res<Selecionado>,
+    objetos: Query<(Entity, &Name, &Transform, &Tipo, Option<&Nav>), With<NaCena>>,
+) {
+    if *aba != Aba::Cena {
+        return;
+    }
+    let onde = |nome: &str| {
+        objetos
+            .iter()
+            .find(|o| o.1.as_str() == nome)
+            .map(|o| o.2.translation)
+    };
+    for (entidade, _, transform, tipo, nav) in &objetos {
+        let Some(nav) = nav.filter(|_| selecionado.contem(entidade)) else {
+            continue;
+        };
+        let cor = Color::srgb(1.0, 0.85, 0.2);
+        if nav.area.is_some() {
+            let caixa = area_de(tipo, transform);
+            let forma = Cuboid::from_size(caixa.meia * 2.0);
+            let pose = Isometry3d::new(caixa.centro, caixa.giro);
+            gizmos.primitive_3d(&forma, pose, cor);
+        }
+        if let Some(salto) = &nav.salto
+            && let Some(ate) = onde(&salto.ate)
+        {
+            let meio = transform.translation.lerp(ate, 0.5) + Vec3::Y * salto.altura * 2.0;
+            let curva = (0..=16).map(|i| {
+                let t = i as f32 / 16.0;
+                transform
+                    .translation
+                    .lerp(meio, t)
+                    .lerp(meio.lerp(ate, t), t)
+            });
+            gizmos.linestrip(curva, cor);
+            gizmos.sphere(Isometry3d::from_translation(ate), 0.15, cor);
+        }
+        if let Some(agente) = &nav.agente {
+            let pontos: Vec<Vec3> = agente.patrulha.iter().filter_map(|n| onde(n)).collect();
+            for (i, &p) in pontos.iter().enumerate() {
+                gizmos.sphere(Isometry3d::from_translation(p), 0.2, cor);
+                gizmos.line(p, pontos[(i + 1) % pontos.len()], cor);
+            }
         }
     }
 }
@@ -469,7 +612,7 @@ fn desenhar_colisores(gizmos: &mut Gizmos<Frente>, transform: &Transform, fisica
                 gizmos.primitive_3d(&forma, onde, verde);
             }
             // A malha é o próprio objeto, que já tem contorno.
-            Forma::Malha { .. } => {}
+            Forma::Malha { .. } | Forma::Decomposta => {}
         }
     }
     // A cápsula do personagem usa as medidas dele, sem a escala.

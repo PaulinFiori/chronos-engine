@@ -8,9 +8,11 @@ use super::{seletor, seletor::Alvo, tema};
 use crate::{
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
-    entrada::{Acao, BOTOES, TECLAS},
+    entrada::{Acao, BOTOES, CONTROLE, Entradas, Marca, TECLAS, completar_com_controle},
     exportar,
+    fisica::GerarColisor,
     mcp::Mcp,
+    navegacao::ConfigDaNavegacao,
     projeto::{Item, Projeto},
 };
 
@@ -44,6 +46,8 @@ impl Janela {
 }
 
 pub enum Resposta {
+    /// O modelo que entrou e o colisor que ele deve ganhar na cena.
+    ImportouModelo(String, Option<GerarColisor>),
     Abrir(PathBuf),
     SalvarComo(PathBuf),
     SalvarESair,
@@ -160,12 +164,15 @@ pub fn desenhar(
     projeto: &Projeto,
     console: &mut Console,
     mcp: &mut Mcp,
+    entradas: &Entradas,
 ) -> Option<Resposta> {
     if !janela.aberta() {
         return None;
     }
     let mut resposta = None;
     let mut fechar = false;
+    // Esperando uma tecla: o Esc vai para ela, não fecha a janela.
+    let mut capturando = false;
     let modal = egui::Modal::new("menu".into())
         .frame(tema::cartao().inner_margin(12))
         .show(ctx, |ui| {
@@ -222,6 +229,27 @@ pub fn desenhar(
                     ui.label(tema::titulo("Importar arquivo"));
                     ui.weak("Cena, material ou prefab (.ron), script (.rhai),");
                     ui.weak("áudio (.ogg), imagem (.png) ou modelo (.glb, .gltf).");
+                    let id_do_colisor = egui::Id::new("colisor_ao_importar");
+                    let mut colisor: Option<GerarColisor> = ui
+                        .ctx()
+                        .data(|d| d.get_temp(id_do_colisor))
+                        .unwrap_or_default();
+                    let minusculo = caminho.trim().to_lowercase();
+                    let e_modelo = minusculo.ends_with(".glb") || minusculo.ends_with(".gltf");
+                    if e_modelo {
+                        ui.horizontal(|ui| {
+                            ui.label("Colisor ao pôr na cena");
+                            egui::ComboBox::from_id_salt(id_do_colisor)
+                                .selected_text(colisor.map_or("Nenhum", GerarColisor::nome))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut colisor, None, "Nenhum");
+                                    for c in GerarColisor::TODOS {
+                                        ui.selectable_value(&mut colisor, Some(c), c.nome());
+                                    }
+                                });
+                        });
+                        ui.ctx().data_mut(|d| d.insert_temp(id_do_colisor, colisor));
+                    }
                     let aceitos = Alvo::Arquivo(&["ron", "rhai", "ogg", "png", "glb", "gltf"]);
                     let (importar, cancelar) = pedir_texto(
                         ui,
@@ -234,7 +262,11 @@ pub fn desenhar(
                     if importar {
                         match projeto.importar(&expandir(caminho.trim())) {
                             Ok(novo) => {
-                                console.escrever(format!("Importado: {}", projeto.relativo(&novo)))
+                                let arquivo = projeto.relativo(&novo);
+                                console.escrever(format!("Importado: {arquivo}"));
+                                if e_modelo {
+                                    resposta = Some(Resposta::ImportouModelo(arquivo, colisor));
+                                }
                             }
                             Err(erro) => console.escrever(format!("Erro: {erro}")),
                         }
@@ -303,41 +335,64 @@ pub fn desenhar(
                 }
                 Janela::Configuracoes(c) => {
                     ui.label(tema::titulo("Configurações do projeto"));
-                    egui::Grid::new("config").num_columns(2).show(ui, |ui| {
-                        ui.label("Nome do jogo");
-                        ui.text_edit_singleline(&mut c.nome);
-                        ui.end_row();
-                        ui.label("Cena inicial");
-                        egui::ComboBox::from_id_salt("cena_inicial")
-                            .selected_text(c.cena_inicial.as_str())
-                            .show_ui(ui, |ui| {
-                                for cena in projeto.todos(Item::Cena) {
-                                    ui.selectable_value(&mut c.cena_inicial, cena.clone(), cena);
-                                }
+                    let altura = (ui.ctx().content_rect().height() - 160.0).max(200.0);
+                    let area = egui::ScrollArea::vertical().max_height(altura);
+                    area.show(ui, |ui| {
+                        egui::Grid::new("config").num_columns(2).show(ui, |ui| {
+                            ui.label("Nome do jogo");
+                            ui.text_edit_singleline(&mut c.nome);
+                            ui.end_row();
+                            ui.label("Cena inicial");
+                            egui::ComboBox::from_id_salt("cena_inicial")
+                                .selected_text(c.cena_inicial.as_str())
+                                .show_ui(ui, |ui| {
+                                    for cena in projeto.todos(Item::Cena) {
+                                        ui.selectable_value(
+                                            &mut c.cena_inicial,
+                                            cena.clone(),
+                                            cena,
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Gravidade (m/s²)");
+                            ui.add(
+                                egui::DragValue::new(&mut c.gravidade)
+                                    .speed(0.05)
+                                    .range(0.0..=100.0),
+                            );
+                            ui.end_row();
+                            ui.label("Janela do jogo");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut c.largura).range(320..=7680));
+                                ui.label("×");
+                                ui.add(egui::DragValue::new(&mut c.altura).range(240..=4320));
                             });
-                        ui.end_row();
-                        ui.label("Gravidade (m/s²)");
-                        ui.add(
-                            egui::DragValue::new(&mut c.gravidade)
-                                .speed(0.05)
-                                .range(0.0..=100.0),
-                        );
-                        ui.end_row();
-                        ui.label("Janela do jogo");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut c.largura).range(320..=7680));
-                            ui.label("×");
-                            ui.add(egui::DragValue::new(&mut c.altura).range(240..=4320));
+                            ui.end_row();
+                            ui.label("Tela cheia");
+                            ui.checkbox(&mut c.tela_cheia, "");
+                            ui.end_row();
+                            ui.label("Zona morta do controle");
+                            ui.add(
+                                egui::DragValue::new(&mut c.zona_morta)
+                                    .speed(0.01)
+                                    .range(0.0..=0.9),
+                            );
+                            ui.end_row();
+                            ui.label("Brilho ao redor (bloom)");
+                            ui.add(egui::Slider::new(&mut c.brilho_ao_redor, 0.0..=1.0))
+                                .on_hover_text("0 desliga. O que brilha é o que passa do branco, como partículas com Brilho alto");
+                            ui.end_row();
                         });
-                        ui.end_row();
-                        ui.label("Tela cheia");
-                        ui.checkbox(&mut c.tela_cheia, "");
-                        ui.end_row();
+                        tema::linha(ui);
+                        navegacao(ui, &mut c.navegacao);
+                        tema::linha(ui);
+                        scripts_globais(ui, &mut c.scripts_globais, projeto);
+                        tema::linha(ui);
+                        eventos_do_projeto(ui, &mut c.eventos);
+                        tema::linha(ui);
+                        capturando = mapa_de_entrada(ui, &mut c.acoes, entradas);
                     });
-                    tema::linha(ui);
-                    scripts_globais(ui, &mut c.scripts_globais, projeto);
-                    tema::linha(ui);
-                    mapa_de_entrada(ui, &mut c.acoes);
                     ui.horizontal(|ui| {
                         if ui.button("Salvar").clicked() {
                             resposta = Some(Resposta::Configuracoes(c.clone()));
@@ -389,8 +444,9 @@ pub fn desenhar(
                 }
             }
         });
-    if fechar || modal.should_close() {
+    if fechar || !capturando && modal.should_close() {
         *janela = Janela::Nenhuma;
+        ctx.data_mut(|d| d.remove::<Captura>(egui::Id::new("captura_de_entrada")));
     }
     resposta
 }
@@ -531,10 +587,90 @@ fn scripts_globais(ui: &mut egui::Ui, globais: &mut Vec<String>, projeto: &Proje
     });
 }
 
-/// As ações que os scripts consultam em `jogo.acao.nome`.
-fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>) {
+/// O tamanho do inimigo que a área navegável considera.
+/// Os eventos que aparecem nas listas da aba Eventos.
+fn eventos_do_projeto(ui: &mut egui::Ui, eventos: &mut Vec<String>) {
+    ui.label(tema::titulo("Eventos do projeto"));
+    let mut tirar = None;
+    ui.horizontal_wrapped(|ui| {
+        for (i, evento) in eventos.iter_mut().enumerate() {
+            ui.add(egui::TextEdit::singleline(evento).desired_width(100.0));
+            if ui.small_button("✖").on_hover_text("Tirar").clicked() {
+                tirar = Some(i);
+            }
+        }
+        if ui.button("+ Evento").clicked() {
+            eventos.push(String::new());
+        }
+    });
+    if let Some(i) = tirar {
+        eventos.remove(i);
+    }
+}
+
+fn navegacao(ui: &mut egui::Ui, n: &mut ConfigDaNavegacao) {
+    ui.label(egui::RichText::new("Área navegável").strong());
+    ui.horizontal_wrapped(|ui| {
+        for (nome, valor, faixa) in [
+            ("Célula", &mut n.celula, 0.1..=1.0),
+            ("Raio", &mut n.raio, 0.1..=3.0),
+            ("Altura", &mut n.altura, 0.5..=6.0),
+            ("Degrau", &mut n.degrau, 0.0..=1.0),
+            ("Inclinação", &mut n.inclinacao, 0.0..=80.0),
+        ] {
+            ui.label(nome);
+            ui.add(egui::DragValue::new(valor).speed(0.01).range(faixa));
+        }
+    });
+}
+
+/// Como uma entrada aparece na tela, com o nome que o controle ligado usa.
+fn rotulo(entrada: &str, marca: Marca) -> String {
+    if TECLAS.iter().any(|t| t.0 == entrada) || BOTOES.iter().any(|b| b.0 == entrada) {
+        entrada.to_string()
+    } else {
+        format!("Controle: {}", marca.rotulo(entrada))
+    }
+}
+
+/// A ação que espera uma entrada: (número dela, quadro em que começou).
+type Captura = Option<(usize, u64)>;
+
+/// As ações que os scripts consultam em `jogo.acao.nome`. Devolve se está
+/// esperando a pessoa apertar algo.
+fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>, entradas: &Entradas) -> bool {
     ui.label(tema::titulo("Mapa de entrada"));
-    ui.weak("No script: jogo.acao.pular, jogo.apertou_acao.pular.");
+    ui.weak("No script: jogo.acao.pular, jogo.apertou_acao.pular, jogo.valor.frente.");
+    let marca = entradas.marca;
+    let id = egui::Id::new("captura_de_entrada");
+    let mut captura: Captura = ui.data(|d| d.get_temp(id)).flatten();
+    if let Some((acao, inicio)) = captura {
+        ui.ctx().request_repaint();
+        let mut cancelou = false;
+        let mouse_no_botao = ui
+            .horizontal(|ui| {
+                ui.colored_label(
+                    tema::paleta().destaque,
+                    "Aperte uma tecla, botão do mouse ou do controle…",
+                );
+                let botao = ui.button("Cancelar captura");
+                cancelou = botao.clicked();
+                botao.contains_pointer()
+            })
+            .inner;
+        // O que abriu a captura ainda pode estar apertado neste quadro.
+        let novo = ui.ctx().cumulative_frame_nr() > inicio + 1;
+        if cancelou {
+            captura = None;
+        } else if novo && let Some(entrada) = entradas.apertada_agora(mouse_no_botao) {
+            if let Some(acao) = acoes.get_mut(acao)
+                && !acao.entradas.contains(&entrada)
+            {
+                acao.entradas.push(entrada);
+            }
+            captura = None;
+        }
+    }
     let mut remover = None;
     egui::ScrollArea::vertical()
         .max_height(220.0)
@@ -556,7 +692,7 @@ fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>) {
                     let mut tirar = None;
                     for (n, entrada) in acao.entradas.iter().enumerate() {
                         if ui
-                            .button(format!("{entrada} ×"))
+                            .button(format!("{} ×", rotulo(entrada, marca)))
                             .on_hover_text("Tirar")
                             .clicked()
                         {
@@ -566,13 +702,22 @@ fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>) {
                     if let Some(n) = tirar {
                         acao.entradas.remove(n);
                     }
+                    if ui
+                        .small_button("Capturar")
+                        .on_hover_text("Aperte a tecla ou o botão para acrescentar")
+                        .clicked()
+                    {
+                        captura = Some((i, ui.ctx().cumulative_frame_nr()));
+                    }
                     ui.menu_button("+", |ui| {
                         egui::ScrollArea::vertical()
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 let botoes = BOTOES.iter().map(|b| b.0);
-                                for nome in botoes.chain(TECLAS.iter().map(|t| t.0)) {
-                                    if ui.button(nome).clicked() {
+                                let teclas = TECLAS.iter().map(|t| t.0);
+                                let controle = CONTROLE.iter().map(|c| c.0);
+                                for nome in botoes.chain(controle).chain(teclas) {
+                                    if ui.button(rotulo(nome, marca)).clicked() {
                                         if !acao.entradas.iter().any(|e| e == nome) {
                                             acao.entradas.push(nome.to_string());
                                         }
@@ -590,6 +735,15 @@ fn mapa_de_entrada(ui: &mut egui::Ui, acoes: &mut Vec<Acao>) {
     if ui.button("+ Ação").clicked() {
         acoes.push(Acao::default());
     }
+    if ui
+        .button("Acrescentar o controle às ações padrão")
+        .on_hover_text("frente, tras, esquerda, direita, pular e atirar")
+        .clicked()
+    {
+        completar_com_controle(acoes);
+    }
+    ui.data_mut(|d| d.insert_temp(id, captura));
+    captura.is_some()
 }
 
 /// A cena mudou no disco e há mudanças aqui. `Some(true)` é recarregar.

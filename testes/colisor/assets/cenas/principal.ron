@@ -1,0 +1,29 @@
+// Sem nenhum script. O boneco ataca em laço: a caixa de dano do braço liga no
+// "golpe", desliga no "golpe:fim" e o alvo solta faíscas quando é acertado.
+// A ponte é um corpo dinâmico côncavo e cai por cima da bola sem tocá-la.
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 20.0, cor: (90, 110, 90)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (20.0, 0.1, 20.0)), centro: (0.0, -0.05, 0.0))]))),
+    (nome: "Sol", rotacao: (-50.0, 30.0, 0.0), tipo: Sol(lux: 9000.0)),
+    (nome: "Camera", posicao: (0.0, 2.8, -8.0), rotacao: (-163.0, 0.0, 180.0), tipo: Camera),
+    (nome: "Boneco", posicao: (1.6, 0.0, 0.0), rotacao: (0.0, 90.0, 0.0), tipo: Modelo(arquivo: "modelos/boneco.glb"),
+     animacao: Some((
+        inicial: Some("atacando"),
+        clipes: {"atacando": (velocidade: 0.5, eventos: [(nome: "golpe", quadro: 18, ate: Some(26))])},
+     )),
+     logica: Some((eventos: [
+        (evento: "golpe", alvo: "Caixa de dano", acao: Some(Colisor(true))),
+        (evento: "golpe:fim", alvo: "Caixa de dano", acao: Some(Colisor(false))),
+     ]))),
+    (nome: "Caixa de dano", tipo: Vazio, pai: Some(3),
+     no_osso: Some((osso: "braco_d", posicao: (0.0, 0.5, 0.0))),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (0.35, 0.35, 0.35)), gatilho: true, desligado: true)]))),
+    (nome: "Alvo", posicao: (2.35, 1.25, 0.32), tipo: Caixa(tamanho: (0.4, 0.4, 0.4), cor: (200, 60, 60)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (0.4, 0.4, 0.4)))])),
+     particulas: Some((emitindo: false, rajada: 30)),
+     logica: Some((eventos: [(evento: "ao_entrar_gatilho", acao: Some(Rajada(None)))]))),
+    (nome: "Ponte", posicao: (-1.6, 1.6, 0.0), tipo: Modelo(arquivo: "modelos/ponte.gltf"),
+     fisica: Some((corpo: Some(()), colisores: [(forma: Decomposta)]))),
+    (nome: "Bola", posicao: (-1.6, 0.35, 0.0), tipo: Esfera(raio: 0.35, cor: (230, 200, 60)),
+     fisica: Some((corpo: Some(()), colisores: [(forma: Esfera(raio: 0.35))]))),
+])

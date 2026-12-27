@@ -11,12 +11,17 @@ use bevy::prelude::*;
 use rhai::{AST, ASTNode, Array, Dynamic, Engine, Map, Scope, debugger::DebuggerCommand};
 
 use crate::{
-    entrada::{Acao, BOTOES, TECLAS},
+    acoes::Disparo,
+    animacao::{Aviso, Comando},
+    entrada::{Acao, BOTOES, CONTROLE, Entradas, JOGADORES, TECLAS},
     logica::{Ligacao, Valor},
+    navegacao::{Destino, Mapa},
+    particulas::Rajada,
+    vibracao::Vibracao,
 };
 
 /// Campos do `obj` que a engine controla; os outros são variáveis do script.
-const DA_ENGINE: [&str; 24] = [
+const DA_ENGINE: [&str; 26] = [
     "x",
     "y",
     "z",
@@ -41,43 +46,110 @@ const DA_ENGINE: [&str; 24] = [
     "parar_som",
     "destruir",
     "nome",
+    "animacao",
+    "quadro_da_animacao",
 ];
 /// Passos guardados depois de um ponto de parada.
 const MAXIMO_DE_PASSOS: usize = 2000;
 
 /// O que o jogador está fazendo neste quadro.
-#[derive(Default)]
 pub struct Comandos<'a> {
-    pub teclado: Option<&'a ButtonInput<KeyCode>>,
-    pub botoes: Option<&'a ButtonInput<MouseButton>>,
+    pub entradas: &'a Entradas,
+    /// Falso enquanto o editor usa o teclado ou o mouse.
+    pub teclado: bool,
+    pub botoes: bool,
     /// Posição na vista do jogo, movimento e rolagem.
     pub mouse: (Vec2, Vec2, f32),
     pub acoes: &'a [Acao],
 }
 
 impl Comandos<'_> {
-    /// (segurada, apertada agora, solta agora)
-    fn estado(&self, nome: &str) -> (bool, bool, bool) {
-        fn de<T: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(
-            entrada: Option<&ButtonInput<T>>,
-            codigo: T,
-        ) -> (bool, bool, bool) {
-            entrada.map_or((false, false, false), |e| {
-                (
-                    e.pressed(codigo),
-                    e.just_pressed(codigo),
-                    e.just_released(codigo),
-                )
-            })
-        }
-        if let Some((_, codigo)) = TECLAS.iter().find(|t| t.0 == nome) {
-            de(self.teclado, *codigo)
-        } else if let Some((_, botao)) = BOTOES.iter().find(|b| b.0 == nome) {
-            de(self.botoes, *botao)
+    /// (segurada, apertada agora, solta agora, valor de 0 a 1)
+    fn estado(&self, nome: &str) -> (bool, bool, bool, f32) {
+        let vale = if TECLAS.iter().any(|t| t.0 == nome) {
+            self.teclado
+        } else if BOTOES.iter().any(|b| b.0 == nome) {
+            self.botoes
         } else {
-            (false, false, false)
+            true
+        };
+        if !vale {
+            return (false, false, false, 0.0);
+        }
+        let e = self.entradas;
+        (
+            e.segurada(nome),
+            e.apertou(nome),
+            e.soltou(nome),
+            e.valor(nome),
+        )
+    }
+}
+
+/// As partes do `jogo` que mudam de jogador para jogador: ações e controle. E
+/// as ações que acabaram de ser apertadas.
+fn acoes_e_controle(comandos: &Comandos) -> (Map, Vec<String>) {
+    let (mut acao, mut apertou, mut soltou) = (Map::new(), Map::new(), Map::new());
+    let mut apertadas = Vec::new();
+    let mut valores = Map::new();
+    for definida in comandos.acoes {
+        let estados: Vec<_> = definida
+            .entradas
+            .iter()
+            .map(|e| comandos.estado(e))
+            .collect();
+        let nome = definida.nome.as_str();
+        let agora = estados.iter().any(|e| e.1);
+        acao.insert(nome.into(), estados.iter().any(|e| e.0).into());
+        apertou.insert(nome.into(), agora.into());
+        soltou.insert(nome.into(), estados.iter().any(|e| e.2).into());
+        let valor = estados.iter().map(|e| e.3).fold(0.0, f32::max);
+        valores.insert(nome.into(), Dynamic::from_float(valor as f64));
+        if agora {
+            apertadas.push(definida.nome.clone());
         }
     }
+    let numero = |v: f32| Dynamic::from_float(v as f64);
+    let entradas = comandos.entradas;
+    let mut controle = Map::new();
+    controle.insert("conectado".into(), entradas.conectado.into());
+    controle.insert("tipo".into(), entradas.marca.codigo().into());
+    controle.insert("nome".into(), entradas.nome.clone().into());
+    for (chave, valor) in [
+        ("lx", entradas.esquerdo.x),
+        ("ly", entradas.esquerdo.y),
+        ("rx", entradas.direito.x),
+        ("ry", entradas.direito.y),
+        ("lt", entradas.valor("controle_lt")),
+        ("rt", entradas.valor("controle_rt")),
+    ] {
+        controle.insert(chave.into(), numero(valor));
+    }
+    let (mut segurado, mut agora, mut depois, mut nomes) =
+        (Map::new(), Map::new(), Map::new(), Map::new());
+    for &(nome, ..) in CONTROLE {
+        // `controle_a` é `a`; as direções dos analógicos ficam inteiras.
+        let chave = nome.strip_prefix("controle_").unwrap_or(nome);
+        segurado.insert(chave.into(), entradas.segurada(nome).into());
+        agora.insert(chave.into(), entradas.apertou(nome).into());
+        depois.insert(chave.into(), entradas.soltou(nome).into());
+        nomes.insert(chave.into(), entradas.marca.rotulo(nome).into());
+        // Os gatilhos ficam com o quanto foram apertados.
+        if !matches!(chave, "lt" | "rt") && nome.starts_with("controle_") {
+            controle.insert(chave.into(), entradas.segurada(nome).into());
+        }
+    }
+    controle.insert("segurado".into(), segurado.into());
+    controle.insert("apertou".into(), agora.into());
+    controle.insert("soltou".into(), depois.into());
+    controle.insert("nomes".into(), nomes.into());
+    let mut mapa = Map::new();
+    mapa.insert("acao".into(), acao.into());
+    mapa.insert("apertou_acao".into(), apertou.into());
+    mapa.insert("soltou_acao".into(), soltou.into());
+    mapa.insert("valor".into(), valores.into());
+    mapa.insert("controle".into(), controle.into());
+    (mapa, apertadas)
 }
 
 /// O argumento `jogo` de um quadro: tempo real, comandos e posições por nome.
@@ -86,6 +158,8 @@ pub struct Entrada {
     mapa: Map,
     /// Ações que acabaram de ser acionadas, para os eventos `ao_apertar`.
     pub apertadas: Vec<String>,
+    /// O que troca no `jogo` de um objeto preso a um jogador, e o que ele apertou.
+    jogadores: Vec<(Map, Vec<String>)>,
 }
 
 impl Entrada {
@@ -96,9 +170,14 @@ impl Entrada {
         teclado: Option<&ButtonInput<KeyCode>>,
         objetos: &[(String, Vec3)],
     ) -> Self {
+        let mut entradas = Entradas::default();
+        entradas.juntar(teclado, None, [], 0.0);
         let comandos = Comandos {
-            teclado,
-            ..default()
+            entradas: &entradas,
+            teclado: true,
+            botoes: true,
+            mouse: default(),
+            acoes: &[],
         };
         Self::com_comandos(dt_real, escala, &comandos, objetos)
     }
@@ -112,26 +191,9 @@ impl Entrada {
         let mut teclas = Map::new();
         let mut apertadas_agora = Map::new();
         for &(nome, _) in TECLAS {
-            let (segurada, agora, _) = comandos.estado(nome);
+            let (segurada, agora, ..) = comandos.estado(nome);
             teclas.insert(nome.into(), segurada.into());
             apertadas_agora.insert(nome.into(), agora.into());
-        }
-        let (mut acao, mut apertou, mut soltou) = (Map::new(), Map::new(), Map::new());
-        let mut apertadas = Vec::new();
-        for definida in comandos.acoes {
-            let estados: Vec<_> = definida
-                .entradas
-                .iter()
-                .map(|e| comandos.estado(e))
-                .collect();
-            let nome = definida.nome.as_str();
-            let agora = estados.iter().any(|e| e.1);
-            acao.insert(nome.into(), estados.iter().any(|e| e.0).into());
-            apertou.insert(nome.into(), agora.into());
-            soltou.insert(nome.into(), estados.iter().any(|e| e.2).into());
-            if agora {
-                apertadas.push(definida.nome.clone());
-            }
         }
         let numero = |v: f32| Dynamic::from_float(v as f64);
         let (posicao, movimento, rolagem) = comandos.mouse;
@@ -149,6 +211,32 @@ impl Entrada {
             let chave = nome.trim_start_matches("mouse_");
             mouse.insert(chave.into(), comandos.estado(nome).0.into());
         }
+        let (dos_comandos, apertadas) = acoes_e_controle(comandos);
+        let jogadores: Vec<(Map, Vec<String>)> = (0..JOGADORES)
+            .filter_map(|i| comandos.entradas.jogador(i))
+            .map(|entradas| {
+                acoes_e_controle(&Comandos {
+                    entradas,
+                    ..*comandos
+                })
+            })
+            .collect();
+        let controles: Array = jogadores
+            .iter()
+            .map(|(mapa, _)| {
+                // `jogo.controles[1].acao.pular` e `jogo.controles[1].lx`.
+                let mut um = mapa
+                    .get("controle")
+                    .and_then(|c| c.clone().try_cast::<Map>())
+                    .unwrap_or_default();
+                for chave in ["acao", "apertou_acao", "soltou_acao", "valor"] {
+                    if let Some(v) = mapa.get(chave) {
+                        um.insert(chave.into(), v.clone());
+                    }
+                }
+                Dynamic::from_map(um)
+            })
+            .collect();
         let mut posicoes = Map::new();
         for (nome, p) in objetos {
             let mut ponto = Map::new();
@@ -157,23 +245,46 @@ impl Entrada {
             }
             posicoes.insert(nome.as_str().into(), ponto.into());
         }
-        let mut jogo = Map::new();
+        let mut jogo = dos_comandos;
         jogo.insert("dt_real".into(), numero(dt_real));
         jogo.insert("tecla".into(), teclas.into());
         jogo.insert("apertou".into(), apertadas_agora.into());
-        jogo.insert("acao".into(), acao.into());
-        jogo.insert("apertou_acao".into(), apertou.into());
-        jogo.insert("soltou_acao".into(), soltou.into());
         jogo.insert("mouse".into(), mouse.into());
+        jogo.insert("controles".into(), controles.into());
         jogo.insert("escala".into(), numero(escala));
         jogo.insert("objetos".into(), posicoes.into());
         Self {
             mapa: jogo,
             apertadas,
+            jogadores,
         }
     }
 
     /// Junta as variáveis de um objeto ao `jogo.objetos["Nome"]`.
+    /// O que este jogador apertou agora (0 é qualquer um).
+    pub fn apertadas_de(&self, jogador: u8) -> &[String] {
+        match usize::from(jogador)
+            .checked_sub(1)
+            .and_then(|i| self.jogadores.get(i))
+        {
+            Some((_, apertadas)) => apertadas,
+            None => &self.apertadas,
+        }
+    }
+
+    /// Quanto a ação está acionada, de 0 a 1, para este jogador (0 é qualquer).
+    pub fn valor_da_acao(&self, jogador: u8, acao: &str) -> f32 {
+        let dele = usize::from(jogador)
+            .checked_sub(1)
+            .and_then(|i| self.jogadores.get(i))
+            .map(|d| &d.0);
+        dele.unwrap_or(&self.mapa)
+            .get("valor")
+            .and_then(|v| v.read_lock::<Map>().and_then(|m| m.get(acao).cloned()))
+            .and_then(|v| v.as_float().ok())
+            .map_or(0.0, |v| v as f32)
+    }
+
     pub fn com_variaveis(&mut self, nome: &str, variaveis: &Map) {
         let Some(mut objetos) = self
             .mapa
@@ -204,8 +315,13 @@ pub struct DoObjeto {
     pub iniciados: Vec<String>,
     /// `obj.destruir = true`.
     pub destruir: bool,
+    /// A animação que está tocando e o quadro dela, para o script ler.
+    pub animacao: String,
+    pub quadro_da_animacao: i64,
     /// As ligações de eventos do objeto já entraram no Play.
     pub registrado: bool,
+    /// O destino do agente pedido por script ou evento.
+    pub destino: Option<Destino>,
 }
 
 /// Vale só para o quadro em que foi feito.
@@ -277,8 +393,21 @@ pub enum Pedido {
         nome: String,
     },
     Destruir(String),
+    /// Um evento ou o fim de uma animação do objeto.
+    Animacao(Entity, Aviso),
+    /// `rajada()` e `rajada_ate()` do objeto.
+    Particulas(Entity, Rajada),
     /// `trocar_cena()`: vale no fim do quadro.
     TrocarCena(String),
+    /// `vibrar()`: o controle de um jogador, ou de todos.
+    Vibrar(Vibracao),
+    PararVibracao,
+    /// `ir_ate()`, `ir_para()`, `patrulhar()` e `parar_de_andar()`.
+    Agente(Entity, Destino),
+    /// O agente chegou ao destino (ou a um ponto da patrulha).
+    Chegou(Entity),
+    /// Uma ligação cujo atraso acabou.
+    Disparar(Box<Disparo>),
     /// O som da Fonte de áudio do objeto chegou ao fim.
     SomTerminou(Entity),
     Ligar(String, Ligacao),
@@ -343,6 +472,16 @@ struct Anfitriao {
     grupos: HashMap<String, Vec<String>>,
     nomes: BTreeSet<String>,
     mensagens: Vec<String>,
+    /// O cenário onde o `caminho()` procura, durante o Play.
+    mapa: Option<Arc<Mapa>>,
+    /// O último caminho que cada objeto pediu, para o editor desenhar.
+    caminhos: HashMap<Entity, Vec<Vec3>>,
+    /// `animar()` e companhia, de quem chamou.
+    animacoes: Vec<(Entity, Comando)>,
+    /// Ligações esperando o atraso: (segundos que faltam, o quê).
+    adiadas: Vec<(f32, Disparo)>,
+    /// O jogador de cada objeto que está preso a um.
+    jogadores: HashMap<Entity, u8>,
 }
 
 /// Uma linha executada, com o que as variáveis valiam antes dela.
@@ -462,6 +601,25 @@ fn real(valor: &Dynamic) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn criar_prefab(h: &mut Anfitriao, arquivo: &str, posicao: Vec3) -> String {
+    let base = Path::new(arquivo)
+        .file_stem()
+        .map_or_else(|| "Objeto".into(), |n| n.to_string_lossy().into_owned());
+    // O nome já é conhecido na hora, para o script guardar.
+    let mut nome = base.clone();
+    let mut n = 1;
+    while !h.nomes.insert(nome.clone()) {
+        n += 1;
+        nome = format!("{base} {n}");
+    }
+    h.pedidos.push(Pedido::Criar {
+        arquivo: arquivo.to_string(),
+        posicao,
+        nome: nome.clone(),
+    });
+    nome
+}
+
 /// Eventos, grupos, timers, criar e destruir.
 fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
     macro_rules! registrar {
@@ -498,6 +656,7 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
         alvo: alvo.to_string(),
         funcao: funcao.to_string(),
         args: Vec::new(),
+        ..Default::default()
     };
     registrar!("ligar", |h,
                          de: &str,
@@ -567,23 +726,8 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
             .retain(|e| Some(e.objeto) != objeto || e.funcao != funcao)
     });
     fn criar(h: &mut Anfitriao, arquivo: &str, posicao: [Dynamic; 3]) -> String {
-        let base = Path::new(arquivo)
-            .file_stem()
-            .map_or_else(|| "Objeto".into(), |n| n.to_string_lossy().into_owned());
-        // O nome já é conhecido na hora, para o script guardar.
-        let mut nome = base.clone();
-        let mut n = 1;
-        while !h.nomes.insert(nome.clone()) {
-            n += 1;
-            nome = format!("{base} {n}");
-        }
         let [x, y, z] = posicao.map(|v| real(&v) as f32);
-        h.pedidos.push(Pedido::Criar {
-            arquivo: arquivo.to_string(),
-            posicao: Vec3::new(x, y, z),
-            nome: nome.clone(),
-        });
-        nome
+        criar_prefab(h, arquivo, Vec3::new(x, y, z))
     }
     registrar!("criar", |h,
                          arquivo: &str,
@@ -597,9 +741,203 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
     registrar!("destruir", |h, nome: &str| h
         .pedidos
         .push(Pedido::Destruir(nome.to_string())));
+    fn rajada(h: &mut Anfitriao, quantas: Option<i64>, ate: Option<Vec3>) {
+        rajada_no(h, None, quantas, ate);
+    }
+    fn rajada_no(h: &mut Anfitriao, nome: Option<&str>, quantas: Option<i64>, ate: Option<Vec3>) {
+        if let Some(objeto) = h.objeto {
+            let quantas = quantas.map(|n| n.clamp(0, u32::MAX as i64) as u32);
+            let emissor = nome.map(crate::particulas::chave_do_nome);
+            let pedida = Rajada {
+                quantas,
+                ate,
+                emissor,
+            };
+            h.pedidos.push(Pedido::Particulas(objeto, pedida));
+        }
+    }
+    let ponto = |v: [Dynamic; 3]| {
+        let [x, y, z] = v.map(|v| real(&v) as f32);
+        Some(Vec3::new(x, y, z)).filter(|p| p.is_finite())
+    };
+    fn andar(h: &mut Anfitriao, destino: Destino) {
+        if let Some(objeto) = h.objeto {
+            h.pedidos.push(Pedido::Agente(objeto, destino));
+        }
+    }
+    registrar!("ir_ate", |h, nome: &str| andar(
+        &mut h,
+        Destino::Objeto(nome.to_string())
+    ));
+    registrar!("ir_para", |h, x: Dynamic, y: Dynamic, z: Dynamic| {
+        if let Some(p) = ponto([x, y, z]) {
+            andar(&mut h, Destino::Ponto(p.into()))
+        }
+    });
+    registrar!("patrulhar", |h| andar(&mut h, Destino::Patrulha));
+    registrar!("parar_de_andar", |h| andar(&mut h, Destino::Parado));
+    registrar!("rajada", |h| rajada(&mut h, None, None));
+    registrar!("rajada", |h, quantas: i64| rajada(
+        &mut h,
+        Some(quantas),
+        None
+    ));
+    registrar!("rajada_de", |h, nome: &str| rajada_no(
+        &mut h,
+        Some(nome),
+        None,
+        None
+    ));
+    registrar!("rajada_de", |h, nome: &str, quantas: i64| rajada_no(
+        &mut h,
+        Some(nome),
+        Some(quantas),
+        None
+    ));
+    registrar!("rajada_ate", |h, x: Dynamic, y: Dynamic, z: Dynamic| {
+        if let Some(alvo) = ponto([x, y, z]) {
+            rajada(&mut h, None, Some(alvo))
+        }
+    });
+    registrar!("rajada_ate", |h,
+                              x: Dynamic,
+                              y: Dynamic,
+                              z: Dynamic,
+                              quantas: i64| {
+        if let Some(alvo) = ponto([x, y, z]) {
+            rajada(&mut h, Some(quantas), Some(alvo))
+        }
+    });
+    fn caminho(h: &mut Anfitriao, pontos: [Dynamic; 6]) -> Dynamic {
+        let [x, y, z, tx, ty, tz] = pontos.map(|v| real(&v) as f32);
+        let (de, ate) = (Vec3::new(x, y, z), Vec3::new(tx, ty, tz));
+        let achado = h
+            .mapa
+            .as_ref()
+            .filter(|_| de.is_finite() && ate.is_finite())
+            .and_then(|m| m.caminho(de, ate));
+        if let Some(objeto) = h.objeto {
+            h.caminhos.remove(&objeto);
+            if let Some(pontos) = &achado {
+                let desenho = std::iter::once(de).chain(pontos.iter().copied());
+                h.caminhos.insert(objeto, desenho.collect());
+            }
+        }
+        let Some(pontos) = achado else {
+            return Dynamic::UNIT;
+        };
+        let mut distancia = 0.0;
+        let mut anterior = de;
+        let lista: Vec<Dynamic> = pontos
+            .into_iter()
+            .map(|p| {
+                distancia += anterior.distance(p);
+                anterior = p;
+                let mut ponto = Map::new();
+                for (chave, valor) in [("x", p.x), ("y", p.y), ("z", p.z)] {
+                    ponto.insert(chave.into(), Dynamic::from_float(valor as f64));
+                }
+                ponto.into()
+            })
+            .collect();
+        let mut saida = Map::new();
+        saida.insert("pontos".into(), lista.into());
+        saida.insert("distancia".into(), Dynamic::from_float(distancia as f64));
+        saida.into()
+    }
+    registrar!("caminho", |h,
+                           x: Dynamic,
+                           y: Dynamic,
+                           z: Dynamic,
+                           tx: Dynamic,
+                           ty: Dynamic,
+                           tz: Dynamic| caminho(
+        &mut h,
+        [x, y, z, tx, ty, tz]
+    ));
     registrar!("trocar_cena", |h, arquivo: &str| h
         .pedidos
         .push(Pedido::TrocarCena(arquivo.to_string())));
+    fn animar(h: &mut Anfitriao, nome: &str, reiniciar: bool, opcoes: &Map) {
+        let Some(objeto) = h.objeto else {
+            return;
+        };
+        let numero = |chave: &str| opcoes.get(chave).map(|v| real(v) as f32);
+        let comando = Comando::Animar {
+            nome: nome.to_string(),
+            reiniciar,
+            transicao: numero("transicao"),
+            velocidade: numero("velocidade"),
+            repetir: opcoes.get("repetir").and_then(|v| v.as_bool().ok()),
+        };
+        h.animacoes.push((objeto, comando));
+    }
+    registrar!("animar", |h, nome: &str| animar(
+        &mut h,
+        nome,
+        false,
+        &Map::new()
+    ));
+    registrar!("animar", |h, nome: &str, opcoes: Map| animar(
+        &mut h, nome, false, &opcoes
+    ));
+    registrar!("reiniciar_animacao", |h, nome: &str| animar(
+        &mut h,
+        nome,
+        true,
+        &Map::new()
+    ));
+    registrar!("reiniciar_animacao", |h, nome: &str, opcoes: Map| animar(
+        &mut h, nome, true, &opcoes
+    ));
+    registrar!("parar_animacao", |h| if let Some(objeto) = h.objeto {
+        h.animacoes.push((objeto, Comando::Parar))
+    });
+    fn na_camada(h: &mut Anfitriao, camada: &str, comando: Comando) {
+        if let Some(objeto) = h.objeto {
+            let comando = Comando::Camada(camada.to_string(), Box::new(comando));
+            h.animacoes.push((objeto, comando));
+        }
+    }
+    registrar!("animar_camada", |h, camada: &str, nome: &str| na_camada(
+        &mut h,
+        camada,
+        Comando::Animar {
+            nome: nome.to_string(),
+            reiniciar: true,
+            transicao: None,
+            velocidade: None,
+            repetir: None,
+        }
+    ));
+    registrar!("parar_camada", |h, camada: &str| na_camada(
+        &mut h,
+        camada,
+        Comando::Parar
+    ));
+    fn vibrar(h: &mut Anfitriao, jogador: Option<i64>, forca: &Dynamic, segundos: &Dynamic) {
+        // Sem dizer qual, vale o jogador do objeto, ou todos.
+        let dele = h.objeto.and_then(|o| h.jogadores.get(&o).copied());
+        let jogador = jogador.map_or(dele.unwrap_or(0), |j| j.clamp(0, 4) as u8);
+        h.pedidos.push(Pedido::Vibrar(Vibracao {
+            jogador,
+            forca: real(forca) as f32,
+            segundos: real(segundos) as f32,
+        }));
+    }
+    registrar!("vibrar", |h, forca: Dynamic, segundos: Dynamic| vibrar(
+        &mut h, None, &forca, &segundos
+    ));
+    registrar!(
+        "vibrar_jogador",
+        |h, jogador: i64, forca: Dynamic, segundos: Dynamic| vibrar(
+            &mut h,
+            Some(jogador),
+            &forca,
+            &segundos
+        )
+    );
+    registrar!("parar_vibracao", |h| h.pedidos.push(Pedido::PararVibracao));
     let mensagens = anfitriao.clone();
     motor.on_print(move |texto| {
         if let Ok(mut h) = mensagens.write() {
@@ -871,7 +1209,12 @@ impl Scripts {
         self.globais_iniciados.clear();
         self.pedido_de_trava();
         if let Ok(mut h) = self.anfitriao.write() {
-            *h = Anfitriao::default();
+            // O mapa é do cenário, não do que os scripts fizeram.
+            let mapa = h.mapa.take();
+            *h = Anfitriao {
+                mapa,
+                ..Anfitriao::default()
+            };
         }
         if let Ok(mut d) = self.depuracao.write() {
             d.gravando.clear();
@@ -885,6 +1228,8 @@ impl Scripts {
         self.definir_alvos(Vec::new());
         if let Ok(mut h) = self.anfitriao.write() {
             h.pedidos.clear();
+            h.adiadas.clear();
+            h.animacoes.clear();
             h.esperas.retain(|e| e.objeto == GLOBAL);
         }
     }
@@ -916,7 +1261,7 @@ impl Scripts {
         let mut argumentos = vec![Dynamic::from(self.globais.clone())];
         argumentos.extend_from_slice(extras);
         if com_jogo {
-            argumentos.push(jogo_com_globais(&self.entrada, &self.globais));
+            argumentos.push(jogo_com_globais(&self.entrada, &self.globais, 0));
         }
         let resultado = self
             .motor
@@ -988,6 +1333,34 @@ impl Scripts {
         self.trava_pedida.write().ok()?.take()
     }
 
+    pub fn definir_mapa(&mut self, mapa: Arc<Mapa>) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.mapa = Some(mapa);
+            h.caminhos.clear();
+        }
+    }
+
+    /// Os pontos do último `caminho()` do objeto.
+    pub fn caminho_de(&self, objeto: Entity) -> Option<Vec<Vec3>> {
+        self.anfitriao.read().ok()?.caminhos.get(&objeto).cloned()
+    }
+
+    /// Onde o trecho de `de` a `ate` bate num colisor: (ponto, normal).
+    pub fn primeiro_toque(&self, de: Vec3, ate: Vec3) -> Option<(Vec3, Vec3)> {
+        let alvos = self.alvos.read().ok()?;
+        let distancia = de.distance(ate);
+        let direcao = Dir3::new(ate - de).ok()?;
+        alvos
+            .iter()
+            .filter_map(|alvo| {
+                alvo.forma
+                    .cast_ray(alvo.posicao, alvo.rotacao, de, *direcao, distancia, true)
+                    .filter(|(d, _)| *d > 1e-4)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(d, normal)| (de + *direcao * d, normal))
+    }
+
     pub fn definir_alvos(&self, novos: Vec<Alvo>) {
         if let Ok(mut alvos) = self.alvos.write() {
             *alvos = novos;
@@ -995,6 +1368,56 @@ impl Scripts {
     }
 
     /// Os nomes e grupos dos objetos que existem agora.
+    /// Os objetos presos a um jogador (1 a 4).
+    pub fn definir_jogadores(&self, jogadores: HashMap<Entity, u8>) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.jogadores = jogadores;
+        }
+    }
+
+    /// `criar()` pedido pela engine (uma ação de evento).
+    pub fn criar(&self, arquivo: &str, posicao: Vec3) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            criar_prefab(&mut h, arquivo, posicao);
+        }
+    }
+
+    pub fn animar(&self, objeto: Entity, comando: Comando) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.animacoes.push((objeto, comando));
+        }
+    }
+
+    /// Guarda uma ligação para depois do atraso dela.
+    pub fn adiar(&self, disparo: Disparo) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.adiadas.push((disparo.ligacao.atraso, disparo));
+        }
+    }
+
+    /// Passa o tempo dos atrasos; os que acabam viram pedidos.
+    pub fn vencer_adiadas(&self, dt: f32) {
+        let Ok(mut h) = self.anfitriao.write() else {
+            return;
+        };
+        let mut prontas = Vec::new();
+        h.adiadas.retain_mut(|(falta, disparo)| {
+            *falta -= dt;
+            let espera = *falta > 1e-4;
+            if !espera {
+                prontas.push(Pedido::Disparar(Box::new(disparo.clone())));
+            }
+            espera
+        });
+        h.pedidos.extend(prontas);
+    }
+
+    pub fn jogador_de(&self, objeto: Entity) -> u8 {
+        self.anfitriao
+            .read()
+            .map_or(0, |h| h.jogadores.get(&objeto).copied().unwrap_or(0))
+    }
+
     pub fn definir_objetos(&self, nomes: BTreeSet<String>, grupos: HashMap<String, Vec<String>>) {
         if let Ok(mut h) = self.anfitriao.write() {
             h.nomes = nomes;
@@ -1014,6 +1437,12 @@ impl Scripts {
         self.anfitriao
             .write()
             .map_or_else(|_| Vec::new(), |mut h| std::mem::take(&mut h.pedidos))
+    }
+
+    pub fn tirar_animacoes(&self) -> Vec<(Entity, Comando)> {
+        self.anfitriao
+            .write()
+            .map_or_else(|_| Vec::new(), |mut h| std::mem::take(&mut h.animacoes))
     }
 
     pub fn pedir(&self, pedido: Pedido) {
@@ -1162,7 +1591,8 @@ impl Scripts {
             return Ok(false);
         };
         self.entrar(dono.nome, dono.objeto, arquivo);
-        let jogo = jogo_com_globais(entrada, &self.globais);
+        let jogador = self.jogador_de(dono.objeto);
+        let jogo = jogo_com_globais(entrada, &self.globais, jogador);
         let resultado = rodar(
             &self.motor,
             &programa,
@@ -1176,8 +1606,14 @@ impl Scripts {
     }
 }
 
-fn jogo_com_globais(entrada: &Entrada, globais: &Globais) -> Dynamic {
+fn jogo_com_globais(entrada: &Entrada, globais: &Globais, jogador: u8) -> Dynamic {
     let mut mapa = entrada.mapa.clone();
+    let dele = usize::from(jogador)
+        .checked_sub(1)
+        .and_then(|i| entrada.jogadores.get(i));
+    for (chave, valor) in dele.iter().flat_map(|d| &d.0) {
+        mapa.insert(chave.clone(), valor.clone());
+    }
     mapa.insert("global".into(), Dynamic::from(globais.clone()));
     mapa.into()
 }
@@ -1230,6 +1666,11 @@ fn rodar(
     }
     obj.insert("nome".into(), dono.nome.to_string().into());
     obj.insert("no_chao".into(), fisica.no_chao.into());
+    obj.insert("animacao".into(), fisica.animacao.clone().into());
+    obj.insert(
+        "quadro_da_animacao".into(),
+        fisica.quadro_da_animacao.into(),
+    );
     for pedido in ["teleportar", "tocar_som", "parar_som", "destruir"] {
         obj.insert(pedido.into(), false.into());
     }

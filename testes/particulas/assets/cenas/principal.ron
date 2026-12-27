@@ -1,0 +1,20 @@
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 20.0, cor: (45, 48, 52))),
+    (nome: "Sol", rotacao: (-50.0, 30.0, 0.0), tipo: Sol(lux: 3000.0)),
+    (nome: "Camera", posicao: (0.0, 2.2, 6.5), rotacao: (-10.0, 0.0, 0.0), tipo: Camera),
+    (nome: "Atirador", posicao: (-3.0, 0.9, 0.0), tipo: Caixa(tamanho: (0.6, 1.8, 0.6), cor: (90, 70, 50))),
+    (nome: "Arma", posicao: (-2.45, 1.2, 0.0), tipo: Caixa(tamanho: (0.6, 0.12, 0.12), cor: (30, 30, 34))),
+    (nome: "Cano", posicao: (-2.12, 1.2, 0.0), tipo: Vazio, scripts: ["scripts/cano.rhai"],
+     particulas: Some((
+        emitindo: false, por_segundo: 0.0, rajada: 1, vida: (0.5, 0.5), velocidade: (25.0, 25.0),
+        direcao: (1.0, 0.0, 0.0), abertura: 0.0, forma: Traco(comprimento: 1.2), tamanho: (0.07, 0.07),
+        cor: (255, 215, 130, 255), cor_final: (255, 130, 40, 255), brilho: 3.0,
+     ))),
+    (nome: "Brasa", posicao: (-2.12, 1.2, 0.0), tipo: Vazio, scripts: ["scripts/brasa.rhai"],
+     particulas: Some((
+        emitindo: false, por_segundo: 35.0, rajada: 12, vida: (0.3, 0.7), velocidade: (0.1, 0.5),
+        abertura: 60.0, raio: 0.04, gravidade: -0.08, tamanho: (0.07, 0.0),
+        cor: (255, 160, 50, 255), cor_final: (180, 30, 0, 0), brilho: 2.5,
+     ))),
+    (nome: "Alvo", posicao: (3.0, 1.2, 0.0), tipo: Esfera(raio: 0.35, cor: (70, 90, 120))),
+])

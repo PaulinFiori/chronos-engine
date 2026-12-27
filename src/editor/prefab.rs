@@ -13,10 +13,13 @@ use std::{
 use bevy::prelude::*;
 
 use crate::{
+    animacao::{Animacao, NoOsso},
     audio::Audio,
     cena::{self, Cena, DoPrefab, Instantaneo, Objeto, Tipo, posicionar, transform_de},
     fisica::Fisica,
     logica::Logica,
+    navegacao::Nav,
+    particulas::Particulas,
     projeto::{Item, Projeto},
 };
 
@@ -91,6 +94,10 @@ pub struct Parte {
     audio: Option<Audio>,
     /// Como nas juntas, o alvo de um evento para outra parte vira `#` e o número.
     logica: Option<Logica>,
+    animacao: Option<Animacao>,
+    particulas: Option<Particulas>,
+    no_osso: Option<NoOsso>,
+    navegacao: Option<Nav>,
 }
 
 /// As partes, pelo número. A raiz é a 0.
@@ -189,6 +196,10 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                 fisica,
                 audio: objeto.audio.clone(),
                 logica,
+                animacao: objeto.animacao.clone(),
+                particulas: objeto.particulas.clone(),
+                no_osso: objeto.no_osso.clone(),
+                navegacao: objeto.navegacao.clone(),
             };
             Some((parte, dados))
         })
@@ -235,6 +246,10 @@ pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
                     || x.fisica != y.fisica
                     || x.audio != y.audio
                     || x.logica != y.logica
+                    || x.animacao != y.animacao
+                    || x.particulas != y.particulas
+                    || x.no_osso != y.no_osso
+                    || x.navegacao != y.navegacao
             })
         })
 }
@@ -272,6 +287,10 @@ pub fn mesclar(antigo: &Modelo, novo: &Modelo, copia: &Modelo) -> Modelo {
             manter!(fisica, |a, b| a == b);
             manter!(audio, |a, b| a == b);
             manter!(logica, |a, b| a == b);
+            manter!(animacao, |a, b| a == b);
+            manter!(particulas, |a, b| a == b);
+            manter!(no_osso, |a, b| a == b);
+            manter!(navegacao, |a, b| a == b);
         }
         saida.insert(parte, junta);
     }
@@ -340,6 +359,10 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
             tipo: dados.tipo.clone(),
             fisica: None,
             audio: None,
+            animacao: None,
+            particulas: None,
+            no_osso: None,
+            navegacao: None,
             prefab: None,
             logica: None,
         };
@@ -383,6 +406,10 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
         objeto.material = dados.material.clone();
         objeto.scripts = dados.scripts.clone();
         objeto.audio = dados.audio.clone();
+        objeto.animacao = dados.animacao.clone();
+        objeto.particulas = dados.particulas.clone();
+        objeto.no_osso = dados.no_osso.clone();
+        objeto.navegacao = dados.navegacao.clone();
         objeto.fisica = dados.fisica.clone();
         for junta in objeto.fisica.iter_mut().flat_map(|f| &mut f.juntas) {
             let parte = junta.com.as_deref().and_then(|c| c.strip_prefix('#'));
@@ -429,6 +456,10 @@ fn em_cena(arquivo: &str, modelo: &Modelo, raiz: &Transform) -> Result<Cena, Str
         tipo: Tipo::Vazio,
         fisica: None,
         audio: None,
+        animacao: None,
+        particulas: None,
+        no_osso: None,
+        navegacao: None,
         logica: None,
         prefab: Some(DoPrefab {
             arquivo: arquivo.to_string(),
@@ -681,6 +712,10 @@ mod testes {
             tipo: Tipo::Vazio,
             fisica: None,
             audio: None,
+            animacao: None,
+            particulas: None,
+            no_osso: None,
+            navegacao: None,
             prefab: None,
             logica: None,
         }

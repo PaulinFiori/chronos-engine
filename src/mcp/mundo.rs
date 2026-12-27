@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Mcp, escrita, play};
 use crate::{
-    cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar},
+    cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar, posicionar},
     config::ConfigDoProjeto,
     console::Console,
     editor::vista::AreaDaVista,
@@ -161,6 +161,18 @@ pub(super) fn retrato(world: &mut World) -> Result<(Instantaneo, HashMap<u32, En
         .map_err(|e| e.to_string())
 }
 
+/// O retrato não guarda a posição de quem segue um osso, para a cena não ficar
+/// sempre "não salva". Para ler, vale onde o objeto está agora.
+fn onde_esta(world: &World, entidade: Entity, objeto: &Objeto) -> Objeto {
+    let mut objeto = objeto.clone();
+    if objeto.no_osso.is_some()
+        && let Some(transform) = world.get::<Transform>(entidade)
+    {
+        posicionar(&mut objeto, transform);
+    }
+    objeto
+}
+
 /// Um valor de script em JSON.
 fn de_dynamic(valor: &Dynamic) -> Value {
     if let Ok(b) = valor.as_bool() {
@@ -233,6 +245,8 @@ fn componentes(o: &Objeto) -> Vec<&'static str> {
         ("scripts", !o.scripts.is_empty()),
         ("fisica", o.fisica.is_some()),
         ("audio", o.audio.is_some()),
+        ("animacao", o.animacao.is_some()),
+        ("particulas", o.particulas.is_some()),
         ("logica", o.logica.is_some()),
         ("prefab", o.prefab.is_some()),
     ]
@@ -242,11 +256,12 @@ fn componentes(o: &Objeto) -> Vec<&'static str> {
 }
 
 fn objetos(world: &mut World) -> Result<Value, String> {
-    let (cena, _) = retrato(world)?;
+    let (cena, entidades) = retrato(world)?;
     let lista: Vec<Value> = cena
         .0
         .iter()
         .map(|(id, o)| {
+            let o = &onde_esta(world, entidades[id], o);
             json!({
                 "id": id,
                 "nome": o.nome,
@@ -278,13 +293,14 @@ fn objeto(world: &mut World, id: Option<u32>, nome: Option<&str>) -> Result<Valu
             return Err(format!("há vários com esse nome; escolha pelo id: {ids:?}"));
         }
     };
-    let mut saida = serde_json::to_value(objeto).map_err(|e| e.to_string())?;
+    let entidade = entidades[&id];
+    let atual = onde_esta(world, entidade, objeto);
+    let mut saida = serde_json::to_value(&atual).map_err(|e| e.to_string())?;
     saida["id"] = json!(id);
     saida["tipo_nome"] = json!(nome_do_tipo(objeto));
     if let Some(pai) = objeto.pai {
         saida["pai_nome"] = json!(cena.0.iter().find(|o| o.0 == pai).map(|o| &o.1.nome));
     }
-    let entidade = entidades[&id];
     if let Some(transform) = world.get::<Transform>(entidade) {
         let (y, x, z) = transform.rotation.to_euler(EulerRot::YXZ);
         // A ordem do Inspetor e dos scripts; `rotacao` é a do arquivo (XYZ).

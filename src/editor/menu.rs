@@ -4,13 +4,14 @@
 use bevy_egui::egui;
 
 use super::{
-    hierarquia, inspetor_fisica,
+    hierarquia, inspetor_fisica, inspetor_particulas,
     paineis::{Layout, Painel},
     tema::{self, Tema},
 };
 use crate::{
     cena::Tipo,
     fisica::Fisica,
+    particulas::Particulas,
     projeto::{Item, Projeto},
 };
 
@@ -46,7 +47,9 @@ pub enum Pedido {
     Configuracoes,
     Build,
     FonteDeAudio,
+    Particulas(Particulas),
     ColisoresNoPlay(bool),
+    AreaNavegavel(bool),
 }
 
 /// O que decide quais itens estão ligados.
@@ -57,6 +60,7 @@ pub struct Contexto<'a> {
     pub refazer: bool,
     pub colar: bool,
     pub colisores_no_play: bool,
+    pub area_navegavel: bool,
     /// Há um build compilando.
     pub construindo: bool,
     /// Há objetos selecionados.
@@ -65,6 +69,8 @@ pub struct Contexto<'a> {
     pub objeto: bool,
     /// Todos já têm Fonte de áudio.
     pub tem_audio: bool,
+    /// Todos já têm partículas.
+    pub tem_particulas: bool,
     /// Tipo e física, quando a seleção inteira tem os mesmos.
     pub fisica: Option<(Tipo, Fisica)>,
     pub projeto: &'a Projeto,
@@ -213,6 +219,9 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                 let livre = !c.tem_audio;
                 item(ui, livre, "Fonte de áudio", "", Pedido::FonteDeAudio, s);
             });
+            if let Some(nova) = inspetor_particulas::menu(ui, !c.tem_particulas) {
+                *s = Some(Pedido::Particulas(nova));
+            }
         });
         menu(ui, "Janela", &mut |ui| {
             for painel in Painel::FECHAVEIS {
@@ -226,6 +235,10 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                 }
             }
             ui.separator();
+            let mut area = c.area_navegavel;
+            if ui.checkbox(&mut area, "Área navegável").changed() {
+                *s = Some(Pedido::AreaNavegavel(area));
+            }
             let mut colisores = c.colisores_no_play;
             if ui.checkbox(&mut colisores, "Colisores no Play").changed() {
                 *s = Some(Pedido::ColisoresNoPlay(colisores));

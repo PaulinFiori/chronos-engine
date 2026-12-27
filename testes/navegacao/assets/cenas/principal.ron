@@ -1,0 +1,18 @@
+(objetos: [
+    (nome: "Chao", tipo: Plano(tamanho: 24.0, cor: (90, 110, 90)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (24.0, 0.1, 24.0)), centro: (0.0, -0.05, 0.0))]))),
+    (nome: "Sol", rotacao: (-55.0, 30.0, 0.0), tipo: Sol(lux: 8000.0)),
+    (nome: "Camera", posicao: (0.0, 17.0, 13.0), rotacao: (-52.0, 0.0, 0.0), tipo: Camera),
+    (nome: "Muro", posicao: (-2.0, 1.25, 0.0), tipo: Caixa(tamanho: (10.0, 2.5, 0.5), cor: (80, 90, 120)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (10.0, 2.5, 0.5)))]))),
+    (nome: "Pilar", posicao: (5.0, 1.25, 4.0), tipo: Caixa(tamanho: (1.5, 2.5, 1.5), cor: (80, 90, 120)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (1.5, 2.5, 1.5)))]))),
+    (nome: "Plataforma", posicao: (8.0, 0.5, -6.0), tipo: Caixa(tamanho: (5.0, 1.0, 5.0), cor: (120, 110, 90)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (5.0, 1.0, 5.0)))]))),
+    (nome: "Rampa", posicao: (4.05, 0.42, -6.0), rotacao: (0.0, 0.0, 18.0), tipo: Caixa(tamanho: (3.3, 0.2, 2.0), cor: (150, 130, 90)),
+     fisica: Some((colisores: [(forma: Caixa(tamanho: (3.3, 0.2, 2.0)))]))),
+    (nome: "Jogador", posicao: (0.0, 0.95, 6.0), tipo: Capsula(raio: 0.4, comprimento: 1.0, cor: (60, 130, 230)),
+     scripts: ["scripts/jogador.rhai"], fisica: Some((personagem: Some(())))),
+    (nome: "Inimigo", posicao: (-6.0, 0.95, -5.0), tipo: Capsula(raio: 0.4, comprimento: 1.0, cor: (200, 70, 50)),
+     scripts: ["scripts/inimigo.rhai"], fisica: Some((personagem: Some(())))),
+])

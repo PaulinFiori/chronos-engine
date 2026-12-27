@@ -18,6 +18,7 @@ mod escrita;
 #[path = "testes_play.rs"]
 mod play;
 use crate::{
+    animacao::NoOsso,
     cena::{self, ArquivoDaCena, Cena, VersaoDosMateriais},
     config::ConfigDoProjeto,
     console::Console,
@@ -555,6 +556,26 @@ fn o_texto_nao_salvo_vale_mais_que_o_do_disco() {
     assert_eq!(estado["scripts_nao_salvos"], json!(["scripts/anda.rhai"]));
     let erros = t.dados("erros_dos_scripts", json!({}))["erros"].to_string();
     assert!(erros.contains("scripts/anda.rhai"), "{erros}");
+}
+
+#[test]
+fn quem_segue_um_osso_e_lido_onde_esta() {
+    let mut t = Teste::novo();
+    let entidade = t
+        .mundo
+        .query::<(Entity, &cena::NaCena)>()
+        .iter(&t.mundo)
+        .find(|o| o.1.0 == 2)
+        .map(|o| o.0)
+        .unwrap();
+    t.mundo
+        .entity_mut(entidade)
+        .insert((NoOsso::default(), Transform::from_xyz(4.0, 5.0, 6.0)));
+
+    let um = t.dados("ler_objeto", json!({ "id": 2 }));
+    assert_eq!(um["posicao"], json!([4.0, 5.0, 6.0]));
+    let lista = t.dados("listar_objetos", json!({}));
+    assert_eq!(lista["objetos"][2]["posicao"], json!([4.0, 5.0, 6.0]));
 }
 
 #[test]

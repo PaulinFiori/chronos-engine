@@ -7,7 +7,20 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 30] = [
+pub const DA_ENGINE: [&str; 48] = [
+    "ir_ate",
+    "ir_para",
+    "patrulhar",
+    "parar_de_andar",
+    "animar_camada",
+    "parar_camada",
+    "vibrar",
+    "vibrar_jogador",
+    "parar_vibracao",
+    "caminho",
+    "rajada",
+    "rajada_ate",
+    "rajada_de",
     "atualizar",
     "ao_iniciar",
     "ao_destruir",
@@ -16,6 +29,11 @@ pub const DA_ENGINE: [&str; 30] = [
     "ao_entrar_gatilho",
     "ao_sair_gatilho",
     "ao_terminar_som",
+    "ao_animacao",
+    "ao_terminar_animacao",
+    "animar",
+    "reiniciar_animacao",
+    "parar_animacao",
     "trocar_cena",
     "variaveis",
     "raio",
@@ -39,7 +57,9 @@ pub const DA_ENGINE: [&str; 30] = [
     "arquivo",
     "jogo",
 ];
-const DO_OBJ: [&str; 24] = [
+const DO_OBJ: [&str; 29] = [
+    "cor",
+    "emitindo",
     "x",
     "y",
     "z",
@@ -64,8 +84,12 @@ const DO_OBJ: [&str; 24] = [
     "parar_som",
     "destruir",
     "nome",
+    "animacao",
+    "quadro_da_animacao",
+    "animacao_tempo_real",
 ];
-const DO_JOGO: [&str; 10] = [
+const DO_JOGO: [&str; 13] = [
+    "controles",
     "global",
     "dt_real",
     "tecla",
@@ -73,9 +97,34 @@ const DO_JOGO: [&str; 10] = [
     "acao",
     "apertou_acao",
     "soltou_acao",
+    "valor",
+    "controle",
     "mouse",
     "escala",
     "objetos",
+];
+const DO_CONTROLE: [&str; 21] = [
+    "conectado",
+    "lx",
+    "ly",
+    "rx",
+    "ry",
+    "lt",
+    "rt",
+    "a",
+    "b",
+    "x",
+    "y",
+    "lb",
+    "rb",
+    "ls",
+    "rs",
+    "start",
+    "select",
+    "cima",
+    "baixo",
+    "esquerda",
+    "direita",
 ];
 const DO_MOUSE: [&str; 8] = [
     "x", "y", "dx", "dy", "rolagem", "esquerdo", "direito", "meio",
@@ -138,7 +187,10 @@ pub fn sugerir(
             })
             .collect(),
         Some("jogo.tecla" | "jogo.apertou") => TECLAS.iter().map(|t| t.0.to_string()).collect(),
-        Some("jogo.acao" | "jogo.apertou_acao" | "jogo.soltou_acao") => acoes.to_vec(),
+        Some("jogo.acao" | "jogo.apertou_acao" | "jogo.soltou_acao" | "jogo.valor") => {
+            acoes.to_vec()
+        }
+        Some("jogo.controle") => textos(&DO_CONTROLE),
         Some("jogo.mouse") => textos(&DO_MOUSE),
         Some(_) => return None,
         None if prefixo.is_empty() && !pedido => return None,

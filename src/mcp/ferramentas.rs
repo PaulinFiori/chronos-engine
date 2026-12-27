@@ -163,6 +163,8 @@ pub fn lista() -> Vec<Value> {
                 "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca."),
                 "audio": ou_nulo("object", "arquivo, volume, repetir e ao_iniciar."),
                 "logica": ou_nulo("object", "variaveis, grupos e eventos."),
+                "animacao": ou_nulo("object", "de um Modelo: inicial, transicao, tempo_real e clipes (nome: repetir, velocidade, eventos [nome, quadro, ate])."),
+                "particulas": ou_nulo("object", "emitindo, por_segundo, rajada, ao_iniciar, maximo, destruir_ao_acabar, vida, velocidade, direcao, abertura, raio, centro, gravidade, arrasto, forma (Ponto ou Traco(comprimento)), tamanho, cor, cor_final, brilho, aditivo, no_mundo, tempo_real."),
             }),
         ),
         ferramenta(

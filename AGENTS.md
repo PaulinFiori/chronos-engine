@@ -43,19 +43,35 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
 | `src/ui.rs` | Interface do jogo (Canvas, Imagem, Texto) desenhada com `bevy_ui` |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
+| `src/navegacao.rs` | Área navegável: junta o cenário e atende o `caminho()` |
+| `src/navegacao/grade.rs` | Grade de pisos e busca de caminho, só geometria |
+| `src/navegacao/agente.rs` | `Nav`: agente, obstáculo, salto e área; o andar dos agentes |
+| `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, desenho e bloom |
+| `src/particulas/forma.rs` | Formas de emissão |
 | `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
+| `src/animacao.rs` | `Animacao`: relógio das animações, eventos, mistura e prévia |
+| `src/animacao/maquina.rs` | Misturas por valor, transições, condições e camadas |
+| `src/animacao/posar.rs` | Grafos do Bevy com máscaras, pose, `NoOsso` |
+| `src/animacao/propria.rs` | Animações de quadros-chave feitas no editor |
+| `src/animacao/raiz.rs` | Movimento da raiz, lido do glTF |
 | `src/config.rs` | Configurações do projeto e preferências do editor |
 | `src/exportar.rs` | Build do jogo (release + assets) |
+| `src/acoes.rs` | Ações prontas dos eventos e a visibilidade dos objetos |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
 | `src/scripts.rs` | Motor Rhai, o que os scripts enxergam, timers e gravação do depurador |
 | `src/logica.rs` | `Logica`: variáveis do Inspetor, grupos e ligações de eventos |
-| `src/entrada.rs` | Teclas, botões do mouse e o mapa de entrada |
+| `src/entrada.rs` | Teclas, mouse, controle, zona morta e o mapa de entrada |
+| `src/vibracao.rs` | Vibração pedida pelos scripts; para na pausa e no Parar |
+| `src/editor/controle.rs` | Painel Controle: o que cada controle está mandando |
 | `src/cursor.rs` | Cursor preso no Play (`travar_mouse`) |
 | `src/vigia.rs` | Vigia de `assets/`: avisa o que mudou fora do editor |
 | `src/editor/recarregar.rs` | Recarrega o que mudou fora |
 | `src/registro.rs` | Registro em arquivo (panics, quadros lentos) e medição |
 | `src/fisica/mod.rs` | Componente `Fisica` (Rigidbody, colisores, personagem, juntas, força) |
 | `src/fisica/simulacao.rs` | Corpos do Avian no Play, personagem, colisões e gatilhos |
+| `src/fisica/personagem.rs` | Character Controller num passo: degrau, descida, rampa |
+| `src/fisica/malha.rs` | Triângulos de um Modelo 3D para o Mesh Collider |
+| `src/fisica/gerar.rs` | "Gerar colisores" de um modelo |
 | `src/fisica/testes.rs` | Simulação sem janela |
 | `src/projeto.rs` | Arquivos de `assets/`: criar, listar, excluir; `Material` |
 | `src/console.rs` | Mensagens da aba Console |
@@ -77,6 +93,10 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
 | `src/editor/inspetor_varios.rs` | O mesmo para vários objetos: o que têm em comum |
 | `src/editor/inspetor_fisica.rs` | Componentes de física e "Adicionar componente" |
+| `src/editor/inspetor_navegacao.rs` | Seção Navegação: agente, obstáculo, salto, área |
+| `src/editor/inspetor_particulas.rs` | Seção Partículas e os modelos prontos |
+| `src/editor/inspetor_animacao.rs` | Animações no Inspetor: prévia, eventos e quadros-chave |
+| `src/editor/animador.rs` | Painel Animador: estados, transições, misturas e camadas |
 | `src/editor/arquivos.rs` | Painel Projeto, janelas de criar/excluir, inspetor de arquivos |
 | `src/editor/vista.rs` | Câmera do editor, grade, contornos e clique na vista |
 | `src/editor/alcas.rs` | Ferramentas: desenho e arrasto das alças (mover, girar, escalar) |
@@ -85,7 +105,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/icones.rs` | Ícones clicáveis de câmera, luzes e objeto vazio |
 | `src/editor/selecao.rs` | `Selecionado` (vários; o último é o principal) |
 | `src/editor/inspetor_logica.rs` | Variáveis dos scripts e grupos, no Inspetor |
-| `src/editor/eventos.rs` | Aba Eventos: ligar eventos a funções |
+| `src/editor/eventos.rs` | Aba Eventos: ligar eventos a ações ou funções |
 | `src/editor/script.rs` | Painel Script: editor de código, busca, substituir e depurador |
 | `src/editor/completar.rs` | Sugestões do autocompletar |
 | `src/editor/ajuda.rs` | F1: trechos da API sobre a função sob o cursor |
@@ -112,9 +132,26 @@ assets/imagens/*.png      imagens da interface
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
 assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada,
-                          scripts globais e versão do editor
+                          scripts globais, eventos declarados e versão do editor
 build/                    saída do build (fora do Git)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
+testes/animacao/          projeto de demonstração da animação (`cargo run --
+                          --projeto testes/animacao`); o `boneco.glb` dele sai de
+                          `ferramentas/boneco_de_teste.py`, no Blender
+testes/animador           mistura, camada, escudo no osso, root motion e cubo
+                          animado; `boneco_de_teste.py ... --raiz` gera o modelo
+testes/navegacao          inimigo que patrulha, persegue e investiga por script
+testes/agentes            agentes sem script: patrulha, perseguição, obstáculo
+                          móvel, lama com custo, salto e dois tamanhos
+testes/brilho             bloom, folha de quadros, curvas, formas, rastro e
+                          colisão
+testes/particulas         faísca, traçante e brasa (Espaço atira, F faísca, C lenta)
+testes/controle           dois jogadores, cada um com seu controle, e vibração
+testes/eventos            gatilho que abre uma porta, sem nenhum script
+testes/colisor            caixa de dano num osso e corpo dinâmico côncavo, sem
+                          script; o `ponte.gltf` sai de `ferramentas/ponte_de_teste.py`
+testes/fisica             projeto com escada, paredes e rampas de 30° e 55°; o
+                          `percurso.glb` sai de `ferramentas/percurso_de_teste.py`
 .lixeira/                 itens excluídos pelo editor (fora do Git)
 ```
 
@@ -172,7 +209,7 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 - **Mecânicas do jogo não entram na engine.** O Chronos do GDD (barra, tecla,
   câmera lenta) é o usuário quem monta, com scripts; não o recoloque em Rust.
 - O editor altera componentes (`Tipo`, `UsaMaterial`, `UsaScripts`, `Transform`,
-  `Fisica`, `Logica`, `Name`). Quem cria malha, material e luz é `aplicar_tipo`, em `cena.rs`.
+  `Fisica`, `Logica`, `Animacao`, `Name`). Quem cria malha, material e luz é `aplicar_tipo`, em `cena.rs`.
 - `NaCena(n)` marca o que pertence à cena e guarda a ordem.
 - Arquivos `.ron` são alterados por pedidos (`PedidoDeCena`), atendidos em `Last`.
 - Uma cena tem exatamente uma câmera.
@@ -235,6 +272,32 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   pessoa escolher (`ArquivoDaCena::mudou_no_disco`).
 - Prefab mudado fora vale para cópias novas; as da cena não mudam.
 
+## Entrada e controle
+
+- O mapa de entrada aceita teclas, `mouse_*` e as do controle: `controle_a b x y
+  lb rb lt rt ls rs start select cima baixo esquerda direita guia c z`,
+  `controle_extra1`..`extra16`, `controle_outro<código>` e `lstick_`/`rstick_` +
+  `cima baixo esquerda direita`. Gatilhos e analógicos contam como apertados a
+  partir de 0,5. Em **Configurações do projeto**, "Capturar" acrescenta o que se
+  apertar.
+- Os extras são os `BTN_TRIGGER_HAPPY` do Linux (704 a 719). O botão central e os
+  traseiros dependem do driver: o Windows (XInput) não os entrega, o Steam pode
+  interceptar o central, e sem o aparelho não se confere.
+- O tipo do controle (nomes na tela) vem do fabricante USB ou do nome; o que não
+  se reconhece vale como Xbox. A posição é o que manda: `controle_a` é sempre o
+  de baixo.
+- Vagas: o primeiro controle livre é o jogador 1, até 4. Quem desconecta libera
+  a vaga; quem chega pega a primeira livre.
+- `zona_morta` (padrão 0,15, círculo) fica no `projeto.ron` só se mudada.
+- `jogo::juntar_entradas` roda a cada quadro de tela e guarda os toques em
+  `Entradas` até um passo de 60 Hz vê-los, uma vez só. Os scripts leem
+  `Entradas`, nunca `ButtonInput` direto. Pausado, os toques são descartados.
+- Com a janela sem foco, os controles são ignorados. Conectar e desconectar
+  aparece no Console.
+- O painel **Controle** (menu Janela) mostra ao vivo botões, analógicos e
+  gatilhos de cada controle e testa a vibração.
+- `vibracao.rs` atende `vibrar()` e para tudo na pausa e no Parar.
+
 ## Cursor preso
 
 - O pedido é `CursorGrabMode::Locked`. Wayland e Windows atendem; no X11 o
@@ -281,6 +344,16 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 - Função registrada nova: acrescente também em `editor/completar.rs`.
 - A fonte do editor não tem setas como `→`; use `»`.
 
+## Eventos
+
+- Uma `Ligacao` tem `funcao` (chama o script do alvo) ou `acao`
+  (`acoes::AcaoPronta`), e `atraso`. Sem atraso ela acontece na mesma rodada de
+  `despachar`; com atraso espera em `Scripts` e volta como `Pedido::Disparar`.
+- Ação nova: variante em `AcaoPronta`, `modelos`, `executar` e, se tiver
+  parâmetro, `eventos::parametros`.
+- `Mostrar`/`Esconder` gravam `visivel` nas variáveis do objeto; na interface
+  quem lê é `ui.rs`, no mundo é `acoes::aplicar_visibilidade` (o Parar restaura).
+
 ## Prefabs
 
 - Cada objeto de uma cópia tem `prefab: Some((arquivo, parte))`. A raiz é a
@@ -311,7 +384,66 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   filhos (`ChildOf`) do objeto. Esses filhos não têm `NaCena`.
 - O `AssetPlugin` aponta para a pasta do projeto.
 - `Limites` é a caixa medida das malhas; clique e contorno usam ela.
-- Ainda sem animação e sem colisor pela malha.
+- Colisor pela malha: veja Física.
+
+## Animação
+
+- Campo `animacao: Some((...))` do objeto (opcional): `inicial`, `transicao`
+  (segundos), `tempo_real` e `clipes`, pelo nome da animação:
+  `"atacar": (repetir: false, velocidade: 1.0, eventos: [(nome: "golpe",
+  quadro: 18, ate: Some(26))])`. Sem ajuste, a animação repete em velocidade 1.
+- Quadro é 1/60 s da animação. Com `ate`, o evento é uma janela: emite `nome` ao
+  abrir e `nome:fim` ao fechar, também quando é interrompida.
+- A engine conta o tempo no `FixedUpdate` (`animacao::avancar`) e só posiciona o
+  `AnimationPlayer`, sempre pausado, em `posar`. Não use `AnimationTransitions`
+  nem os eventos do `AnimationClip`.
+- Uma animação pedida no quadro N está no quadro 0 dele; o evento do quadro q sai
+  no quadro N+q do jogo. Os pedidos são atendidos entre as rodadas de
+  `despachar`; o que se emite ali é entregue no mesmo quadro.
+- Os nomes e durações (`Clipes`) só existem com o modelo carregado; até lá o
+  relógio espera e os pedidos ficam na fila.
+- Sem animação, os ossos voltam à pose do arquivo (`PoseOriginal`). Fora do Play
+  o editor mostra o começo da inicial, ou a prévia do Inspetor (`Previa`), que
+  não altera a cena.
+- Outros campos (`src/animacao/`): `proprias` (quadros-chave; valores em relação
+  ao começo, aplicados como diferença ao `Transform`, sem prévia no editor),
+  `misturas` e `transicoes` e `camadas` (`maquina.rs`), `movimento_da_raiz` e
+  `posicoes` (caixas do Animador). Estado é uma animação ou mistura; não há
+  entidade de estado.
+- Uma transição precisa de condição ou `ao_terminar`; `de` vazio é qualquer um,
+  `para` vazio desliga a camada. São decididas em `avancar`, a cada passo.
+- Camada: até 5 por objeto, por máscara de ossos no `AnimationGraph` (`posar.rs`);
+  a que não repete some ao acabar. Só a base emite o movimento da raiz.
+- Movimento da raiz (`raiz.rs`) lê o glTF direto: o osso mais alto que a
+  animação desloca fica no lugar e o objeto anda no plano. Só deslocamento, sem
+  giro. Num Character Controller ou Rigidbody a posição é escrita no `Transform`.
+- `no_osso: Some((osso: "mao", posicao: (..), giro: (..)))`: o objeto, dentro
+  (`pai`) de um Modelo, segue o osso. No Play usa a pose do quadro de tela
+  anterior. A posição e o giro dele não vão para o arquivo.
+  É a base para prender armas e caixas de dano.
+
+## Partículas
+
+- Campo `particulas: Some((...))` em qualquer objeto. `outros: [(...)]` são os
+  demais emissores do mesmo objeto; `nome` serve ao `rajada_de`. Faísca,
+  Traçante e Brasa são só valores de partida.
+- `emissao`: `Esfera` (padrão), `Cone`, `Caixa(tamanho)`, `Anel` ou `Malha`
+  (superfície do próprio objeto, parada como no arquivo) — `forma.rs`.
+- Aparência: `textura` (imagem de `imagens/`), `folha` (colunas, linhas),
+  `quadros_por_segundo`, `curva_de_tamanho` e `curva_de_cor` (pontos de 0 a 1 da
+  vida) e `rastro` (segundos). Campos no padrão ficam fora do arquivo.
+- `colisao: Some((quique, desgaste))`: contra os colisores que o `raio()` vê
+  (`Scripts::primeiro_toque`), só no Play e nas que ficam `no_mundo`. São um
+  ponto, sem tamanho; não empurram nada.
+- Calculadas na CPU. `particulas::avancar` roda no `FixedUpdate` depois de
+  `despachar` (seguem escala do tempo, pausa e "Quadro"; `tempo_real` ignora a
+  escala) e o estado fica em `Emissores`, nunca no objeto. Destruído o objeto, as
+  partículas dele somem.
+- O desenho é uma malha por emissor, fora da cena, virada para a câmera ativa.
+- Fora do Play o editor mostra o selecionado (`PreviaDeParticulas`), com a
+  emissão contínua mesmo desligada e sem colisão.
+- Bloom: `brilho_ao_redor` no `projeto.ron` (0, o padrão, desliga), em
+  Configurações do projeto. Vale para as câmeras do jogo e do editor.
 
 ## Física
 
@@ -324,7 +456,73 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   avisar colisões.
 - Colisor sem Rigidbody é estático, ou cinemático se o objeto tem script
   (atravessa paredes; para andar com colisão use Character Controller).
-- Character Controller usa `move_and_slide`; não tem subida de degrau.
+- Mesh Collider em Modelo usa os triângulos de todas as partes (`Malhas`), com
+  a malha parada (não segue animação). Sem `convexa` é exata (cenário); em corpo
+  dinâmico vira o casco. O padrão ao adicionar num modelo é `convexa: false`.
+- Até o arquivo de um modelo desses carregar, `Jogo::esperando_modelos` segura o
+  passo (scripts e física). Arquivo com problema avisa no Console e não trava.
+- Character Controller usa `move_and_slide` (em `personagem.rs`). `degrau`
+  (padrão 0,3; fora do arquivo se não mudado) é o que ele sobe andando e o que
+  acompanha na descida. Superfície acima de `inclinacao_maxima` vale como parede
+  quando ele anda; a quina de um degrau conta pela superfície de cima.
+
+### Colisores de modelos e caixas de dano
+
+- **Gerar colisores** (`fisica/gerar.rs`): uma caixa, uma por parte (malha do
+  arquivo), malha exata, casco convexo ou várias partes convexas
+  (`Forma::Decomposta`, VHACD do Parry; segue o côncavo em corpo dinâmico, mas é
+  uma aproximação e custa para calcular no começo do Play). Troca os sólidos e
+  mantém os gatilhos. Pede-se no Inspetor (Colisores do modelo) ou ao importar:
+  a escolha fica em `colisores_de_modelos` no `projeto.ron` e vale ao arrastar o
+  modelo para a cena. `PedeColisor` espera o arquivo carregar.
+- Caixa de dano: objeto com `no_osso`, `pai` no modelo e colisor `gatilho`
+  (Inspetor do modelo, **+ Caixa de dano num osso**). Sem Rigidbody é
+  cinemático, vai direto à posição do osso (a do quadro anterior) e só é montado
+  depois de posto nele (`NoLugar`). Não acerta quem tem o mesmo topo: o
+  ancestral mais alto com física (o modelo e a cápsula que o carrega).
+- `Colisor::desligado` começa fora da física. Liga e desliga com as ações
+  "Ligar colisor"/"Desligar colisor" (ex.: nos eventos `golpe` e `golpe:fim` da
+  animação) ou `obj.colisor_ligado`; vale para todos os colisores do objeto e
+  volta no Parar. Desligado, não avisa toques nem é visto pelo `raio()`.
+
+## Navegação
+
+- A área é uma grade de pisos (vários por coluna) tirada do cenário parado:
+  colisores sólidos sem Rigidbody nem script, ou de Rigidbody estático
+  (`navegacao::e_cenario`). Nada é gravado em arquivo.
+- As medidas do inimigo ficam em `navegacao`, no `projeto.ron` (só se mudadas),
+  em Arquivo > Configurações do projeto. Valem para todos.
+- `navegacao::preparar` entrega o cenário aos scripts no primeiro passo do Play
+  e na troca de cena; a grade só é calculada no primeiro `caminho()`. O que se
+  move ou é criado depois não recorta a área.
+- Não há descida automática de beirais: salto e descida são ligações postas à
+  mão.
+- **Janela > Área navegável** desenha a grade na aba Cena; no Play mostra o
+  último caminho pedido pelo objeto selecionado.
+
+### Agentes, obstáculos, saltos e áreas
+
+- Um componente só no objeto, `navegacao: Some((...))` (`Nav`): `agente`,
+  `obstaculo`, `salto` e `area`, todos opcionais. **Adicionar componente >
+  Navegação**.
+- `Agente`: `destino` (`Parado`, `Objeto(nome)`, `Ponto(x,y,z)` ou
+  `Patrulha`), `patrulha` (nomes de objetos) com `espera`, `velocidade`,
+  `parada`, `raio`, `altura`, `desviar` e `girar` (vira o +Z, a frente dos
+  modelos glTF). Cada tamanho tem a própria grade, calculada quando usada.
+- Anda depois dos scripts e antes da física (`PassoDosAgentes`). Com Character
+  Controller muda só `x` e `z` (a altura é dele, fora dos saltos); sem ele,
+  escreve a posição sobre a grade. Sem Rigidbody, o colisor dele é cinemático.
+  Agentes e obstáculos não entram no cenário da grade.
+- `obstaculo`: os colisores sólidos (sem eles, a caixa do objeto) fecham os nós
+  a cada passo, sem refazer a grade. Desligar o colisor o tira.
+- `salto` (`ate`, `ida_e_volta`, `altura`): liga o objeto a outro; o agente
+  percorre um arco. `area` é o multiplicador do custo dentro da caixa do objeto
+  (num vazio, a escala); com mais de uma, vale a maior. Só encarece ou barateia,
+  não proíbe (para isso, um obstáculo).
+- O destino pedido por script ou ação vale até o Parar (`DoObjeto::destino`) e o
+  `caminho()` dos scripts também vê obstáculos, áreas e saltos.
+- O desvio é local: cada um contorna pela própria direita. Numa passagem
+  estreita com muita gente eles podem se apertar ou ficar esperando.
 
 ## MCP (acesso para IAs)
 
@@ -423,6 +621,8 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 
 - `obj`: `x`, `y`, `z`, `rot_x`, `rot_y`, `rot_z` (graus, ordem YXZ).
 - `dt`: tempo do mundo, já multiplicado pela escala do tempo.
+- `obj.colisor_ligado = false`: tira os colisores do objeto da física (`true`
+  devolve); dura até o Parar.
 - `obj.tocar_som = true` e `obj.parar_som = true`: a Fonte de áudio do objeto
   (não precisa ter física). O som não muda com a escala do tempo.
 - `travar_mouse(true)`: prende e esconde o cursor, como na Unity, para
@@ -442,7 +642,14 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
   `direito`, `meio`.
 - `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` e
   `jogo.soltou_acao.pular`: ações do mapa de entrada (Arquivo > Configurações do
-  projeto).
+  projeto). Valem no teclado, no mouse e no controle.
+- `jogo.valor.frente`: de 0 a 1, o quanto a ação está acionada (tecla ou botão
+  vale 1; gatilho e analógico, o quanto foram). Para andar nos dois:
+  `let x = jogo.valor.direita - jogo.valor.esquerda;`
+- `jogo.controle`: `conectado`; `lx ly rx ry` (-1 a 1, Y para cima, já sem a
+  zona morta); `lt rt` (0 a 1); e, segurados, `a b x y lb rb ls rs start select
+  cima baixo esquerda direita`. A câmera soma `jogo.controle.rx * jogo.dt_real`
+  ao que o mouse moveu.
 - O que se põe em `obj` dura até o Parar: `obj.vida = 100`. Vale para todos os
   scripts do objeto. Variáveis soltas (`let`) somem no fim da função.
 - `jogo.objetos["Nome"].x` (também `y`, `z`): posições no início do quadro.
@@ -451,7 +658,8 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 Interface, em `obj` de uma Imagem ou um Texto (dura até o Parar):
 `obj.texto = "Vida " + obj.vida`, `obj.preenchimento = 0.5` (0 a 1, barra da
 Imagem), `obj.visivel = false` (vale para o que está dentro) e
-`obj.cor = [255, 0, 0]`. `obj.x/y` movem em pixels.
+`obj.cor = [255, 0, 0]`. `obj.x/y` movem em pixels. `obj.cor` também pinta um
+objeto 3D (no Play).
 
 Física, também em `obj`: `vx vy vz` (ler ou definir), `forca_x/y/z`,
 `impulso_x/y/z`, `torque_x/y/z` (valem só no quadro), `no_chao` (personagem) e
@@ -485,6 +693,103 @@ fn ao_iniciar(obj) { obj }   // uma vez, antes do primeiro `atualizar`
 fn ao_destruir(obj) { obj }  // quando o objeto é destruído
 ```
 
+### Controle, jogadores e vibração
+
+```rhai
+jogo.controle.a                     // segurado; também `apertou.a` e `soltou.a`
+jogo.controle.apertou.guia          // botão central; `c`, `z`, `extra1`..`extra16`
+jogo.controle.nomes.a               // como está escrito no controle ("Cruz (baixo)")
+jogo.controle.tipo                  // "xbox", "playstation" ou "nintendo"
+jogo.controles[1].acao.pular        // o jogador 2 (o índice começa em 0)
+vibrar(0.7, 0.3);                   // força de 0 a 1 e segundos
+vibrar_jogador(2, 1.0, 0.5);        // só o controle do jogador 2 (1 a 4)
+parar_vibracao();
+```
+
+`jogo.controle` junta todos os controles. Cada um de `jogo.controles` (4) tem o
+mesmo que ele e `acao`, `apertou_acao`, `soltou_acao` e `valor`. No Inspetor,
+**Jogador > Controle** prende o objeto a um jogador: o `jogo.controle`, o
+`jogo.acao`, o `ao_apertar` e o `vibrar` dele passam a valer só para aquele. O
+jogador 1 tem também o teclado e o mouse. A vibração para na pausa e no Parar.
+
+### Animação
+
+Para o objeto que tem o script, num Modelo 3D com animações:
+
+```rhai
+animar("andando");                  // pode chamar todo quadro: não recomeça
+animar("atacando", #{ transicao: 0.05, velocidade: 1.2, repetir: false });
+reiniciar_animacao("atacando");     // do começo (aceita as mesmas opções)
+parar_animacao();                   // fica na pose em que está
+obj.animacao_tempo_real = true;     // ignora a escala do tempo (dura até o Parar)
+animar_camada("tronco", "atacando"); // toca por cima, só nos ossos da camada
+parar_camada("tronco");             // a camada some aos poucos
+```
+
+`animar` aceita o nome de uma animação do modelo, de uma do editor
+(quadros-chave) ou de uma mistura. Camadas, misturas e transições se montam no
+painel **Animador** (menu Janela), sem script; um `animar` a cada quadro briga
+com as transições. Condições e misturas olham `velocidade`, `vertical`,
+`no_chao`, `acao:<nome>`, `apertou:<nome>` e as variáveis do objeto. Animação do
+editor com cor muda `obj.cor`.
+
+`obj.animacao` (nome, `""` se parada) e `obj.quadro_da_animacao` são só para ler
+e mostram o que valia no começo da função.
+
+```rhai
+fn ao_animacao(obj, evento, jogo) { obj }          // "golpe" e "golpe:fim"
+fn ao_terminar_animacao(obj, nome, jogo) { obj }   // só as que não repetem
+```
+
+Os eventos também aparecem na aba **Eventos**, para ligar a outros objetos.
+
+### Partículas
+
+Para o objeto que tem o script e o componente Partículas:
+
+```rhai
+obj.emitindo = true;        // liga e desliga a emissão contínua (dura até o Parar)
+rajada();                   // a quantidade do componente
+rajada(30);
+rajada_de("fumaca");         // só o emissor com esse nome (aceita a quantidade)
+rajada_ate(x, y, z);        // voam até o ponto e somem (o traçante)
+rajada_ate(x, y, z, 3);
+```
+
+Uma faísca em qualquer lugar é um prefab com "Rajada ao iniciar" e "Destruir ao
+acabar": `criar("prefabs/faisca.ron", x, y, z)`.
+
+### Navegação
+
+```rhai
+let c = caminho(obj.x, obj.y, obj.z, alvo.x, alvo.y, alvo.z);   // ou ()
+if c != () {
+    let proximo = c.pontos[0];   // #{x, y, z}: ande até ali (só x e z)
+    c.distancia                  // comprimento do caminho inteiro
+}
+```
+
+Contorna o cenário parado, sobe escadas e rampas e devolve `()` sem passagem.
+Só consulta: quem anda é o script (num Character Controller, mudando `x` e `z`).
+As alturas são as do meio do corpo, como `obj.y`.
+
+### Agentes
+
+Para o objeto que tem o script e o componente Navegação com agente:
+
+```rhai
+ir_ate("Jogador");          // segue o objeto
+ir_para(x, y, z);           // como `obj.x/y/z`, no meio do corpo
+patrulhar();                // os pontos do Inspetor
+parar_de_andar();
+obj.velocidade_do_agente = 6.0;   // dura até o Parar
+if obj.chegou { }                 // no destino (ou num ponto da patrulha)
+fn ao_chegar(obj) { obj }         // também é um evento da aba Eventos
+```
+
+Sem script, a aba **Eventos** tem as ações "Andar até", "Patrulhar" e "Parar de
+andar".
+
 ### Eventos
 
 Ligue na aba **Eventos** (dois cliques no evento) ou por script. A função que
@@ -497,8 +802,17 @@ desligar("Porta", "abriu", "Luz", "acender");
 fn acender(obj, outro, jogo) { obj }   // `jogo` é opcional
 ```
 
+Sem script, a aba **Eventos** liga um evento a uma **ação pronta**: tocar e
+parar som, animar, soltar partículas, ligar a emissão, criar um prefab,
+destruir, mostrar, esconder, trocar de cena, emitir outro evento e vibrar. Um
+evento aceita várias, cada uma com um atraso (tempo do mundo). Os eventos
+próprios se declaram em **+ Evento próprio** ou nas Configurações do projeto e
+se escolhem em listas. `obj.visivel = false` também esconde objetos 3D (e o que
+está dentro); a colisão continua.
+
 A engine emite sozinha `ao_iniciar`, `ao_destruir`, as colisões e gatilhos,
-`ao_apertar:<ação>` e `ao_terminar_som`.
+`ao_apertar:<ação>`, `ao_terminar_som`, `ao_terminar_animacao` e os eventos
+marcados nas animações.
 
 `fn ao_terminar_som(obj)` roda quando o som da Fonte de áudio do objeto chega ao
 fim. Não roda se o som foi parado com `parar_som` (nem se ele repete).
@@ -570,9 +884,12 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 ```
 
 Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
-`CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_PAINEL=Eventos`,
-`CHRONOS_ABA=jogo`,
-`CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
+`CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_LIGAR=ao_iniciar` (janela
+"Ligar evento"), `CHRONOS_PAINEL=Eventos`,
+`CHRONOS_ABA=jogo`, `CHRONOS_CONTROLE=playstation,xbox` (controles de mentira),
+`CHRONOS_ANIMACAO=atacando:16` (prévia do selecionado nesse quadro),
+`CHRONOS_ANIMADOR=1:0` (no painel Animador: camada, sendo 0 a base, e
+transição ou caixa), `CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
 `CHRONOS_DOBRAR=5` (dobra o bloco da linha), `CHRONOS_BUSCAR=obj` (busca nos arquivos), `CHRONOS_AJUDA=raio` (F1),
 `CHRONOS_JANELA=configuracoes` (ou `mcp`), `CHRONOS_MCP=41737` (abre com o MCP
 ligado nessa porta), `CHRONOS_FERRAMENTA=escalar` (ou

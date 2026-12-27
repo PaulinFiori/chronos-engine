@@ -2,21 +2,24 @@
 //! corpo do Avian separado dele; ao parar, os corpos são descartados. Assim a
 //! cena editada nunca guarda estado da simulação.
 
-use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    time::Duration,
-};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use avian3d::{prelude::*, schedule::PhysicsSchedulePlugin};
 use bevy::{ecs::schedule::ScheduleLabel, ecs::system::SystemParam, prelude::*};
 use rhai::Dynamic;
 
-use super::{Colisor, Corpo, Fisica, Forma, Personagem, TipoDeCorpo, TipoDeJunta};
+use super::{
+    Colisor, Corpo, Fisica, Forma, Malhas, Modelo, Personagem, TipoDeCorpo, TipoDeJunta,
+    Triangulos, personagem,
+};
 use crate::{
+    animacao::{NoLugar, NoOsso},
     cena::{NaCena, Tipo, UsaScripts},
     config::ConfigDoProjeto,
     console::Console,
     jogo::{FimDoPasso, Jogo, PassoDoJogo, chamar_nos_scripts},
+    navegacao::Nav,
+    parentesco::Pai,
     parentesco::seguir_pais,
     projeto::Projeto,
     scripts::{Alvo, DoObjeto, Dono, Pedido, Scripts},
@@ -39,6 +42,11 @@ struct Ligacao {
     origem: (Fisica, Vec3, Tipo),
     /// Como a física deixou o objeto. Se ele mudou depois, foi um script.
     ultima: Transform,
+    /// Quem não se acerta: a caixa de osso e o dono têm o mesmo.
+    grupo: u32,
+    de_osso: bool,
+    /// O que o script ou o evento pediu; sem pedido vale o do colisor.
+    ligado: Option<bool>,
 }
 
 /// O que a física sabe de cada objeto e os pedidos dos scripts.
@@ -79,13 +87,50 @@ impl Plugin for FisicaPlugin {
                 FixedUpdate,
                 (
                     montar.before(PassoDoJogo),
-                    (mover, avancar_fisica, devolver, avisar_toques, seguir_pais)
+                    (
+                        ligar_colisores,
+                        mover,
+                        avancar_fisica,
+                        devolver,
+                        avisar_toques,
+                        seguir_pais,
+                    )
                         .chain()
                         .after(PassoDoJogo)
+                        .after(crate::navegacao::PassoDosAgentes)
                         .before(FimDoPasso),
                 ),
             )
-            .add_systems(Update, desmontar);
+            .add_systems(Update, (desmontar, super::gerar::atender));
+    }
+}
+
+/// `obj.colisor_ligado = false` tira os colisores do objeto da física.
+fn ligar_colisores(mut commands: Commands, mut mundo: ResMut<Mundo>) {
+    let mundo = &mut *mundo;
+    for ligacao in &mut mundo.ligacoes {
+        let pedido = mundo
+            .estados
+            .get(&ligacao.objeto)
+            .and_then(|e| e.variaveis.get("colisor_ligado"))
+            .and_then(|v| v.as_bool().ok());
+        if pedido == ligacao.ligado {
+            continue;
+        }
+        ligacao.ligado = pedido;
+        for (colisor, definicao, _) in &ligacao.colisores {
+            if pedido.unwrap_or(!definicao.desligado) {
+                commands.entity(*colisor).remove::<ColliderDisabled>();
+            } else {
+                commands.entity(*colisor).insert(ColliderDisabled);
+            }
+        }
+    }
+}
+
+impl Ligacao {
+    fn ativo(&self, colisor: &Colisor) -> bool {
+        self.ligado.unwrap_or(!colisor.desligado)
     }
 }
 
@@ -97,20 +142,50 @@ fn desmontar(mut commands: Commands, jogo: Res<Jogo>, mut mundo: ResMut<Mundo>) 
 }
 
 /// Medidas do colisor já com a escala do objeto.
-fn criar_forma(colisor: &Colisor, escala: Vec3, tipo: &Tipo, dinamico: bool) -> Collider {
+fn criar_forma(
+    colisor: &Colisor,
+    escala: Vec3,
+    tipo: &Tipo,
+    dinamico: bool,
+    modelo: Option<&Triangulos>,
+) -> Option<Collider> {
     let e = escala.abs();
     let h = e.x.max(e.z);
     let min = |v: f32| v.max(0.001);
-    match colisor.forma {
+    Some(match colisor.forma {
         Forma::Caixa { tamanho: (x, y, z) } => {
             Collider::cuboid(min(x * e.x), min(y * e.y), min(z * e.z))
         }
         Forma::Esfera { raio } => Collider::sphere(min(raio * e.max_element())),
         Forma::Capsula { raio, altura } => capsula(raio * h, altura * e.y),
         Forma::Cilindro { raio, altura } => Collider::cylinder(min(raio * h), min(altura * e.y)),
-        Forma::Malha { convexa } => da_malha(tipo, escala, convexa || dinamico)
+        Forma::Malha { convexa } if matches!(tipo, Tipo::Modelo { .. }) => {
+            return do_modelo(modelo?, escala, convexa || dinamico);
+        }
+        Forma::Decomposta if matches!(tipo, Tipo::Modelo { .. }) => {
+            let modelo = modelo?;
+            let vertices: Vec<Vec3> = modelo.vertices.iter().map(|&v| v * escala).collect();
+            Collider::convex_decomposition(&vertices, &modelo.indices)
+        }
+        // As formas primitivas já são convexas.
+        Forma::Decomposta => {
+            let convexa = Colisor::novo(Forma::Malha { convexa: true });
+            return criar_forma(&convexa, escala, tipo, dinamico, modelo);
+        }
+        Forma::Malha { convexa } => match da_malha(tipo, escala, convexa || dinamico) {
+            Some(forma) => forma,
             // Um plano não tem volume para o casco convexo: vira uma placa.
-            .unwrap_or_else(|| criar_forma(&Colisor::do_tipo(tipo), escala, tipo, dinamico)),
+            None => return criar_forma(&Colisor::do_tipo(tipo), escala, tipo, dinamico, modelo),
+        },
+    })
+}
+
+fn do_modelo(modelo: &Triangulos, escala: Vec3, convexa: bool) -> Option<Collider> {
+    let vertices: Vec<Vec3> = modelo.vertices.iter().map(|&v| v * escala).collect();
+    if convexa {
+        Collider::convex_hull(&vertices)
+    } else {
+        Collider::try_trimesh(vertices, modelo.indices.clone()).ok()
     }
 }
 
@@ -152,16 +227,23 @@ type ParaMontar<'w, 's> = Query<
         &'static Tipo,
         &'static Fisica,
         Has<UsaScripts>,
+        Has<NoOsso>,
+        Option<&'static Pai>,
+        Has<NoLugar>,
+        Option<&'static Nav>,
     ),
 >;
 
 /// Cria os corpos, colisores e juntas no começo do Play.
 fn montar(
     mut commands: Commands,
-    jogo: Res<Jogo>,
+    mut jogo: ResMut<Jogo>,
     mut mundo: ResMut<Mundo>,
     cena: ParaMontar,
     config: Option<Res<ConfigDoProjeto>>,
+    malhas: Malhas,
+    mut console: ResMut<Console>,
+    familia: Query<(&NaCena, Option<&Pai>, Has<Fisica>)>,
 ) {
     if !jogo.rodando() {
         return;
@@ -193,21 +275,69 @@ fn montar(
     let mut mantidas = desmontar_mudados(&mut commands, &mut mundo, &cena);
     let montados: HashSet<Entity> = mundo.ligacoes.iter().map(|l| l.objeto).collect();
     if cena.iter().all(|item| montados.contains(&item.0)) {
+        jogo.esperando_modelos = false;
         return;
     }
     let mut lista: Vec<_> = cena.iter().collect();
     lista.sort_by_key(|item| item.1.0);
-    let novos = |item: &&(Entity, &NaCena, &Name, &Transform, &Tipo, &Fisica, bool)| {
-        !montados.contains(&item.0)
-    };
+    type Item<'a> = (
+        Entity,
+        &'a NaCena,
+        &'a Name,
+        &'a Transform,
+        &'a Tipo,
+        &'a Fisica,
+        bool,
+        bool,
+        Option<&'a Pai>,
+        bool,
+        Option<&'a Nav>,
+    );
+    // O que segue um osso só entra depois de posto nele.
+    let novos = |item: &&Item| !montados.contains(&item.0) && (!item.7 || item.9);
 
-    for (objeto, _, nome, transform, tipo, fisica, tem_scripts) in lista.iter().filter(novos) {
+    // Quem usa a malha de um modelo só é montado com ele carregado, e até lá
+    // o jogo não anda: o chão ainda não existiria.
+    let mut modelos = HashMap::new();
+    let mut esperando = HashSet::new();
+    for item in lista.iter().filter(novos) {
+        let usa_a_malha = matches!(item.4, Tipo::Modelo { .. })
+            && item
+                .5
+                .colisores
+                .iter()
+                .any(|c| matches!(c.forma, Forma::Malha { .. } | Forma::Decomposta));
+        if !usa_a_malha {
+            continue;
+        }
+        match malhas.do_modelo(item.0) {
+            Modelo::Carregando => {
+                esperando.insert(item.0);
+            }
+            Modelo::Vazio => console.escrever(format!(
+                "{}: o modelo não tem malha para o Mesh Collider",
+                item.2
+            )),
+            Modelo::Pronto(triangulos) => {
+                modelos.insert(item.0, triangulos);
+            }
+        }
+    }
+    jogo.esperando_modelos = !esperando.is_empty();
+
+    for (objeto, ordem, nome, transform, tipo, fisica, tem_scripts, no_osso, pai, _, nav) in lista
+        .iter()
+        .filter(novos)
+        .filter(|item| !esperando.contains(&item.0))
+    {
         let escala = transform.scale;
         let tipo_do_corpo = match (fisica.personagem, fisica.corpo) {
             (Some(_), _) => TipoDeCorpo::Cinematico,
             (None, Some(corpo)) => corpo.tipo,
-            // Colisor sem Rigidbody é cenário, a não ser que um script o mova.
-            (None, None) if *tem_scripts => TipoDeCorpo::Cinematico,
+            // Colisor sem Rigidbody é cenário, a não ser que um script ou um
+            // osso o mova.
+            (None, None) if *tem_scripts || *no_osso => TipoDeCorpo::Cinematico,
+            (None, None) if nav.is_some_and(|n| n.agente.is_some()) => TipoDeCorpo::Cinematico,
             (None, None) => TipoDeCorpo::Estatico,
         };
         let dinamico = tipo_do_corpo == TipoDeCorpo::Dinamico;
@@ -221,7 +351,10 @@ fn montar(
         }
         let formas: Vec<(Colisor, Collider)> = definidos
             .into_iter()
-            .map(|c| (c, criar_forma(&c, escala, tipo, dinamico)))
+            .filter_map(|c| {
+                let modelo = modelos.get(objeto);
+                Some((c, criar_forma(&c, escala, tipo, dinamico, modelo)?))
+            })
             .collect();
 
         let corpo = commands
@@ -275,6 +408,9 @@ fn montar(
                 if c.gatilho {
                     filho.insert(Sensor);
                 }
+                if c.desligado {
+                    filho.insert(ColliderDisabled);
+                }
                 (filho.id(), c, forma)
             })
             .collect();
@@ -287,6 +423,12 @@ fn montar(
             colisores,
             personagem: fisica.personagem,
             origem: ((*fisica).clone(), escala, (*tipo).clone()),
+            grupo: topo_com_fisica(
+                &familia,
+                pai.filter(|_| *no_osso).map_or(ordem.0, |p| p.numero),
+            ),
+            de_osso: *no_osso,
+            ligado: None,
             travar_posicao: fisica
                 .corpo
                 .map_or((false, false, false), |c| c.travar_posicao),
@@ -301,7 +443,11 @@ fn montar(
             .unwrap_or_else(|| velocidade.map_or(Vec3::ZERO, |c| c.velocidade_inicial.into()));
     }
 
-    for (objeto, _, _, transform, _, fisica, _) in lista.iter().filter(novos) {
+    for (objeto, _, _, transform, _, fisica, ..) in lista
+        .iter()
+        .filter(novos)
+        .filter(|item| !esperando.contains(&item.0))
+    {
         for junta in &fisica.juntas {
             let Some(meu) = corpo_de(&mundo, *objeto) else {
                 continue;
@@ -388,6 +534,30 @@ fn montar(
     }
 }
 
+/// O ancestral mais alto com física, ou o próprio. A caixa de um osso não
+/// acerta quem tem o mesmo topo: o modelo e a cápsula que o carrega.
+fn topo_com_fisica(familia: &Query<(&NaCena, Option<&Pai>, Has<Fisica>)>, numero: u32) -> u32 {
+    let todos: HashMap<u32, (Option<u32>, bool)> = familia
+        .iter()
+        .map(|(n, pai, fisica)| (n.0, (pai.map(|p| p.numero), fisica)))
+        .collect();
+    let (mut atual, mut topo) = (numero, numero);
+    // O limite protege de um ciclo.
+    for _ in 0..todos.len() {
+        let Some(&(pai, fisica)) = todos.get(&atual) else {
+            break;
+        };
+        if fisica {
+            topo = atual;
+        }
+        let Some(pai) = pai else {
+            break;
+        };
+        atual = pai;
+    }
+    topo
+}
+
 /// Descarta os corpos de quem teve a física, a escala ou a forma mudada, e os
 /// de quem está preso a eles por junta. Devolve as velocidades, para continuarem.
 fn desmontar_mudados(
@@ -400,7 +570,7 @@ fn desmontar_mudados(
         .iter()
         .filter(|l| {
             cena.get(l.objeto)
-                .is_ok_and(|(_, _, _, transform, tipo, fisica, _)| {
+                .is_ok_and(|(_, _, _, transform, tipo, fisica, ..)| {
                     let (antes, escala, forma) = &l.origem;
                     antes != fisica || *escala != transform.scale || forma != tipo
                 })
@@ -572,7 +742,9 @@ fn mover(
             continue;
         };
         let estado = mundo.estados.entry(ligacao.objeto).or_default();
-        let pedido = std::mem::take(&mut estado.pedido);
+        let mut pedido = std::mem::take(&mut estado.pedido);
+        // O que segue um osso vai direto para onde o osso está.
+        pedido.teleportar |= ligacao.de_osso;
 
         if let Some(p) = ligacao.personagem {
             let dt = if p.ignora_camera_lenta { dt_real } else { dt };
@@ -608,48 +780,25 @@ fn mover(
             };
             let forma = capsula(p.raio, p.altura);
             let filtro = filtro_de(ligacao, &gatilhos);
-            let mut empurrados = Vec::new();
-            let (posicao, chao) = {
+            let apoiado =
+                p.gravidade && tocando_chao && estado.velocidade.y <= 0.0 && !pedido.teleportar;
+            let (posicao, chao, empurrados) = {
                 let fisica = corpos.p0();
-                let inclinacao = p.inclinacao_maxima.to_radians().cos();
-                let mut posicao = inicio;
-                // Primeiro de lado, depois para cima ou para baixo, para não
-                // escorregar parado em cima das bordas.
-                for movimento in [
+                let mut passo = personagem::Passo {
+                    fisica: &fisica,
+                    personagem: p,
+                    forma: &forma,
+                    filtro: &filtro,
+                    dt,
+                    tocados: Vec::new(),
+                };
+                let (posicao, chao) = passo.mover(
+                    inicio,
                     andar * Vec3::new(1.0, 0.0, 1.0),
-                    Vec3::Y * andar.y + vertical,
-                ] {
-                    if movimento == Vec3::ZERO {
-                        continue;
-                    }
-                    posicao = fisica
-                        .move_and_slide(
-                            &forma,
-                            posicao,
-                            Quat::IDENTITY,
-                            movimento / dt,
-                            Duration::from_secs_f32(dt),
-                            &MoveAndSlideConfig::default(),
-                            &filtro,
-                            |toque| {
-                                empurrados.push((toque.entity, **toque.normal));
-                                MoveAndSlideHitResponse::Accept
-                            },
-                        )
-                        .position;
-                }
-                let chao = fisica
-                    .spatial_query
-                    .cast_shape(
-                        &forma,
-                        posicao,
-                        Quat::IDENTITY,
-                        Dir3::NEG_Y,
-                        &ShapeCastConfig::from_max_distance(0.06),
-                        &filtro,
-                    )
-                    .is_some_and(|toque| toque.normal1.y >= inclinacao);
-                (posicao, chao)
+                    andar.y + vertical.y,
+                    apoiado && andar.y <= 0.0,
+                );
+                (posicao, chao, passo.tocados)
             };
             estado.no_chao = chao && estado.velocidade.y <= 0.0;
             if estado.no_chao && !tocando_chao {
@@ -809,12 +958,34 @@ fn avisar_toques(
         .map(|c| c.0)
         .collect();
 
+    let desligados: HashSet<Entity> = mundo
+        .ligacoes
+        .iter()
+        .flat_map(|l| l.colisores.iter().filter(|c| !l.ativo(&c.1)))
+        .map(|c| c.0)
+        .collect();
+    // (grupo, preso a osso) de cada objeto.
+    let familia: HashMap<Entity, (u32, bool)> = mundo
+        .ligacoes
+        .iter()
+        .map(|l| (l.objeto, (l.grupo, l.de_osso)))
+        .collect();
     let mut agora = BTreeSet::new();
     let mut anotar = |a: Entity, b: Entity, gatilho: bool| {
+        if desligados.contains(&a) || desligados.contains(&b) {
+            return;
+        }
         let (Some(&a), Some(&b)) = (dono.get(&a), dono.get(&b)) else {
             return;
         };
-        if a != b {
+        let (Some(&(grupo_a, osso_a)), Some(&(grupo_b, osso_b))) =
+            (familia.get(&a), familia.get(&b))
+        else {
+            return;
+        };
+        // Uma caixa presa a um osso não acerta o próprio dono nem as irmãs.
+        let do_mesmo = (osso_a || osso_b) && grupo_a == grupo_b;
+        if a != b && !do_mesmo {
             agora.insert((a, b, gatilho));
             agora.insert((b, a, gatilho));
         }
@@ -925,7 +1096,7 @@ pub fn alvos_do_raio(mundo: &Mundo, cena: impl Fn(Entity) -> Option<Transform>) 
             continue;
         };
         for (_, c, forma) in &ligacao.colisores {
-            if c.gatilho {
+            if c.gatilho || !ligacao.ativo(c) {
                 continue;
             }
             alvos.push(Alvo {

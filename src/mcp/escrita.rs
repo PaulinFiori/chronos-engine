@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Mcp, arquivos, mundo::retrato};
 use crate::{
+    animacao::Animacao,
     audio::Audio,
     cena::{
         self, ArquivoDaCena, Cena, DadosDaCena, DoPrefab, Instantaneo, Tipo, UsaMaterial,
@@ -32,6 +33,7 @@ use crate::{
     jogo::Jogo,
     logica::Logica,
     parentesco::{self, Pai, descende},
+    particulas::Particulas,
     projeto::{Item, Material, Projeto},
     scripts::Scripts,
 };
@@ -256,7 +258,7 @@ fn conferir_fisica(fisica: &Fisica) -> Result<(), String> {
             Forma::Capsula { raio, altura } | Forma::Cilindro { raio, altura } => {
                 positivos(&[raio, altura], "colisor")?
             }
-            Forma::Malha { .. } => {}
+            Forma::Malha { .. } | Forma::Decomposta => {}
         }
         if colisor.camada > 7 {
             return Err("a camada vai de 0 a 7".into());
@@ -267,6 +269,9 @@ fn conferir_fisica(fisica: &Fisica) -> Result<(), String> {
     }
     if let Some(p) = &fisica.personagem {
         positivos(&[p.raio, p.altura], "Character Controller")?;
+        if !(0.0..=1.0).contains(&p.degrau) {
+            return Err("o degrau vai de 0 a 1".into());
+        }
     }
     Ok(())
 }
@@ -381,7 +386,9 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
                 let nome = nome.split([' ', '(', '{']).next().unwrap_or("Objeto");
                 let pronto = prontos.iter().find(|(n, _)| n.replace(' ', "") == nome);
                 match (pronto, &tipo) {
-                    (_, Tipo::Modelo { arquivo }) => Acao::Modelo(arquivo.clone(), Vec3::ZERO),
+                    (_, Tipo::Modelo { arquivo }) => {
+                        Acao::Modelo(arquivo.clone(), Vec3::ZERO, None)
+                    }
                     (Some((nome, _)), _) => Acao::Criar(nome, tipo),
                     (None, _) => return Err("tipo desconhecido".into()),
                 }
@@ -390,7 +397,7 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     } else if argumentos.contains_key("modelo") {
         let arquivo = arquivos::normalizar(texto(argumentos, "modelo")?)?;
         existente(&projeto, &arquivo, Item::Modelo)?;
-        Acao::Modelo(arquivo, Vec3::ZERO)
+        Acao::Modelo(arquivo, Vec3::ZERO, None)
     } else {
         let arquivo = arquivos::normalizar(texto(argumentos, "prefab")?)?;
         let real = existente(&projeto, &arquivo, Item::Prefab)?;
@@ -462,8 +469,19 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     so_estes(
         argumentos,
         &[
-            "id", "nome", "pai", "posicao", "rotacao", "escala", "material", "scripts", "fisica",
-            "audio", "logica",
+            "id",
+            "nome",
+            "pai",
+            "posicao",
+            "rotacao",
+            "escala",
+            "material",
+            "scripts",
+            "fisica",
+            "audio",
+            "logica",
+            "animacao",
+            "particulas",
         ],
     )?;
     if argumentos.len() < 2 {
@@ -520,6 +538,11 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         existente(&projeto, &audio.arquivo, Item::Audio)?;
     }
     let logica = componente::<Logica>(argumentos, "logica")?;
+    let animacao = componente::<Animacao>(argumentos, "animacao")?;
+    if matches!(animacao, Some(Some(_))) && !matches!(objeto.tipo, Tipo::Modelo { .. }) {
+        return Err("só um Modelo 3D tem animações".into());
+    }
+    let particulas = componente::<Particulas>(argumentos, "particulas")?;
 
     pedida.aplicar(world, entidade);
     let mut avisos = Vec::new();
@@ -559,6 +582,8 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     );
     trocar_componente(world, entidade, fisica.map(|f| f.filter(|f| !f.vazia())));
     trocar_componente(world, entidade, audio);
+    trocar_componente(world, entidade, animacao);
+    trocar_componente(world, entidade, particulas);
     trocar_componente(world, entidade, logica.map(|l| l.filter(|l| !l.vazia())));
     let nome = nome.unwrap_or_else(|| objeto.nome.clone());
     concluir(world, Vec::new(), format!("mudou o objeto {nome}"))?;

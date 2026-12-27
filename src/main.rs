@@ -2,6 +2,8 @@
 // Sem uma janela de terminal junto, no Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod acoes;
+mod animacao;
 mod audio;
 mod cena;
 mod config;
@@ -15,15 +17,19 @@ mod inicio;
 mod jogo;
 mod logica;
 mod mcp;
+mod navegacao;
 mod parentesco;
+mod particulas;
 mod projeto;
 mod registro;
 mod scripts;
 mod ui;
+mod vibracao;
 mod vigia;
 
 use std::{path::PathBuf, process::ExitCode};
 
+use animacao::AnimacaoPlugin;
 use audio::SomPlugin;
 use bevy::{
     prelude::*,
@@ -38,6 +44,8 @@ use fisica::FisicaPlugin;
 use inicio::Comando;
 use jogo::{Jogo, JogoPlugin};
 use mcp::McpPlugin;
+use navegacao::NavegacaoPlugin;
+use particulas::ParticulasPlugin;
 use projeto::Projeto;
 use registro::RegistroPlugin;
 use ui::InterfacePlugin;
@@ -126,6 +134,9 @@ fn rodar() {
             CursorPlugin,
             FisicaPlugin,
             SomPlugin,
+            AnimacaoPlugin,
+            ParticulasPlugin,
+            NavegacaoPlugin,
             InterfacePlugin,
             RegistroPlugin,
         ));
@@ -133,6 +144,10 @@ fn rodar() {
         app.add_systems(Update, (comecar_o_jogo, medir_a_vista));
     } else {
         app.add_plugins((EditorPlugin, McpPlugin, VigiaPlugin));
+    }
+
+    if std::env::var_os("CHRONOS_CONTROLE").is_some() {
+        app.add_systems(First, entrada::controles_de_mentira);
     }
 
     // `CHRONOS_SCREENSHOT=cena.png cargo run` salva uma imagem e fecha.

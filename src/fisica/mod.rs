@@ -1,6 +1,9 @@
 //! Componentes de física, como são editados e gravados na cena. A simulação,
 //! que só existe durante o Play, fica em `simulacao.rs`.
 
+mod gerar;
+mod malha;
+mod personagem;
 mod simulacao;
 
 use bevy::prelude::*;
@@ -8,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cena::Tipo;
 
+pub use gerar::{GerarColisor, PedeColisor};
+pub use malha::{Malhas, Modelo, Triangulos, juntar};
 pub use simulacao::{FisicaPlugin, Mundo, alvos_do_raio};
 
 /// Todos os componentes de física de um objeto.
@@ -96,6 +101,9 @@ pub enum Forma {
     Malha {
         convexa: bool,
     },
+    /// A malha dividida em partes convexas: segue a forma côncava e funciona
+    /// em corpos dinâmicos.
+    Decomposta,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -107,6 +115,9 @@ pub struct Colisor {
     /// Is Trigger: avisa os scripts, mas não bloqueia.
     #[serde(default)]
     pub gatilho: bool,
+    /// Começa fora da física; liga por evento ("Ligar colisor") ou script.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desligado: bool,
     #[serde(default = "atrito_padrao")]
     pub atrito: f32,
     #[serde(default)]
@@ -133,6 +144,7 @@ impl Colisor {
             forma,
             centro: (0.0, 0.0, 0.0),
             gatilho: false,
+            desligado: false,
             atrito: atrito_padrao(),
             elasticidade: 0.0,
             camada: 0,
@@ -156,6 +168,10 @@ impl Colisor {
         };
         let raio = meia.x.max(meia.z);
         let forma = match forma {
+            // Modelo é quase sempre cenário: a malha exata.
+            Forma::Malha { .. } if matches!(tipo, Tipo::Modelo { .. }) => {
+                Forma::Malha { convexa: false }
+            }
             Forma::Caixa { .. } => Forma::Caixa {
                 tamanho: (meia.x * 2.0, meia.y * 2.0, meia.z * 2.0),
             },
@@ -170,10 +186,10 @@ impl Colisor {
                 raio,
                 altura: meia.y * 2.0,
             },
-            Forma::Malha { .. } => forma,
+            Forma::Malha { .. } | Forma::Decomposta => forma,
         };
         let mut colisor = Self::novo(forma);
-        if !matches!(forma, Forma::Malha { .. }) {
+        if !matches!(forma, Forma::Malha { .. } | Forma::Decomposta) {
             colisor.centro.1 = centro_y;
         }
         colisor
@@ -204,6 +220,9 @@ pub struct Personagem {
     pub altura: f32,
     /// Em graus. Acima disso a rampa não conta como chão.
     pub inclinacao_maxima: f32,
+    /// Altura máxima que ele sobe andando, e acompanha na descida.
+    #[serde(skip_serializing_if = "e_o_degrau_padrao")]
+    pub degrau: f32,
     pub gravidade: bool,
     /// Quanto empurra os corpos dinâmicos.
     pub empurrao: f32,
@@ -212,12 +231,20 @@ pub struct Personagem {
     pub ignora_camera_lenta: bool,
 }
 
+const DEGRAU: f32 = 0.3;
+
+/// Fica fora do arquivo, para um editor anterior continuar abrindo a cena.
+fn e_o_degrau_padrao(degrau: &f32) -> bool {
+    *degrau == DEGRAU
+}
+
 impl Default for Personagem {
     fn default() -> Self {
         Self {
             raio: 0.4,
             altura: 1.8,
             inclinacao_maxima: 45.0,
+            degrau: DEGRAU,
             gravidade: true,
             empurrao: 1.0,
             ignora_camera_lenta: true,

@@ -1,0 +1,8 @@
+(objetos: [
+    (nome: "Faisca", tipo: Vazio, particulas: Some((
+        emitindo: false, por_segundo: 0.0, rajada: 28, ao_iniciar: true, destruir_ao_acabar: true,
+        vida: (0.12, 0.3), velocidade: (3.0, 8.0), abertura: 180.0, gravidade: 0.8, arrasto: 4.0,
+        forma: Traco(comprimento: 0.18), tamanho: (0.035, 0.0),
+        cor: (90, 170, 255, 255), cor_final: (20, 60, 255, 0), brilho: 2.5,
+    ))),
+])

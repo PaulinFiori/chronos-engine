@@ -2,10 +2,12 @@
 
 mod ajuda;
 mod alcas;
+mod animador;
 mod arquivos;
 mod arrastar;
 mod barra;
 mod completar;
+mod controle;
 mod dobras;
 mod eventos;
 mod externo;
@@ -13,8 +15,11 @@ pub(crate) mod hierarquia;
 pub(crate) mod historico;
 mod icones;
 mod inspetor;
+mod inspetor_animacao;
 mod inspetor_fisica;
 mod inspetor_logica;
+mod inspetor_navegacao;
+mod inspetor_particulas;
 mod inspetor_varios;
 mod interface;
 pub(crate) mod janelas;
@@ -31,6 +36,7 @@ pub mod tema;
 pub(crate) mod vista;
 
 use bevy::{
+    animation::AnimationTargetId,
     camera::{CameraOutputMode, visibility::RenderLayers},
     ecs::system::SystemParam,
     prelude::*,
@@ -42,6 +48,7 @@ use bevy_egui::{
 };
 
 use crate::{
+    animacao::{Animacao, Clipes, NoOsso, Previa, ossos_de},
     audio::Audio,
     cena::{
         ArquivoDaCena, Cena, DadosDaCena, DoPrefab, Instantaneo, Limites, NaCena, PedidoDeCena,
@@ -55,7 +62,9 @@ use crate::{
     jogo::{Jogo, Modo},
     logica::Logica,
     mcp::Mcp,
+    navegacao::Nav,
     parentesco::Pai,
+    particulas::{Particulas, PreviaDeParticulas},
     projeto::{Item, Projeto},
     scripts::Scripts,
     ui::Desenhados,
@@ -85,7 +94,15 @@ impl Plugin for EditorPlugin {
             .insert_resource(paineis::Layout::carregar())
             .add_systems(Startup, (criar_camera_da_interface, vista::criar_camera))
             .add_message::<MudouFora>()
-            .add_systems(Update, (vista::ajustar_cameras, vista::desenhar_guias))
+            .add_systems(
+                Update,
+                (
+                    vista::ajustar_cameras,
+                    vista::desenhar_guias,
+                    vista::desenhar_navegacao,
+                    vista::desenhar_ligacoes,
+                ),
+            )
             .add_systems(Update, recarregar::arquivos)
             .add_systems(EguiPrimaryContextPass, desenhar_editor)
             .configure_sets(
@@ -148,6 +165,9 @@ pub(crate) type Objetos<'w, 's> = Query<
         Option<&'static Audio>,
         Option<&'static DoPrefab>,
         Option<&'static Logica>,
+        Option<&'static Animacao>,
+        Option<&'static Particulas>,
+        (Option<&'static NoOsso>, Option<&'static Nav>),
     ),
     Without<CameraDoEditor>,
 >;
@@ -169,6 +189,9 @@ struct Estado<'w, 's> {
     projeto: Res<'w, Projeto>,
     console: ResMut<'w, Console>,
     versao: ResMut<'w, VersaoDosMateriais>,
+    clipes: Res<'w, Clipes>,
+    previa: ResMut<'w, Previa>,
+    previa_de_particulas: ResMut<'w, PreviaDeParticulas>,
     scripts: ResMut<'w, Scripts>,
     mundo: ResMut<'w, Mundo>,
     mcp: ResMut<'w, Mcp>,
@@ -197,6 +220,11 @@ struct Estado<'w, 's> {
     base_da_config: Local<'s, Option<ConfigDoProjeto>>,
     /// Os selecionados antes de recarregar a cena, para achá-los pelo nome.
     reselecionar: Local<'s, Vec<String>>,
+    controles: controle::Controles<'w, 's>,
+    animador: Local<'s, animador::Animador>,
+    filhos: Query<'w, 's, &'static Children>,
+    nomes_de_ossos:
+        Query<'w, 's, &'static Name, (With<AnimationTargetId>, Without<crate::cena::NaCena>)>,
 }
 
 /// O que a barra de cima e os atalhos podem pedir.
@@ -265,6 +293,13 @@ fn desenhar_editor(
     }
 
     atender_o_mcp(&mut estado);
+    // A prévia da animação é só do objeto selecionado.
+    let principal = estado.selecionado.principal();
+    if estado.previa.entidade.is_some_and(|e| Some(e) != principal) {
+        *estado.previa = Previa::default();
+    }
+    // As partículas do selecionado aparecem fora do Play.
+    estado.previa_de_particulas.objeto = principal;
     let retrato = capturar(&cena.p0());
     // `CHRONOS_FERRAMENTA=escalar` (ou tudo, mover, girar) também.
     // `CHRONOS_SELECIONAR=Jogador`, `CHRONOS_ARQUIVO=materiais/metal.ron` e `CHRONOS_JOGAR=1` ajudam nas capturas automáticas.
@@ -339,6 +374,16 @@ fn desenhar_editor(
         if let Ok(nome) = std::env::var("CHRONOS_AJUDA") {
             estado.codigo.mostrar_ajuda(nome);
             estado.layout.mostrar(Painel::Script);
+        }
+        // `CHRONOS_ANIMACAO=atacando:16`: a prévia do selecionado nesse quadro.
+        if let Ok(pedida) = std::env::var("CHRONOS_ANIMACAO") {
+            let (clipe, quadro) = pedida.split_once(':').unwrap_or((&pedida, "0"));
+            *estado.previa = Previa {
+                entidade: estado.selecionado.principal(),
+                clipe: clipe.to_string(),
+                quadro: quadro.parse().unwrap_or(0.0),
+                tocando: false,
+            };
         }
         if std::env::var_os("CHRONOS_JOGAR").is_some() {
             comando = Some(Comando::Jogar);
@@ -505,7 +550,7 @@ fn desenhar_editor(
         + if alterada { " *" } else { "" };
 
     // Os selecionados, para o menu saber o que ligar.
-    let (objeto, tem_audio, fisica) = {
+    let (objeto, tem_audio, tem_particulas, fisica) = {
         let objetos = cena.p1();
         let todos: Vec<_> = objetos
             .iter_many(estado.selecionado.todos())
@@ -518,6 +563,7 @@ fn desenhar_editor(
         (
             todos.iter().any(|o| *o.4 != Tipo::Camera),
             !todos.is_empty() && todos.iter().all(|o| o.9.is_some()),
+            !todos.is_empty() && todos.iter().all(|o| o.13.is_some()),
             fisica,
         )
     };
@@ -528,10 +574,12 @@ fn desenhar_editor(
         refazer: editando && estado.historico.pode_refazer(),
         colar: !estado.copiados.is_empty(),
         colisores_no_play: estado.preferencias.colisores_no_play,
+        area_navegavel: estado.preferencias.area_navegavel,
         construindo: estado.build.is_some(),
         selecionado: !estado.selecionado.vazio(),
         objeto,
         tem_audio,
+        tem_particulas,
         fisica,
         projeto: &estado.projeto,
         mcp_ativo: estado.mcp.ativo(),
@@ -629,6 +677,46 @@ fn desenhar_editor(
             }
         }
         Painel::Console => arquivos::desenhar_console(ui, &mut estado.console),
+        Painel::Controle => {
+            let zona = estado.config.zona_morta;
+            estado.controles.desenhar(ui, zona);
+        }
+        Painel::Animador => {
+            let objetos = cena.p1();
+            let principal = estado.selecionado.principal();
+            let Some(objeto) = principal.and_then(|e| objetos.get(e).ok()) else {
+                ui.weak("Selecione um objeto na hierarquia.");
+                return;
+            };
+            let entidade = objeto.0;
+            let modelo = match objeto.4 {
+                Tipo::Modelo { arquivo } => estado.clipes.0.get(arquivo.as_str()),
+                _ => None,
+            };
+            let ossos = ossos_de(entidade, &estado.filhos, &estado.nomes_de_ossos);
+            let acoes: Vec<String> = estado.config.acoes.iter().map(|a| a.nome.clone()).collect();
+            let scripts = objeto.6.map_or_else(Vec::new, |s| s.0.clone());
+            let variaveis = inspetor_logica::declaradas(&scripts, &estado.projeto)
+                .into_iter()
+                .map(|d| d.nome)
+                .collect::<Vec<_>>();
+            let parametros = animador::parametros(&acoes, &variaveis);
+            let nome = objeto.2.to_string();
+            let contexto = animador::Contexto {
+                entidade,
+                nome: &nome,
+                modelo: modelo.map_or(&[], |m| m.as_slice()),
+                ossos: &ossos,
+                parametros: &parametros,
+            };
+            if let Some(nova) = estado.animador.desenhar(ui, &contexto, objeto.12) {
+                if nova == Animacao::default() {
+                    commands.entity(entidade).remove::<Animacao>();
+                } else {
+                    commands.entity(entidade).insert(nova);
+                }
+            }
+        }
         Painel::Script => {
             let contexto = script::Contexto {
                 acoes: &acoes,
@@ -646,8 +734,9 @@ fn desenhar_editor(
                     &mut commands,
                     &cena.p1(),
                     estado.selecionado.todos(),
-                    &estado.projeto.raiz,
-                    &estado.config.acoes,
+                    &estado.projeto,
+                    &estado.config,
+                    &estado.clipes,
                 );
             });
         }
@@ -681,6 +770,21 @@ fn desenhar_editor(
                         Some(e) if !editando => Some(estado.mundo.estados.entry(e).or_default()),
                         _ => None,
                     };
+                    // Os ossos do modelo em que o selecionado está dentro.
+                    let ossos_do_pai = {
+                        let objetos = cena.p1();
+                        estado
+                            .selecionado
+                            .principal()
+                            .and_then(|e| objetos.get(e).ok())
+                            .and_then(|o| o.8)
+                            .and_then(|pai| objetos.iter().find(|o| o.1.0 == pai.numero))
+                            .filter(|o| matches!(o.4, Tipo::Modelo { .. }))
+                            .map(|o| ossos_de(o.0, &estado.filhos, &estado.nomes_de_ossos))
+                    };
+                    let ossos = estado.selecionado.principal().map_or_else(Vec::new, |e| {
+                        ossos_de(e, &estado.filhos, &estado.nomes_de_ossos)
+                    });
                     let fonte = inspetor::desenhar(
                         ui,
                         &mut commands,
@@ -689,6 +793,11 @@ fn desenhar_editor(
                         &mut estado.angulos,
                         &estado.projeto,
                         play,
+                        &estado.clipes,
+                        &mut estado.previa,
+                        &mut estado.previa_de_particulas,
+                        ossos_do_pai.as_deref(),
+                        &ossos,
                     );
                     if !editando {
                         let objetos = cena.p1();
@@ -844,20 +953,28 @@ fn desenhar_editor(
         }
         None => {}
     }
-    if let Some(eventos::Pedido::Funcao {
-        alvo,
-        funcao,
-        parametros,
-    }) = pedido_de_evento
-    {
-        abrir_funcao(
+    match pedido_de_evento {
+        Some(eventos::Pedido::Funcao {
+            alvo,
+            funcao,
+            parametros,
+        }) => abrir_funcao(
             &mut estado,
             &mut commands,
             &cena.p1(),
             &alvo,
             &funcao,
             parametros.as_deref(),
-        );
+        ),
+        Some(eventos::Pedido::Declarar(evento)) => {
+            if !estado.config.eventos.contains(&evento) {
+                estado.config.eventos.push(evento);
+                if let Err(erro) = estado.config.gravar(&estado.projeto) {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                }
+            }
+        }
+        None => {}
     }
     // O nome de um script no Inspetor também abre o editor.
     if let Some(arquivo) = inspetor::script_pedido(ctx) {
@@ -880,7 +997,8 @@ fn desenhar_editor(
             let arquivo = estado.projeto.relativo(&solto.caminho);
             // Na lista, nasce na origem.
             let onde = solto.ponto.unwrap_or_default();
-            acao = Some(hierarquia::Acao::Modelo(arquivo, onde));
+            let colisor = estado.config.colisores_de_modelos.get(&arquivo).copied();
+            acao = Some(hierarquia::Acao::Modelo(arquivo, onde, colisor));
         }
         Some(solto) if solto.item == Item::Prefab => match hierarquia::do_prefab(&solto.caminho) {
             Ok(copiados) => {
@@ -1023,6 +1141,12 @@ fn desenhar_editor(
                     estado.console.escrever(format!("Erro: {erro}"));
                 }
             }
+            Pedido::AreaNavegavel(mostrar) => {
+                estado.preferencias.area_navegavel = mostrar;
+                if let Err(erro) = estado.preferencias.gravar() {
+                    estado.console.escrever(format!("Erro: {erro}"));
+                }
+            }
             Pedido::ColisoresNoPlay(mostrar) => {
                 estado.preferencias.colisores_no_play = mostrar;
                 if let Err(erro) = estado.preferencias.gravar() {
@@ -1049,6 +1173,13 @@ fn desenhar_editor(
                     .join(&estado.config.nome);
                 *estado.janela = janelas::Janela::Build(pasta.to_string_lossy().into_owned());
             }
+            Pedido::Particulas(particulas) => {
+                for item in cena.p1().iter_many(&selecionados).flatten() {
+                    if item.13.is_none() {
+                        commands.entity(item.0).insert(particulas.clone());
+                    }
+                }
+            }
             Pedido::FonteDeAudio => {
                 for item in cena.p1().iter_many(&selecionados).flatten() {
                     if item.9.is_none() {
@@ -1059,6 +1190,12 @@ fn desenhar_editor(
         }
     }
 
+    // O botão "Abrir o Animador" do Inspetor.
+    let pediu_animador = egui::Id::new(inspetor_animacao::PEDIU_ANIMADOR);
+    if ctx.data_mut(|d| d.remove_temp::<bool>(pediu_animador).is_some()) {
+        estado.layout.mostrar(Painel::Animador);
+    }
+
     let resposta = {
         let estado = &mut estado;
         janelas::desenhar(
@@ -1067,6 +1204,7 @@ fn desenhar_editor(
             &estado.projeto,
             &mut estado.console,
             &mut estado.mcp,
+            &estado.controles.entradas,
         )
     };
     match resposta {
@@ -1078,6 +1216,18 @@ fn desenhar_editor(
         Some(janelas::Resposta::SalvarESair) => {
             *estado.sair_depois = true;
             comando = Some(Comando::Salvar);
+        }
+        Some(janelas::Resposta::ImportouModelo(modelo, colisor)) => {
+            let antes = estado.config.colisores_de_modelos.clone();
+            match colisor {
+                Some(c) => estado.config.colisores_de_modelos.insert(modelo, c),
+                None => estado.config.colisores_de_modelos.remove(&modelo),
+            };
+            if antes != estado.config.colisores_de_modelos
+                && let Err(erro) = estado.config.gravar(&estado.projeto)
+            {
+                estado.console.escrever(format!("Erro: {erro}"));
+            }
         }
         Some(janelas::Resposta::Sair) => {
             sair.write(AppExit::Success);

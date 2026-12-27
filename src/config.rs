@@ -1,14 +1,19 @@
 //! Configurações do projeto (`assets/projeto.ron`, vão junto no build) e as
 //! preferências do editor (`~/.config/chronos-engine/`, de cada usuário).
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::navegacao::ConfigDaNavegacao;
 use crate::{
     editor::tema::Tema,
     entrada::{Acao, acoes_iniciais},
+    fisica::GerarColisor,
     projeto::Projeto,
 };
 
@@ -28,11 +33,41 @@ pub struct ConfigDoProjeto {
     pub tela_cheia: bool,
     /// Mapa de entrada: as ações que os scripts consultam pelo nome.
     pub acoes: Vec<Acao>,
+    /// Quanto os analógicos do controle precisam inclinar para valer (0 a 0.9).
+    #[serde(skip_serializing_if = "e_a_zona_padrao")]
+    pub zona_morta: f32,
+    /// O colisor que cada modelo ganha ao ir para a cena (escolhido ao importar).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub colisores_de_modelos: BTreeMap<String, GerarColisor>,
+    /// Brilho em volta do que é muito claro (bloom), de 0 (desligado) a 1.
+    #[serde(skip_serializing_if = "sem_brilho")]
+    pub brilho_ao_redor: f32,
+    /// As medidas do inimigo na área navegável.
+    #[serde(skip_serializing_if = "e_a_navegacao_padrao")]
+    pub navegacao: ConfigDaNavegacao,
     /// Scripts sem objeto, que valem em todas as cenas, em ordem.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scripts_globais: Vec<String>,
+    /// Os eventos que o projeto declara, para escolher nas listas.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eventos: Vec<String>,
     /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
     pub versao_do_editor: String,
+}
+
+const ZONA_MORTA: f32 = 0.15;
+
+/// Fica fora do arquivo, para um editor anterior continuar abrindo o projeto.
+fn e_a_zona_padrao(zona: &f32) -> bool {
+    *zona == ZONA_MORTA
+}
+
+fn sem_brilho(v: &f32) -> bool {
+    *v <= 0.0
+}
+
+fn e_a_navegacao_padrao(n: &ConfigDaNavegacao) -> bool {
+    *n == ConfigDaNavegacao::default()
 }
 
 impl Default for ConfigDoProjeto {
@@ -45,7 +80,12 @@ impl Default for ConfigDoProjeto {
             altura: 720,
             tela_cheia: false,
             acoes: acoes_iniciais(),
+            zona_morta: ZONA_MORTA,
+            brilho_ao_redor: 0.0,
+            colisores_de_modelos: BTreeMap::new(),
+            navegacao: ConfigDaNavegacao::default(),
             scripts_globais: Vec::new(),
+            eventos: Vec::new(),
             versao_do_editor: String::new(),
         }
     }
@@ -92,6 +132,8 @@ pub struct Preferencias {
     pub grade: bool,
     /// Os colisores de todos os objetos aparecem durante o Play.
     pub colisores_no_play: bool,
+    /// Desenha na aba Cena por onde os inimigos andam.
+    pub area_navegavel: bool,
     /// Multiplica o giro e o zoom da câmera da vista.
     pub sensibilidade: f32,
     pub zoom: f32,
@@ -115,6 +157,7 @@ impl Default for Preferencias {
             escala: 1.0,
             grade: true,
             colisores_no_play: false,
+            area_navegavel: false,
             sensibilidade: 1.0,
             zoom: 1.0,
             passo_do_giro: 15.0,

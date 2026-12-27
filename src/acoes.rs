@@ -1,0 +1,335 @@
+//! Ações prontas que um evento dispara sem script, e o que as executa.
+
+use bevy::prelude::*;
+use rhai::Dynamic;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    animacao::Comando,
+    console::Console,
+    fisica::Mundo,
+    logica::Ligacao,
+    navegacao::Destino,
+    particulas::Rajada,
+    scripts::{Pedido, Scripts},
+    vibracao::Vibracao,
+};
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum AcaoPronta {
+    TocarSom,
+    PararSom,
+    Animar(String),
+    PararAnimacao,
+    /// Uma rajada; `None` usa a quantidade do componente.
+    Rajada(Option<u32>),
+    Emissao(bool),
+    /// Liga e desliga os colisores (caixa de dano só durante o golpe).
+    Colisor(bool),
+    /// O agente vai até um objeto e o segue.
+    AndarAte(String),
+    Patrulhar,
+    PararDeAndar,
+    /// Cria o prefab onde o alvo está.
+    Criar(String),
+    Destruir,
+    Mostrar,
+    Esconder,
+    TrocarCena(String),
+    /// O alvo emite o evento.
+    Emitir(String),
+    Vibrar {
+        forca: f32,
+        segundos: f32,
+    },
+}
+
+/// Os tipos de ação, para a lista do editor, com valores de partida.
+pub fn modelos() -> [AcaoPronta; 18] {
+    [
+        AcaoPronta::TocarSom,
+        AcaoPronta::PararSom,
+        AcaoPronta::Animar(String::new()),
+        AcaoPronta::PararAnimacao,
+        AcaoPronta::Rajada(None),
+        AcaoPronta::Emissao(true),
+        AcaoPronta::Colisor(true),
+        AcaoPronta::Colisor(false),
+        AcaoPronta::AndarAte(String::new()),
+        AcaoPronta::Patrulhar,
+        AcaoPronta::PararDeAndar,
+        AcaoPronta::Criar(String::new()),
+        AcaoPronta::Destruir,
+        AcaoPronta::Mostrar,
+        AcaoPronta::Esconder,
+        AcaoPronta::TrocarCena(String::new()),
+        AcaoPronta::Emitir(String::new()),
+        AcaoPronta::Vibrar {
+            forca: 0.7,
+            segundos: 0.3,
+        },
+    ]
+}
+
+impl AcaoPronta {
+    pub fn nome(&self) -> &'static str {
+        match self {
+            Self::TocarSom => "Tocar som",
+            Self::PararSom => "Parar som",
+            Self::Animar(_) => "Animar",
+            Self::PararAnimacao => "Parar animação",
+            Self::Rajada(_) => "Soltar partículas",
+            Self::Emissao(true) => "Ligar emissão",
+            Self::Emissao(false) => "Desligar emissão",
+            Self::Colisor(true) => "Ligar colisor",
+            Self::Colisor(false) => "Desligar colisor",
+            Self::AndarAte(_) => "Andar até",
+            Self::Patrulhar => "Patrulhar",
+            Self::PararDeAndar => "Parar de andar",
+            Self::Criar(_) => "Criar",
+            Self::Destruir => "Destruir",
+            Self::Mostrar => "Mostrar",
+            Self::Esconder => "Esconder",
+            Self::TrocarCena(_) => "Trocar de cena",
+            Self::Emitir(_) => "Emitir evento",
+            Self::Vibrar { .. } => "Vibrar o controle",
+        }
+    }
+
+    /// Como a ligação aparece na lista de eventos.
+    pub fn descricao(&self) -> String {
+        match self {
+            Self::Animar(x) | Self::Criar(x) | Self::TrocarCena(x) | Self::Emitir(x) => {
+                format!("{} \"{x}\"", self.nome())
+            }
+            Self::Rajada(Some(n)) => format!("{} ({n})", self.nome()),
+            Self::Vibrar { forca, segundos } => {
+                format!("{} ({forca:.1} por {segundos:.1} s)", self.nome())
+            }
+            _ => self.nome().into(),
+        }
+    }
+
+    /// Falta escolher alguma coisa.
+    pub fn incompleta(&self) -> bool {
+        matches!(
+            self,
+            Self::Animar(x) | Self::Criar(x) | Self::TrocarCena(x) | Self::Emitir(x) | Self::AndarAte(x)
+                if x.is_empty()
+        )
+    }
+}
+
+/// Uma ligação que vai acontecer: quem emitiu, o que foi ligado e com quê.
+#[derive(Clone)]
+pub struct Disparo {
+    pub origem: String,
+    pub ligacao: Ligacao,
+    pub outro: String,
+    pub args: Vec<Dynamic>,
+}
+
+/// O objeto que recebe a ação.
+pub struct Alvo<'a> {
+    pub entidade: Entity,
+    pub nome: &'a str,
+    pub posicao: Vec3,
+}
+
+pub fn executar(
+    acao: &AcaoPronta,
+    alvo: Alvo,
+    scripts: &Scripts,
+    mundo: &mut Mundo,
+    console: &mut Console,
+) {
+    let Alvo {
+        entidade,
+        nome,
+        posicao,
+    } = alvo;
+    match acao {
+        AcaoPronta::TocarSom => mundo.estados.entry(entidade).or_default().som = Some(true),
+        AcaoPronta::PararSom => mundo.estados.entry(entidade).or_default().som = Some(false),
+        AcaoPronta::Animar(animacao) => scripts.animar(
+            entidade,
+            Comando::Animar {
+                nome: animacao.clone(),
+                reiniciar: false,
+                transicao: None,
+                velocidade: None,
+                repetir: None,
+            },
+        ),
+        AcaoPronta::PararAnimacao => scripts.animar(entidade, Comando::Parar),
+        AcaoPronta::Rajada(quantas) => scripts.pedir(Pedido::Particulas(
+            entidade,
+            Rajada {
+                quantas: *quantas,
+                ate: None,
+                emissor: None,
+            },
+        )),
+        AcaoPronta::Emissao(ligada) => {
+            let estado = mundo.estados.entry(entidade).or_default();
+            estado.variaveis.insert("emitindo".into(), (*ligada).into());
+        }
+        AcaoPronta::Colisor(ligado) => {
+            let estado = mundo.estados.entry(entidade).or_default();
+            estado
+                .variaveis
+                .insert("colisor_ligado".into(), (*ligado).into());
+        }
+        AcaoPronta::AndarAte(objeto) => {
+            mundo.estados.entry(entidade).or_default().destino =
+                Some(Destino::Objeto(objeto.clone()))
+        }
+        AcaoPronta::Patrulhar => {
+            mundo.estados.entry(entidade).or_default().destino = Some(Destino::Patrulha)
+        }
+        AcaoPronta::PararDeAndar => {
+            mundo.estados.entry(entidade).or_default().destino = Some(Destino::Parado)
+        }
+        AcaoPronta::Mostrar | AcaoPronta::Esconder => {
+            let visivel = *acao == AcaoPronta::Mostrar;
+            let estado = mundo.estados.entry(entidade).or_default();
+            estado.variaveis.insert("visivel".into(), visivel.into());
+        }
+        AcaoPronta::Criar(arquivo) => {
+            if arquivo.is_empty() {
+                console.escrever(format!("Evento de \"{nome}\": nenhum prefab escolhido"));
+            } else {
+                scripts.criar(arquivo, posicao);
+            }
+        }
+        AcaoPronta::Destruir => scripts.pedir(Pedido::Destruir(nome.to_string())),
+        AcaoPronta::TrocarCena(arquivo) => scripts.pedir(Pedido::TrocarCena(arquivo.clone())),
+        AcaoPronta::Emitir(evento) => scripts.pedir(Pedido::Emitir {
+            origem: nome.to_string(),
+            evento: evento.clone(),
+            outro: nome.to_string(),
+            args: Vec::new(),
+        }),
+        AcaoPronta::Vibrar { forca, segundos } => scripts.pedir(Pedido::Vibrar(Vibracao {
+            jogador: scripts.jogador_de(entidade),
+            forca: *forca,
+            segundos: *segundos,
+        })),
+    }
+}
+
+/// `Mostrar`, `Esconder` e `obj.visivel` nos objetos da cena 3D: valem também
+/// para o que está dentro (a interface cuida da dela).
+pub fn aplicar_visibilidade(
+    mut commands: Commands,
+    jogo: Res<crate::jogo::Jogo>,
+    mundo: Res<Mundo>,
+    objetos: Query<(
+        Entity,
+        &crate::cena::NaCena,
+        Option<&crate::parentesco::Pai>,
+        &crate::cena::Tipo,
+        Option<&Visibility>,
+    )>,
+) {
+    if !jogo.rodando() {
+        return;
+    }
+    let escondido = |e: Entity| {
+        mundo
+            .estados
+            .get(&e)
+            .and_then(|estado| estado.variaveis.get("visivel"))
+            .and_then(|v| v.as_bool().ok())
+            == Some(false)
+    };
+    let por_numero: std::collections::HashMap<u32, (Entity, Option<u32>)> = objetos
+        .iter()
+        .map(|(e, n, p, ..)| (n.0, (e, p.map(|p| p.numero))))
+        .collect();
+    for (entidade, _, pai, tipo, atual) in &objetos {
+        if tipo.e_interface() {
+            continue;
+        }
+        let mut some = escondido(entidade);
+        let mut acima = pai.map(|p| p.numero);
+        // O limite cobre um arquivo com pais em círculo.
+        for _ in 0..objetos.iter().len() {
+            let Some(&(e, proximo)) = acima.and_then(|n| por_numero.get(&n)) else {
+                break;
+            };
+            some |= escondido(e);
+            acima = proximo;
+        }
+        let querida = if some {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if atual.map_or(some, |v| *v != querida) {
+            commands.entity(entidade).try_insert(querida);
+        }
+    }
+}
+
+/// A cor que o Play deu a um objeto 3D: o material dele passa a ser só dele.
+#[derive(Component)]
+pub struct CorDoPlay {
+    original: Handle<StandardMaterial>,
+    cor: [u8; 3],
+}
+
+/// `obj.cor = [r, g, b]` e a cor das animações, nos objetos 3D.
+pub fn aplicar_cor(
+    mut commands: Commands,
+    jogo: Res<crate::jogo::Jogo>,
+    mundo: Res<Mundo>,
+    materiais: Option<ResMut<Assets<StandardMaterial>>>,
+    mut objetos: Query<
+        (
+            Entity,
+            &mut MeshMaterial3d<StandardMaterial>,
+            Option<&CorDoPlay>,
+        ),
+        With<crate::cena::NaCena>,
+    >,
+) {
+    let Some(mut materiais) = materiais else {
+        return;
+    };
+    for (entidade, mut material, pintado) in &mut objetos {
+        let pedida = mundo
+            .estados
+            .get(&entidade)
+            .filter(|_| jogo.rodando())
+            .and_then(|e| e.variaveis.get("cor"))
+            .and_then(|v| v.clone().try_cast::<rhai::Array>())
+            .filter(|c| c.len() == 3)
+            .map(|c| [0, 1, 2].map(|i| c[i].as_int().unwrap_or(0).clamp(0, 255) as u8));
+        match (pedida, pintado) {
+            (Some(cor), pintado) if pintado.is_none_or(|p| p.cor != cor) => {
+                let original = pintado.map_or_else(|| material.0.clone(), |p| p.original.clone());
+                let Some(mut novo) = materiais.get(&original).cloned() else {
+                    continue;
+                };
+                novo.base_color = Color::srgb_u8(cor[0], cor[1], cor[2]);
+                if pintado.is_none() {
+                    material.0 = materiais.add(novo);
+                } else if let Some(mut dele) = materiais.get_mut(&material.0) {
+                    *dele = novo;
+                }
+                commands
+                    .entity(entidade)
+                    .insert(CorDoPlay { original, cor });
+            }
+            (None, Some(pintado)) => {
+                material.0 = pintado.original.clone();
+                commands.entity(entidade).remove::<CorDoPlay>();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes;

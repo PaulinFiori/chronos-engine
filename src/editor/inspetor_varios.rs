@@ -9,13 +9,16 @@ use bevy_egui::egui;
 use super::{
     Objetos,
     inspetor::{self, Angulos, secao},
-    inspetor_fisica, selecao, tema,
+    inspetor_fisica, inspetor_navegacao, inspetor_particulas, selecao, tema,
 };
 use crate::{
+    animacao::{Animacao, Clipes},
     audio::Audio,
     cena::{Tipo, UsaMaterial, UsaScripts},
     fisica::Fisica,
+    navegacao::Nav,
     parentesco::Pai,
+    particulas::Particulas,
     projeto::{Item, Projeto},
 };
 
@@ -28,6 +31,9 @@ struct Retrato {
     fisica: Option<Fisica>,
     pai: bool,
     audio: Option<Audio>,
+    animacao: Option<Animacao>,
+    particulas: Option<Particulas>,
+    navegacao: Option<Nav>,
 }
 
 /// `selecionados` tem o principal por último.
@@ -38,6 +44,7 @@ pub fn desenhar(
     selecionados: &[Entity],
     angulos: &mut Angulos,
     projeto: &Projeto,
+    clipes: &Clipes,
 ) -> Option<egui::Rect> {
     let retratos: Vec<Retrato> = selecionados
         .iter()
@@ -51,6 +58,9 @@ pub fn desenhar(
             fisica: o.7.cloned(),
             pai: o.8.is_some(),
             audio: o.9.cloned(),
+            animacao: o.12.cloned(),
+            particulas: o.13.cloned(),
+            navegacao: o.14.1.cloned(),
         })
         .collect();
     let principal = retratos.last()?;
@@ -102,11 +112,14 @@ pub fn desenhar(
                 editar_scripts(ui, commands, &retratos, projeto);
             });
 
+            editar_animacoes(ui, commands, &retratos, clipes);
             if retratos.iter().all(|r| r.audio.is_some()) {
                 fonte = Some(secao(ui, "Fonte de áudio", |ui| {
                     editar_audios(ui, commands, &retratos, projeto);
                 }));
             }
+            editar_particulas(ui, commands, &retratos, projeto);
+            editar_navegacao(ui, commands, &retratos, &nomes);
             editar_fisicas(ui, commands, &retratos, &nomes);
         });
     fonte
@@ -543,10 +556,22 @@ fn editar_fisicas(
         &principal.tipo,
         principal.fisica.as_ref(),
         nomes,
-        tem_audio,
+        // Animação e osso se adicionam com um objeto só selecionado.
+        inspetor_fisica::Componentes {
+            audio: tem_audio,
+            particulas: retratos.iter().all(|r| r.particulas.is_some()),
+            animacao: true,
+            navegacao: retratos.iter().all(|r| r.navegacao.is_some()),
+            pode_prender: false,
+        },
     );
     for retrato in retratos {
         let mut entidade = commands.entity(retrato.entidade);
+        if let Some(nova) = &mudanca.particulas
+            && retrato.particulas.is_none()
+        {
+            entidade.insert(nova.clone());
+        }
         match &mudanca.fisica {
             Some(f) if f.vazia() => {
                 entidade.remove::<Fisica>();
@@ -558,6 +583,116 @@ fn editar_fisicas(
         }
         if mudanca.audio && retrato.audio.is_none() {
             entidade.insert(Audio::default());
+        }
+        if mudanca.navegacao && retrato.navegacao.is_none() {
+            entidade.insert(Nav::default());
+        }
+    }
+}
+
+/// Ajustes de navegação iguais mudam juntos.
+fn editar_navegacao(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    retratos: &[Retrato],
+    nomes: &[String],
+) {
+    let Some(principal) = &retratos[retratos.len() - 1].navegacao else {
+        return;
+    };
+    if retratos
+        .iter()
+        .any(|r| r.navegacao.as_ref() != Some(principal))
+    {
+        if retratos.iter().all(|r| r.navegacao.is_some()) {
+            ui.separator();
+            ui.weak("Navegação: os ajustes são diferentes. Selecione um por vez.");
+        }
+        return;
+    }
+    let Some(nova) = inspetor_navegacao::desenhar(ui, principal, nomes) else {
+        return;
+    };
+    for retrato in retratos {
+        let mut entidade = commands.entity(retrato.entidade);
+        match &nova {
+            Some(nova) => entidade.insert(nova.clone()),
+            None => entidade.remove::<Nav>(),
+        };
+    }
+}
+
+/// Modelos do mesmo arquivo, com os mesmos ajustes, mudam juntos.
+fn editar_particulas(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    retratos: &[Retrato],
+    projeto: &Projeto,
+) {
+    let principal = &retratos[retratos.len() - 1];
+    let Some(particulas) = &principal.particulas else {
+        return;
+    };
+    if retratos
+        .iter()
+        .any(|r| r.particulas != principal.particulas)
+    {
+        if retratos.iter().all(|r| r.particulas.is_some()) {
+            ui.separator();
+            ui.weak("Partículas: os ajustes são diferentes. Selecione um por vez.");
+        }
+        return;
+    }
+    // A prévia é só do principal, então o botão de repetir fica de fora.
+    let mudanca =
+        inspetor_particulas::desenhar(ui, particulas, false, &projeto.todos(Item::Imagem));
+    let Some(nova) = mudanca.particulas else {
+        return;
+    };
+    for retrato in retratos {
+        let mut entidade = commands.entity(retrato.entidade);
+        match &nova {
+            Some(nova) => entidade.insert(nova.clone()),
+            None => entidade.remove::<Particulas>(),
+        };
+    }
+}
+
+fn editar_animacoes(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    retratos: &[Retrato],
+    clipes: &Clipes,
+) {
+    let principal = &retratos[retratos.len() - 1];
+    let Tipo::Modelo { arquivo } = &principal.tipo else {
+        return;
+    };
+    if retratos.iter().any(|r| r.tipo != principal.tipo) {
+        return;
+    }
+    let Some(modelo) = clipes.0.get(arquivo).filter(|m| !m.is_empty()) else {
+        return;
+    };
+    if retratos.iter().any(|r| r.animacao != principal.animacao) {
+        ui.separator();
+        ui.weak("Animações: os ajustes são diferentes. Selecione um por vez.");
+        return;
+    }
+    let mut nova = principal.animacao.clone().unwrap_or_default();
+    let antes = nova.clone();
+    secao(ui, "Animações", |ui| {
+        super::inspetor_animacao::gerais(ui, &mut nova, modelo);
+    });
+    if nova == antes {
+        return;
+    }
+    for retrato in retratos {
+        let mut entidade = commands.entity(retrato.entidade);
+        if nova == Animacao::default() {
+            entidade.remove::<Animacao>();
+        } else {
+            entidade.insert(nova.clone());
         }
     }
 }

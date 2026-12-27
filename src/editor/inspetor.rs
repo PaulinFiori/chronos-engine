@@ -3,12 +3,21 @@
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
-use super::{Objetos, hierarquia, inspetor_fisica, inspetor_varios, tema};
+use super::{
+    Objetos, hierarquia, inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_varios,
+    tema,
+};
 use crate::{
+    animacao::{Animacao, Clipes, NoOsso, Previa},
     audio::Audio,
+    cena::NaCena,
     cena::{DoPrefab, Tipo, UsaMaterial, UsaScripts},
     fisica::Fisica,
+    fisica::{Colisor, Forma, GerarColisor, PedeColisor},
+    navegacao::Nav,
+    parentesco::Pai,
     parentesco::descende,
+    particulas::{Particulas, PreviaDeParticulas},
     projeto::{Item, Projeto},
     scripts::DoObjeto,
     ui::Ancora,
@@ -57,12 +66,25 @@ pub fn desenhar(
     angulos: &mut Angulos,
     projeto: &Projeto,
     mut play: Option<&mut DoObjeto>,
+    clipes: &Clipes,
+    previa: &mut Previa,
+    previa_de_particulas: &mut PreviaDeParticulas,
+    ossos_do_pai: Option<&[String]>,
+    ossos: &[String],
 ) -> Option<egui::Rect> {
     if play.is_some() {
         ui.colored_label(tema::paleta().parado, "No Play: o que mudar some ao Parar.");
     }
     if selecionados.len() > 1 {
-        return inspetor_varios::desenhar(ui, commands, objetos, selecionados, angulos, projeto);
+        return inspetor_varios::desenhar(
+            ui,
+            commands,
+            objetos,
+            selecionados,
+            angulos,
+            projeto,
+            clipes,
+        );
     }
     let selecionado = selecionados.first().copied();
     // Onde dá para soltar um áudio.
@@ -74,6 +96,9 @@ pub fn desenhar(
         .and_then(|o| o.8)
         .and_then(|pai| objetos.iter().find(|o| o.1.0 == pai.numero))
         .map(|o| o.2.to_string());
+    // Para criar um objeto dentro do selecionado (caixa de dano).
+    let ordem_livre = objetos.iter().map(|o| o.1.0 + 1).max().unwrap_or(0);
+    let numero = selecionado.and_then(|e| objetos.get(e).ok().map(|o| o.1.0));
     // O que está dentro do selecionado, para desligar a cópia inteira.
     let dentro: Vec<Entity> = selecionado.map_or_else(Vec::new, |e| {
         let pai_de = objetos
@@ -100,6 +125,9 @@ pub fn desenhar(
         audio,
         prefab,
         logica,
+        animacao,
+        particulas,
+        (no_osso, nav),
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
@@ -108,6 +136,8 @@ pub fn desenhar(
     };
 
     let mut desligar = false;
+    // O osso da caixa de dano pedida.
+    let mut nova_caixa: Option<String> = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -189,6 +219,33 @@ pub fn desenhar(
                 ui, commands, entidade, logica, &atuais, projeto, &nomes, jogando,
             );
 
+            let modelo = match &*tipo {
+                Tipo::Modelo { arquivo } => Some(clipes.0.get(arquivo).map(|m| m.as_slice())),
+                _ => None,
+            };
+            if modelo.is_some() || animacao.is_some() {
+                if let Some(nova) = super::inspetor_animacao::desenhar(
+                    ui, entidade, animacao, modelo, previa, jogando,
+                ) {
+                    if nova == Animacao::default() {
+                        commands.entity(entidade).remove::<Animacao>();
+                    } else {
+                        commands.entity(entidade).insert(nova);
+                    }
+                }
+            }
+            let caixa_de_dano = if matches!(*tipo, Tipo::Modelo { .. }) && !jogando {
+                colisores_do_modelo(ui, commands, entidade, ossos)
+            } else {
+                None
+            };
+            if caixa_de_dano.is_some() {
+                nova_caixa = caixa_de_dano;
+            }
+            if let Some(preso) = no_osso {
+                preso_ao_osso(ui, commands, entidade, preso, ossos_do_pai);
+            }
+
             if let Some(audio) = audio {
                 let mut novo = audio.clone();
                 let mut remover = false;
@@ -202,8 +259,59 @@ pub fn desenhar(
                 }
             }
 
+            if let Some(particulas) = particulas {
+                let mudanca = inspetor_particulas::desenhar(
+                    ui,
+                    particulas,
+                    !jogando,
+                    &projeto.todos(Item::Imagem),
+                );
+                previa_de_particulas.repetir |= mudanca.repetir;
+                match mudanca.particulas {
+                    Some(Some(nova)) => {
+                        commands.entity(entidade).insert(nova);
+                    }
+                    Some(None) => {
+                        commands.entity(entidade).remove::<Particulas>();
+                    }
+                    None => {}
+                }
+            }
+
+            if let Some(nav) = nav
+                && let Some(nova) = inspetor_navegacao::desenhar(ui, nav, &nomes)
+            {
+                match nova {
+                    Some(nova) => commands.entity(entidade).insert(nova),
+                    None => commands.entity(entidade).remove::<Nav>(),
+                };
+            }
+
             let tem_audio = audio.is_some();
-            let mudanca = inspetor_fisica::desenhar(ui, &tipo, fisica, &nomes, tem_audio);
+            let componentes = inspetor_fisica::Componentes {
+                audio: tem_audio,
+                particulas: particulas.is_some(),
+                animacao: animacao.is_some() || matches!(*tipo, Tipo::Modelo { .. }),
+                navegacao: nav.is_some(),
+                pode_prender: ossos_do_pai.is_some() && no_osso.is_none(),
+            };
+            let mudanca = inspetor_fisica::desenhar(ui, &tipo, fisica, &nomes, componentes);
+            if mudanca.animacao {
+                commands.entity(entidade).insert(Animacao::com_primeira());
+            }
+            if mudanca.navegacao {
+                commands.entity(entidade).insert(Nav::default());
+            }
+            if mudanca.preso {
+                let osso = ossos_do_pai.and_then(|o| o.first()).cloned();
+                commands.entity(entidade).insert(NoOsso {
+                    osso: osso.unwrap_or_default(),
+                    ..Default::default()
+                });
+            }
+            if let Some(nova) = mudanca.particulas {
+                commands.entity(entidade).insert(nova);
+            }
             match mudanca.fisica {
                 Some(f) if f.vazia() => {
                     commands.entity(entidade).remove::<Fisica>();
@@ -217,6 +325,35 @@ pub fn desenhar(
                 commands.entity(entidade).insert(Audio::default());
             }
         });
+    if let Some(osso) = nova_caixa {
+        let base = format!("Caixa de dano {osso}");
+        let nome = (1..)
+            .map(|n| match n {
+                1 => base.clone(),
+                n => format!("{base} {n}"),
+            })
+            .find(|n| !nomes.contains(n))
+            .unwrap_or_default();
+        let mut colisor = Colisor::novo(Forma::Caixa {
+            tamanho: (0.3, 0.3, 0.3),
+        });
+        colisor.gatilho = true;
+        commands.spawn((
+            NaCena(ordem_livre),
+            Name::new(nome.clone()),
+            Transform::default(),
+            Tipo::Vazio,
+            Pai::novo(numero.unwrap_or_default()),
+            NoOsso {
+                osso,
+                ..Default::default()
+            },
+            Fisica {
+                colisores: vec![colisor],
+                ..Default::default()
+            },
+        ));
+    }
     if desligar {
         // Desligar a raiz solta a cópia toda.
         let raiz = prefab.is_some_and(|p| p.parte == 0);
@@ -228,6 +365,87 @@ pub fn desenhar(
         }
     }
     fonte
+}
+
+/// "Gerar colisores" e a criação de caixas de dano nos ossos. Devolve o osso
+/// escolhido para uma caixa nova.
+fn colisores_do_modelo(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    entidade: Entity,
+    ossos: &[String],
+) -> Option<String> {
+    let mut caixa = None;
+    secao(ui, "Colisores do modelo", |ui| {
+        ui.menu_button("Gerar colisores", |ui| {
+            for escolha in GerarColisor::TODOS {
+                if ui.button(escolha.nome()).clicked() {
+                    commands.entity(entidade).insert(PedeColisor(escolha));
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Troca os colisores sólidos pelos do modelo; os gatilhos ficam");
+        if !ossos.is_empty() {
+            ui.menu_button("+ Caixa de dano num osso", |ui| {
+                for osso in ossos {
+                    if ui.button(osso).clicked() {
+                        caixa = Some(osso.clone());
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Um gatilho dentro do modelo, que segue o osso");
+        }
+    });
+    caixa
+}
+
+/// O objeto acompanha um osso do modelo em que está dentro.
+fn preso_ao_osso(
+    ui: &mut egui::Ui,
+    commands: &mut Commands,
+    entidade: Entity,
+    atual: &NoOsso,
+    ossos: Option<&[String]>,
+) {
+    let mut preso = atual.clone();
+    let mut remover = false;
+    secao(ui, "Preso a um osso", |ui| {
+        let Some(ossos) = ossos else {
+            ui.weak("Ponha este objeto dentro de um Modelo 3D, na Hierarquia.");
+            remover = inspetor_fisica::botao_remover(ui);
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label("Osso");
+            egui::ComboBox::from_id_salt(("osso", entidade))
+                .selected_text(&preso.osso)
+                .show_ui(ui, |ui| {
+                    for osso in ossos {
+                        ui.selectable_value(&mut preso.osso, osso.clone(), osso);
+                    }
+                });
+        });
+        if ossos.is_empty() {
+            ui.weak("O modelo ainda não carregou, ou não tem ossos.");
+        }
+        let igual = [false; 3];
+        let mut posicao = Vec3::from(preso.posicao);
+        linha_vetor(ui, "Desloc.", &mut posicao, 0.01, Vec3::ZERO, igual);
+        preso.posicao = posicao.into();
+        let mut giro = Vec3::from(preso.giro);
+        linha_vetor(ui, "Giro", &mut giro, 1.0, Vec3::ZERO, igual);
+        preso.giro = giro.into();
+        remover = inspetor_fisica::botao_remover(ui);
+    });
+    if remover {
+        commands.entity(entidade).remove::<NoOsso>();
+    } else if preso != *atual {
+        commands.entity(entidade).insert(preso);
+    }
 }
 
 /// A velocidade que a física está usando, para ver e mudar no Play.
