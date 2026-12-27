@@ -23,7 +23,10 @@ use crate::{
     navegacao::Nav,
     parentesco::{Pai, descende},
     particulas::Particulas,
-    ui::Ancora,
+    ui::{
+        Ancora,
+        elementos::{Alinhamento, Direcao},
+    },
 };
 
 #[derive(Resource, Default)]
@@ -439,6 +442,27 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
             fechada(vec![p(-6.0, 6.0), p(-1.0, -6.0), p(3.0, 2.0)]);
             fechada(vec![p(0.0, 6.0), p(4.0, -2.0), p(7.0, 6.0)]);
         }
+        Tipo::Botao { .. } => {
+            contorno(-7.0, -4.0, 14.0, 8.0, 3.0);
+            linha(vec![p(-3.0, 0.0), p(3.0, 0.0)]);
+        }
+        Tipo::Barra { .. } => {
+            linha(vec![p(-7.0, 0.0), p(7.0, 0.0)]);
+            pintor.circle_filled(p(1.0, 0.0), 3.0, cor);
+        }
+        Tipo::Marcacao { .. } => {
+            contorno(-6.0, -6.0, 12.0, 12.0, 2.0);
+            linha(vec![p(-3.0, 0.0), p(-1.0, 3.0), p(4.0, -3.0)]);
+        }
+        Tipo::Lista { .. } => {
+            linha(vec![p(-4.0, -4.0), p(-7.0, 0.0), p(-4.0, 4.0)]);
+            linha(vec![p(4.0, -4.0), p(7.0, 0.0), p(4.0, 4.0)]);
+        }
+        Tipo::Grupo { .. } => {
+            contorno(-6.0, -7.0, 12.0, 3.5, 0.0);
+            contorno(-6.0, -1.75, 12.0, 3.5, 0.0);
+            contorno(-6.0, 3.5, 12.0, 3.5, 0.0);
+        }
         Tipo::Canvas { .. } => {
             contorno(-7.0, -5.0, 14.0, 10.0, 1.0);
             contorno(-4.0, -2.0, 8.0, 4.0, 0.0);
@@ -464,7 +488,7 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
     }
 }
 
-pub fn modelos() -> [(&'static str, Tipo); 11] {
+pub fn modelos() -> [(&'static str, Tipo); 16] {
     let cinza = (180, 180, 180);
     [
         (
@@ -538,6 +562,69 @@ pub fn modelos() -> [(&'static str, Tipo); 11] {
                 tamanho: 32.0,
                 cor: (255, 255, 255),
                 opacidade: 1.0,
+                ancora: Ancora::Centro,
+            },
+        ),
+        (
+            "Botão",
+            Tipo::Botao {
+                texto: "Botão".into(),
+                tamanho: (220.0, 52.0),
+                ancora: Ancora::Centro,
+                ativo: true,
+                opcao: None,
+                aparencia: default(),
+            },
+        ),
+        (
+            "Barra",
+            Tipo::Barra {
+                tamanho: (260.0, 32.0),
+                ancora: Ancora::Centro,
+                valor: 1.0,
+                minimo: 0.0,
+                maximo: 1.0,
+                passo: 0.1,
+                ativo: true,
+                opcao: None,
+                aparencia: default(),
+            },
+        ),
+        (
+            "Caixa de marcar",
+            Tipo::Marcacao {
+                texto: "Opção".into(),
+                tamanho: (260.0, 40.0),
+                ancora: Ancora::Centro,
+                marcada: false,
+                ativo: true,
+                opcao: None,
+                aparencia: default(),
+            },
+        ),
+        (
+            "Lista",
+            Tipo::Lista {
+                opcoes: vec!["Um".into(), "Dois".into(), "Três".into()],
+                tamanho: (260.0, 44.0),
+                ancora: Ancora::Centro,
+                escolhida: 0,
+                ativo: true,
+                opcao: None,
+                aparencia: default(),
+            },
+        ),
+        (
+            "Grupo",
+            Tipo::Grupo {
+                direcao: Direcao::Coluna,
+                espacamento: 12.0,
+                margem: 24.0,
+                alinhamento: Alinhamento::Centro,
+                tamanho: (400.0, 420.0),
+                tela_inteira: false,
+                cor: (20, 22, 30),
+                opacidade: 0.85,
                 ancora: Ancora::Centro,
             },
         ),

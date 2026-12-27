@@ -111,6 +111,7 @@ pub(super) fn todas() -> Vec<(&'static str, Value)> {
         ("excluir_arquivo", json!({ "caminho": "scripts/anda.rhai" })),
         ("abrir_cena", json!({ "caminho": "cenas/principal.ron" })),
         ("salvar_cena", json!({})),
+        ("configurar_projeto", json!({ "nome": "Outro" })),
     ]
 }
 
@@ -679,4 +680,113 @@ fn mudar_um_prefab_atualiza_as_copias_e_um_desfazer_volta_tudo() {
         torre(&mut t, "Torre")["tipo"]["Caixa"]["cor"],
         json!([7, 7, 7])
     );
+}
+
+#[test]
+fn a_interface_nova_se_cria_liga_e_muda_por_aqui() {
+    let mut t = editando();
+    let canvas = t.dados("criar_objeto", json!({ "tipo": "Canvas" }))["id"].clone();
+    let grupo = t.dados("criar_objeto", json!({ "tipo": "Grupo", "pai": canvas }))["id"].clone();
+    // O nome vale com e sem acento.
+    for tipo in ["Botao", "botão", "Barra", "Caixa de marcar", "Lista"] {
+        t.dados("criar_objeto", json!({ "tipo": tipo, "pai": grupo }));
+    }
+    let botao = t.dados(
+        "criar_objeto",
+        json!({ "tipo": { "Botao": { "texto": "Jogar", "tamanho": [240.0, 52.0] } },
+                "nome": "Jogar", "pai": grupo }),
+    )["id"]
+        .clone();
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": botao,
+                "tipo": { "Botao": { "texto": "Começar", "tamanho": [200.0, 40.0] } },
+                "logica": { "na_pausa": true, "eventos": [
+                    { "evento": "ao_clicar", "acao": "Pausar" },
+                    { "evento": "ao_clicar", "acao": { "SalvarJogo": 2 } } ] } }),
+    );
+    let lido = objeto(&mut t, botao.as_u64().unwrap());
+    assert_eq!(lido["tipo"]["Botao"]["texto"], "Começar");
+    assert_eq!(lido["logica"]["eventos"][1]["acao"]["SalvarJogo"], 2);
+    for (args, motivo) in [
+        (
+            json!({ "tipo": { "Texto": { "texto": "x", "tamanho": 10.0, "cor": [0, 0, 0] } } }),
+            "espécie",
+        ),
+        (
+            json!({ "tipo": { "Botao": { "texto": "x", "tamanho": [0.0, 1.0] } } }),
+            "maiores que zero",
+        ),
+    ] {
+        let mut args = args;
+        args["id"] = botao.clone();
+        let erro = t.recusa("mudar_objeto", args);
+        assert!(erro.contains(motivo), "{erro}");
+    }
+}
+
+#[test]
+fn configurar_o_projeto_troca_so_o_pedido_e_se_desfaz() {
+    let mut t = editando();
+    gravar(
+        &t,
+        "cenas/menu.ron",
+        "(objetos: [(nome: \"C\", tipo: Camera)])",
+    );
+    gravar(&t, "projeto.ron", "(nome: \"Antes\", gravidade: 3.0)\n");
+    t.dados(
+        "configurar_projeto",
+        json!({ "cena_inicial": "cenas/menu.ron",
+                "carregamento": { "texto": "Espere", "cor": [1, 2, 3] } }),
+    );
+    let config = t.mundo.resource::<ConfigDoProjeto>().clone();
+    assert_eq!((config.nome.as_str(), config.gravidade), ("Antes", 3.0));
+    assert_eq!(config.cena_inicial, "cenas/menu.ron");
+    assert_eq!(config.carregamento.texto, "Espere");
+    for args in [
+        json!({ "cena_inicial": "cenas/nada.ron" }),
+        json!({ "largura": 2 }),
+        json!({ "inventada": 1 }),
+        json!({ "versao_do_editor": "9" }),
+    ] {
+        t.recusa("configurar_projeto", args);
+    }
+    desfazer(&mut t);
+    assert_eq!(
+        ler(&t, "projeto.ron"),
+        "(nome: \"Antes\", gravidade: 3.0)\n"
+    );
+}
+
+#[test]
+fn o_audio_e_o_mixer_se_ajustam_e_o_que_nao_toca_e_recusado() {
+    let mut t = editando();
+    gravar(&t, "audios/passo.ogg", "x");
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": 0, "audio": { "arquivo": "audios/passo.ogg", "grupo": "Musica",
+                "tom": 1.5, "entrada": 2.0, "espacial": true, "distancia_maxima": 30.0 } }),
+    );
+    let lido = objeto(&mut t, 0);
+    assert_eq!(lido["audio"]["grupo"], "Musica");
+    assert_eq!(lido["audio"]["espacial"], true);
+    assert_eq!(lido["audio"]["distancia_maxima"], 30.0);
+    for audio in [
+        json!({ "tom": 0.0 }),
+        json!({ "volume": 9.0 }),
+        json!({ "entrada": -1.0 }),
+        json!({ "distancia_minima": 5.0, "distancia_maxima": 2.0 }),
+        json!({ "grupo": "Sinos" }),
+    ] {
+        t.recusa("mudar_objeto", json!({ "id": 0, "audio": audio }));
+    }
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": 0, "logica": { "eventos": [{ "evento": "ao_iniciar",
+                "acao": { "VolumeDoGrupo": { "grupo": "Voz", "volume": 0.5,
+                          "segundos": 1.0 } } }] } }),
+    );
+    t.dados("configurar_projeto", json!({ "mixer": { "musica": 0.4 } }));
+    assert_eq!(t.mundo.resource::<ConfigDoProjeto>().mixer.musica, 0.4);
+    t.recusa("configurar_projeto", json!({ "mixer": { "voz": 2.0 } }));
 }

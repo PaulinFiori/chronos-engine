@@ -23,7 +23,8 @@ pub struct Contexto<'a> {
 }
 
 /// As que alteram, e se excluem ou substituem algo.
-const QUE_ALTERAM: [(&str, bool); 13] = [
+const QUE_ALTERAM: [(&str, bool); 14] = [
+    ("configurar_projeto", true),
     ("criar_objeto", false),
     ("mudar_objeto", true),
     ("excluir_objetos", true),
@@ -135,8 +136,11 @@ pub fn lista() -> Vec<Value> {
             json!({
                 "tipo": {
                     "description": "Caixa, Capsula, Plano, Esfera, Sol, Luz pontual, Holofote, \
-                                    Vazio, Canvas, Imagem ou Texto; ou o tipo completo, como no tipo de ler_objeto: \
-                                    {\"Caixa\": {\"tamanho\": [1,2,1], \"cor\": [200,40,40]}}",
+                                    Vazio, Canvas, Imagem, Texto, Botao, Barra, Caixa de marcar, Lista ou Grupo; \
+                                    ou o tipo completo, como no tipo de ler_objeto: \
+                                    {\"Caixa\": {\"tamanho\": [1,2,1], \"cor\": [200,40,40]}} ou \
+                                    {\"Botao\": {\"texto\": \"Jogar\", \"tamanho\": [240,52]}}. A interface vai num \
+                                    Canvas (pai); sem ele, um é criado.",
                 },
                 "modelo": texto("modelo .glb ou .gltf, por exemplo modelos/casa.glb"),
                 "prefab": texto("cria uma cópia, por exemplo prefabs/bala.ron"),
@@ -161,8 +165,9 @@ pub fn lista() -> Vec<Value> {
                 "material": ou_nulo("string", "arquivo de material."),
                 "scripts": ou_nulo("array", "lista de scripts, em ordem."),
                 "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca."),
-                "audio": ou_nulo("object", "arquivo, volume, repetir e ao_iniciar."),
-                "logica": ou_nulo("object", "variaveis, grupos e eventos."),
+                "audio": ou_nulo("object", "arquivo, volume (0 a 2), repetir, ao_iniciar, grupo (\"Efeitos\", \"Musica\" ou \"Voz\"), tom (0.1 a 4), entrada e saida (segundos), espacial (som 3D), distancia_minima, distancia_maxima e queda (\"Natural\" ou \"Linear\")."),
+                "logica": ou_nulo("object", "variaveis, grupos, jogador, oculto (começa escondido), na_pausa, salva {posicao, variaveis, visivel} e eventos [{evento, alvo, acao ou funcao, atraso}]. Eventos da interface: ao_clicar e ao_mudar. acao: \"Pausar\", \"Continuar\", \"AlternarPausa\", \"Sair\", {\"SalvarJogo\": 1}, {\"CarregarJogo\": 1}, {\"ApagarSalvamento\": 1}, \"Mostrar\", \"Esconder\", {\"Ativar\": true}, \"RestaurarOpcoes\", {\"TrocarCena\": \"cenas/x.ron\"} e as demais. De som: \"TocarSom\", \"PararSom\", {\"EntrarSom\": 2.0}, {\"SairSom\": 2.0}, {\"VolumeDoSom\": {\"volume\": 0.3, \"segundos\": 1.0}}, {\"TomDoSom\": {\"tom\": 1.5, \"segundos\": 0.5}}, {\"VolumeDoGrupo\": {\"grupo\": \"Musica\", \"volume\": 0.3, \"segundos\": 1.0}}."),
+                "tipo": { "type": "object", "description": "o tipo inteiro, da mesma espécie, como no ler_objeto: muda texto, tamanho, cor, âncora, aparência, opcao (\"Volume\", \"TelaCheia\", \"Sincronizacao\", \"Resolucao\", {\"Tecla\": \"pular\"}, {\"Salvamento\": 1}, {\"VolumeDoGrupo\": \"Musica\"}) e o arranjo do Grupo." },
                 "animacao": ou_nulo("object", "de um Modelo: inicial, transicao, tempo_real e clipes (nome: repetir, velocidade, eventos [nome, quadro, ate])."),
                 "particulas": ou_nulo("object", "emitindo, por_segundo, rajada, ao_iniciar, maximo, destruir_ao_acabar, vida, velocidade, direcao, abertura, raio, centro, gravidade, arrasto, forma (Ponto ou Traco(comprimento)), tamanho, cor, cor_final, brilho, aditivo, no_mundo, tempo_real."),
             }),
@@ -211,6 +216,28 @@ pub fn lista() -> Vec<Value> {
             "salvar_cena",
             "O mesmo que o Ctrl+S: salva a cena aberta e os scripts abertos no editor.",
             json!({}),
+        ),
+        ferramenta(
+            "configurar_projeto",
+            "Muda as configurações do projeto (projeto.ron). Passe só o que muda; cada chave é \
+             substituída inteira. Um passo do desfazer.",
+            json!({
+                "nome": texto("nome do jogo"),
+                "cena_inicial": texto("por exemplo cenas/menu.ron"),
+                "gravidade": { "type": "number" },
+                "largura": inteiro("janela do build"),
+                "altura": inteiro("janela do build"),
+                "tela_cheia": booleano("o padrão do jogo"),
+                "acoes": { "type": "array", "description": "o mapa de entrada inteiro: [{nome, entradas: [\"w\", \"controle_a\"]}]" },
+                "zona_morta": { "type": "number" },
+                "brilho_ao_redor": { "type": "number" },
+                "mixer": { "type": "object", "description": "volume de cada grupo de som, de 0 a 1: {musica, efeitos, voz}" },
+                "scripts_globais": { "type": "array", "items": { "type": "string" } },
+                "eventos": { "type": "array", "items": { "type": "string" } },
+                "carregamento": { "type": "object", "description": "tela entre cenas: {ligada, cor: [r,g,b], imagem, texto, minimo}" },
+                "navegacao": { "type": "object", "description": "medidas da área navegável" },
+                "colisores_de_modelos": { "type": "object" },
+            }),
         ),
         ferramenta(
             "jogar",

@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Mcp, escrita, play};
 use crate::{
+    audio::{Grupo, Mesa, Som},
     cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar, posicionar},
     config::ConfigDoProjeto,
     console::Console,
@@ -227,10 +228,47 @@ fn estado(world: &mut World) -> Value {
         "globais": mapa_de(&world.resource::<Scripts>().globais.ler()),
         "scripts_nao_salvos": nao_salvos,
     });
+    if world.resource::<Jogo>().rodando() {
+        saida["sons"] = sons(world);
+    }
     if let Some(parada) = play::ponto_de_parada(world) {
         saida["ponto_de_parada"] = parada;
     }
     saida
+}
+
+/// O que está tocando: quem, o quê e com que volume em cada ouvido.
+fn sons(world: &mut World) -> Value {
+    let mesa = world.get_resource::<Mesa>();
+    let grupos: serde_json::Map<String, Value> = Grupo::TODOS
+        .into_iter()
+        .map(|g| {
+            let volume = mesa.map_or(1.0, |m| m.volume(g));
+            (g.chave().into(), json!(arredondado(volume)))
+        })
+        .collect();
+    let mut consulta = world.query::<&Som>();
+    let tocando: Vec<Value> = consulta
+        .iter(world)
+        .map(|som| {
+            let [esquerda, direita] = som.ouvidos();
+            json!({
+                "objeto": world.get::<Name>(som.dono).map(|n| n.to_string()),
+                "arquivo": som.arquivo(),
+                "grupo": som.grupo().chave(),
+                "volume": arredondado(som.volume),
+                "esquerda": arredondado(som.volume * esquerda),
+                "direita": arredondado(som.volume * direita),
+                "tom": arredondado(som.tom),
+                "saindo": som.saindo(),
+            })
+        })
+        .collect();
+    json!({ "mixer_do_jogo": grupos, "tocando": tocando })
+}
+
+fn arredondado(v: f32) -> f64 {
+    (f64::from(v) * 1000.0).round() / 1000.0
 }
 
 fn nome_do_tipo(objeto: &Objeto) -> String {

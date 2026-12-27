@@ -105,7 +105,8 @@ pub fn usar_mouse(
                 .todos()
                 .iter()
                 .copied()
-                .filter(|&e| caixas.iter().any(|c| c.entidade == e))
+                // Quem um Grupo arruma não se arrasta: a posição é a fila.
+                .filter(|&e| caixas.iter().any(|c| c.entidade == e && !c.arrumado))
                 .collect();
             *gesto = Gesto::Mover(
                 selecao::raizes(objetos, &movidos)
@@ -145,7 +146,12 @@ pub fn usar_mouse(
                 let (tamanho, anda) = caixa.redimensionar(*parte, delta);
                 let mut novo = tipo.clone();
                 match &mut novo {
-                    Tipo::Imagem { tamanho: t, .. } => {
+                    Tipo::Imagem { tamanho: t, .. }
+                    | Tipo::Botao { tamanho: t, .. }
+                    | Tipo::Barra { tamanho: t, .. }
+                    | Tipo::Marcacao { tamanho: t, .. }
+                    | Tipo::Lista { tamanho: t, .. }
+                    | Tipo::Grupo { tamanho: t, .. } => {
                         // Um eixo que não foi puxado fica como estava.
                         if parte.x != 0.5 {
                             t.0 = encaixar(tamanho.x).max(1.0);
@@ -289,7 +295,6 @@ mod testes {
         // Metade da resolução de referência: 1 ponto na vista são 2 pixels.
         let caixa = Caixa {
             entidade: imagem,
-            ordem: 0,
             ponto: Vec2::new(200.0, 150.0),
             fracao: Vec2::splat(0.5),
             giro: 0.0,
@@ -297,6 +302,7 @@ mod testes {
             tamanho: Vec2::new(50.0, 20.0),
             fator: 0.5,
             texto: false,
+            arrumado: false,
         };
         let mut selecionado = Selecionado::default();
 

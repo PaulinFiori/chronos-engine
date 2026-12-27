@@ -21,6 +21,35 @@ pub struct Logica {
     pub grupos: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eventos: Vec<Ligacao>,
+    /// Começa o Play escondido (uma tela de menu fechada).
+    #[serde(skip_serializing_if = "nao")]
+    pub oculto: bool,
+    /// Os scripts e sons continuam com o jogo pausado. A interface já continua.
+    #[serde(skip_serializing_if = "nao")]
+    pub na_pausa: bool,
+    /// O que o salvamento do jogo guarda deste objeto.
+    #[serde(skip_serializing_if = "Salva::nada")]
+    pub salva: Salva,
+}
+
+fn nao(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Salva {
+    /// Posição e giro.
+    pub posicao: bool,
+    /// As variáveis dos scripts (e o valor de um controle da interface).
+    pub variaveis: bool,
+    pub visivel: bool,
+}
+
+impl Salva {
+    pub fn nada(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn e_na_hora(atraso: &f32) -> bool {

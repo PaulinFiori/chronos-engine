@@ -3,7 +3,7 @@
 Engine de jogos 3D em Rust, sobre o [Bevy](https://bevy.org), com editor, física
 e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.1.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.6.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -35,10 +35,41 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Scripts em Rhai**, com eventos, timers, scripts globais e troca de cena.
 - **Editor de scripts** com autocompletar, pontos de parada, busca em todos os
   arquivos, dobra de blocos e ajuda com F1.
-- **Física** (avian3d): corpos, colisores, gatilhos, juntas e Character
-  Controller.
+- **Física** (avian3d): corpos, colisores, gatilhos, juntas, Character
+  Controller, colisor pela malha do modelo e caixas de dano presas a ossos.
+- **Eventos sem script**: ligar um evento a ações prontas (som, animação,
+  partículas, criar, destruir, trocar de cena e outras), com atraso.
+- **Animação**: misturas, camadas por osso, movimento pela raiz, painel Animador,
+  objetos presos a ossos e quadros-chave para objetos sem modelo.
+- **Partículas**: texturas, curvas, formas de emissão, rastros, colisão e bloom.
+- **Navegação**: agentes com patrulha e desvio, obstáculos que se movem, saltos
+  e áreas com custo.
+- **Controle**: todos os botões, vibração, até 4 jogadores e um painel de teste.
+- **Interface do jogo**: Canvas, imagens e textos.
+- **Acesso para IAs (MCP)**: uma IA lê o projeto, edita a cena e os scripts e
+  controla o Play, com a sua permissão. Ainda não faz tudo o que o editor faz.
 - **Build do jogo** em um executável com os `assets/`.
 - **Chronos Hub** para organizar projetos e versões do editor.
+
+O que ainda falta (menus clicáveis, salvar o jogo, áudio 3D, 2D e mais) está no
+[roteiro](docs/novas_features.md).
+
+## Demonstrações
+
+Cada pasta de `testes/` abaixo é um projeto pronto; abra e dê Play:
+
+```sh
+cargo run -- --projeto testes/agentes
+```
+
+| Projeto | Mostra |
+|---|---|
+| `testes/eventos` | um gatilho que abre uma porta, sem script |
+| `testes/animador` | mistura, camada, investida e escudo na mão |
+| `testes/brilho` | partículas e bloom |
+| `testes/colisor` | caixa de dano e corpo côncavo |
+| `testes/agentes` | patrulha, perseguição, salto e obstáculo |
+| `testes/controle` | dois jogadores (precisa de controles) |
 
 ## Compilar pelo código
 

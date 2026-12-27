@@ -357,7 +357,12 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
             copiar(d, i, opacidade);
             copiar(e, j, ancora);
         }
-        _ => {}
+        // Nos demais, quem era igual ao editado recebe a mudança.
+        (a, d, alvo) => {
+            if *alvo == *a {
+                *alvo = d.clone();
+            }
+        }
     }
 }
 
@@ -368,7 +373,8 @@ fn cor_de(tipo: &mut Tipo) -> Option<&mut (u8, u8, u8)> {
         | Tipo::Caixa { cor, .. }
         | Tipo::Esfera { cor, .. }
         | Tipo::Imagem { cor, .. }
-        | Tipo::Texto { cor, .. } => Some(cor),
+        | Tipo::Texto { cor, .. }
+        | Tipo::Grupo { cor, .. } => Some(cor),
         _ => None,
     }
 }
@@ -518,18 +524,29 @@ fn editar_audios(
         let Some(mut audio) = retrato.audio.clone() else {
             continue;
         };
-        if novo.arquivo != antes.arquivo {
-            audio.arquivo = novo.arquivo.clone();
+        // Só o campo mexido vale para todos.
+        macro_rules! mudados {
+            ($($campo:ident),*) => {$(
+                if novo.$campo != antes.$campo {
+                    audio.$campo = novo.$campo.clone();
+                }
+            )*};
         }
-        if novo.volume != antes.volume {
-            audio.volume = novo.volume;
-        }
-        if novo.ao_iniciar != antes.ao_iniciar {
-            audio.ao_iniciar = novo.ao_iniciar;
-        }
-        if novo.repetir != antes.repetir {
-            audio.repetir = novo.repetir;
-        }
+        mudados!(
+            arquivo,
+            volume,
+            ao_iniciar,
+            repetir,
+            grupo,
+            tom,
+            entrada,
+            saida,
+            espacial,
+            distancia_minima,
+            distancia_maxima,
+            queda
+        );
+        audio.distancia_maxima = audio.distancia_maxima.max(audio.distancia_minima + 0.01);
         entidade.insert(audio);
     }
 }

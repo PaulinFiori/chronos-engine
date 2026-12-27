@@ -610,7 +610,7 @@ pub(crate) fn avancar(
     superficies: Superficies,
     config: Option<Res<crate::config::ConfigDoProjeto>>,
 ) {
-    let Some(dt_real) = passo.0 else {
+    let Some(dt_real) = passo.0.filter(|_| !jogo.pausa_do_jogo) else {
         return;
     };
     let gravidade = config.map_or(9.81, |c| c.gravidade);

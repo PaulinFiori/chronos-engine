@@ -41,14 +41,20 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `hub/src/baixar.rs` | Índice de versões, download, SHA-256 e instalação, sem interface |
 | `hub/src/versoes.rs` | Tela "Baixar versões", na aba Editores |
 | `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
-| `src/ui.rs` | Interface do jogo (Canvas, Imagem, Texto) desenhada com `bevy_ui` |
+| `src/ui.rs` | Interface do jogo (Canvas e elementos) montada em `bevy_ui` |
+| `src/ui/elementos.rs` | `Aparencia`, `Opcao`, `Direcao` e `Alinhamento` dos elementos |
+| `src/ui/interacao.rs` | `Menus`: foco, mouse, teclado, controle e captura de tecla |
+| `src/ui/carregamento.rs` | Tela de carregamento na troca de cena |
+| `src/opcoes.rs` | Opções do jogador (volume, janela, teclas) e onde ficam |
+| `src/salvar.rs` | Salvamentos, pasta de dados e gravação inteira |
 | `src/parentesco.rs` | `Pai`: objeto dentro de objeto; o filho segue o pai |
 | `src/navegacao.rs` | Área navegável: junta o cenário e atende o `caminho()` |
 | `src/navegacao/grade.rs` | Grade de pisos e busca de caminho, só geometria |
 | `src/navegacao/agente.rs` | `Nav`: agente, obstáculo, salto e área; o andar dos agentes |
 | `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, desenho e bloom |
 | `src/particulas/forma.rs` | Formas de emissão |
-| `src/audio.rs` | `Audio` (Fonte de áudio) e os sons do Play |
+| `src/audio.rs` | `Audio` (Fonte de áudio), grupos, mixer, som 3D, transições e os sons do Play |
+| `src/audio/faixa.rs` | A fonte que o Bevy toca: volume por ouvido e repetição |
 | `src/animacao.rs` | `Animacao`: relógio das animações, eventos, mistura e prévia |
 | `src/animacao/maquina.rs` | Misturas por valor, transições, condições e camadas |
 | `src/animacao/posar.rs` | Grafos do Bevy com máscaras, pose, `NoOsso` |
@@ -140,9 +146,13 @@ testes/animacao/          projeto de demonstração da animação (`cargo run --
                           `ferramentas/boneco_de_teste.py`, no Blender
 testes/animador           mistura, camada, escudo no osso, root motion e cubo
                           animado; `boneco_de_teste.py ... --raiz` gera o modelo
+testes/menus              menu, opções, pausa, salvar, carregar e sair, sem
+                          script
 testes/navegacao          inimigo que patrulha, persegue e investiga por script
 testes/agentes            agentes sem script: patrulha, perseguição, obstáculo
                           móvel, lama com custo, salto e dois tamanhos
+testes/audio              mixer, som 3D, transições e voz abaixando a música,
+                          sem script
 testes/brilho             bloom, folha de quadros, curvas, formas, rastro e
                           colisão
 testes/particulas         faísca, traçante e brasa (Espaço atira, F faísca, C lenta)
@@ -378,6 +388,72 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
   move (Ctrl em passos de 10) e as alças mudam o tamanho (no texto, o da fonte).
   O Canvas só se seleciona pela Hierarquia.
 
+## Elementos, menus e telas
+
+- `Tipo::Botao`, `Barra`, `Marcacao` (caixa de marcar), `Lista` e `Grupo`, além
+  de `Imagem` e `Texto`. `e_elemento()` e `e_clicavel()` em `cena.rs`.
+- `Grupo` arruma os filhos em linha ou coluna (flexbox): a posição deles é
+  ignorada e a ordem é o Z, depois a de criação. `tela_inteira` faz dele uma
+  tela; esconder o grupo esconde tudo o que há dentro.
+- Elementos clicáveis têm cores de normal, sobre, apertado e desativado
+  (`Aparencia`). Funcionam no Play e no build: mouse; setas, direcional e
+  analógico movem o foco; Tab passa ao próximo; Enter, Espaço e `controle_a`
+  apertam. O que o menu usa não chega aos scripts naquele passo.
+- `opcao` liga o elemento a uma opção do jogador (`Volume`, `VolumeDoGrupo(grupo)`, `TelaCheia`,
+  `Sincronizacao`, `Resolucao`, `Tecla(ação)`, `Salvamento(n)`, que desativa o
+  botão sem salvamento). Sem `opcao`, o valor é do próprio elemento.
+- Eventos `ao_clicar` e `ao_mudar`, para ações ou funções.
+- Em `logica`: `oculto` (começa escondido), `na_pausa` (continua na pausa) e
+  `salva: (posicao, variaveis, visivel)`. Escondido, o elemento só aparece no
+  editor enquanto selecionado.
+
+## Pausa, saída e carregamento
+
+- A pausa do jogo (`Jogo::pausa_do_jogo`) é outra que a do editor. Param física,
+  animação, partículas, agentes, timers, sons e o cursor preso. Continuam a
+  interface, os objetos `na_pausa`, os sons deles e os scripts globais; o
+  `atualizar` deles recebe `dt` 0 (use `jogo.dt_real`).
+- "Sair" fecha o build; no editor, para o Play.
+- `carregamento` no `projeto.ron` (Configurações do projeto): ligada, cor,
+  imagem, texto e tempo mínimo. A cena é montada de uma vez; a tela cobre a
+  troca e espera modelos e imagens, sem barra de progresso.
+
+## Salvamentos e opções do jogador
+
+- Pasta de dados: `chronos-jogos/<nome do jogo>` em `%APPDATA%`,
+  `XDG_DATA_HOME` ou `~/.local/share` (`CHRONOS_DADOS` muda o lugar).
+- `salvamento_N.ron`: cena, valores globais, `salvar_valor`, o que cada objeto
+  marcou em `salva` e os destruídos. Só a cena atual; objetos criados durante o
+  jogo não são salvos. Gravação por arquivo temporário e renomeação; um arquivo
+  corrompido não é sobrescrito.
+- `opcoes.ron`: volume, tela cheia, sincronização, resolução e teclas trocadas.
+  O volume vale na hora; janela, resolução e sincronização só no build. A
+  resolução vale em janela (o Wayland não deixa mudar o modo de vídeo).
+- Trocar uma tecla substitui as do mesmo aparelho (teclado/mouse ou controle);
+  Esc cancela.
+
+## Áudio
+
+- `Audio` (Fonte de áudio): `arquivo`, `volume` (0 a 2), `repetir`, `ao_iniciar`,
+  `grupo` (`Efeitos`, o padrão, `Musica`, `Voz`), `tom` (0.1 a 4, muda também a
+  duração), `entrada`/`saida` (segundos) e, no som 3D, `espacial`,
+  `distancia_minima`, `distancia_maxima` e `queda` (`Natural`, `Linear`). Os
+  campos no padrão ficam fora do arquivo. Um objeto tem uma Fonte só.
+- O volume final multiplica: fonte, `volume_do_som`, entrada/saída, mixer do
+  projeto (`mixer` no `projeto.ron`), mixer do jogo (`Mesa`, que scripts e
+  eventos mudam e o Parar zera), grupo e volume geral das opções do jogador.
+- Som 3D: quem ouve é a câmera da cena. O volume cai entre as distâncias e o
+  lado vira panorama (até 90%). Não há HRTF nem efeito de frente e trás, cima e
+  baixo, parede ou Doppler. O arquivo vira mono. Na interface não vale.
+- Não use `spatial` nem `PlaybackMode::Loop` do Bevy: o panorama do rodio é
+  quase inútil e o laço dele grava as amostras com o volume da primeira volta.
+  `faixa::Faixa` cuida dos dois.
+- Transições usam tempo real (a câmera lenta não as muda) e param com o som na
+  pausa. A troca de cena corta tudo, sem saída.
+- Destruído o objeto, o som que repete para; o outro termina onde estava.
+- No Play, a ferramenta MCP `estado` traz `sons`: quem toca, volume, cada ouvido
+  e tom.
+
 ## Modelos 3D
 
 - `Tipo::Modelo` carrega a cena 0 do arquivo, sem as câmeras e luzes dele, como
@@ -546,8 +622,8 @@ Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
 `api_dos_scripts`.
 
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
-`escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena` e
-`salvar_cena`.
+`escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena`,
+`salvar_cena` e `configurar_projeto`.
 
 Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
 
@@ -587,7 +663,10 @@ Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
 - Mudar um prefab atualiza as cópias na cena aberta (sem salvar) e nas outras
   cenas, como o "Alterar todas".
 - Excluir arquivo manda para a `.lixeira`.
-- `mudar_objeto` não muda o `tipo` (tamanho e cor).
+- `mudar_objeto` muda o `tipo` só dentro do mesmo tipo (tamanho, cor, texto,
+  opções); não transforma uma caixa em esfera.
+- `configurar_projeto` muda o `projeto.ron` (nome, cena inicial, gravidade,
+  janela, ações, eventos, carregamento…); é um passo do Ctrl+Z.
 - Como o pedido tem até 64 KiB, arquivos maiores só se alteram por
   `editar_arquivo`.
 
@@ -624,7 +703,8 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 - `obj.colisor_ligado = false`: tira os colisores do objeto da física (`true`
   devolve); dura até o Parar.
 - `obj.tocar_som = true` e `obj.parar_som = true`: a Fonte de áudio do objeto
-  (não precisa ter física). O som não muda com a escala do tempo.
+  (não precisa ter física). O som não muda com a escala do tempo. Mais em "Som",
+  abaixo.
 - `travar_mouse(true)`: prende e esconde o cursor, como na Unity, para
   `jogo.mouse.dx/dy` girar a câmera sem sair da janela; `travar_mouse(false)`
   solta. No editor só vale no Play, na aba Jogo. **Esc** solta, e um clique no
@@ -711,6 +791,29 @@ mesmo que ele e `acao`, `apertou_acao`, `soltou_acao` e `valor`. No Inspetor,
 **Jogador > Controle** prende o objeto a um jogador: o `jogo.controle`, o
 `jogo.acao`, o `ao_apertar` e o `vibrar` dele passam a valer só para aquele. O
 jogador 1 tem também o teclado e o mouse. A vibração para na pausa e no Parar.
+
+### Som
+
+Para a Fonte de áudio do objeto que tem o script:
+
+```rhai
+tocar_som_em(2.0);          // toca, subindo o volume em 2 s
+parar_som_em(2.0);          // some em 2 s
+volume_do_som(0.3);         // 0 a 2, por cima do volume da Fonte
+volume_do_som(0.3, 1.5);    // chegando lá em 1,5 s
+tom_do_som(1.5);            // 0.1 a 4; também aceita os segundos
+```
+
+O mixer do jogo vale para o grupo inteiro (`"musica"`, `"efeitos"`, `"voz"`),
+dura até o Parar e não muda as opções do jogador:
+
+```rhai
+volume_do_grupo("musica", 0.2);        // 0 a 1
+volume_do_grupo("musica", 1.0, 0.8);   // em 0,8 s
+```
+
+Sem script, a aba **Eventos** tem as ações "Tocar som aos poucos", "Parar som
+aos poucos", "Volume do som", "Tom do som" e "Volume do grupo".
 
 ### Animação
 
@@ -803,7 +906,8 @@ fn acender(obj, outro, jogo) { obj }   // `jogo` é opcional
 ```
 
 Sem script, a aba **Eventos** liga um evento a uma **ação pronta**: tocar e
-parar som, animar, soltar partículas, ligar a emissão, criar um prefab,
+parar som (também aos
+poucos), mudar volume e tom, o mixer, animar, soltar partículas, ligar a emissão, criar um prefab,
 destruir, mostrar, esconder, trocar de cena, emitir outro evento e vibrar. Um
 evento aceita várias, cada uma com um atraso (tempo do mundo). Os eventos
 próprios se declaram em **+ Evento próprio** ou nas Configurações do projeto e
@@ -846,6 +950,40 @@ Qualquer script lê e altera os mesmos valores por `jogo.global`:
 fn ao_colidir(obj, outro, jogo) { jogo.global.pontos += 1; obj }
 ```
 
+### Menus, pausa e sair
+
+```rhai
+fn ao_clicar(obj) { obj }          // Botão, Caixa de marcar e Lista
+fn ao_mudar(obj, valor) { obj }    // Barra, Caixa de marcar e Lista
+obj.valor = 0.5;                   // Barra
+obj.marcada = true;                // Caixa de marcar
+obj.escolhida = 2;                 // Lista (começa em 0)
+obj.ativo = false;                 // desativa o elemento
+pausar_jogo(); continuar_jogo(); alternar_pausa();
+if jogo.pausado { }
+sair_do_jogo();
+```
+
+`ao_clicar` e `ao_mudar` também são eventos da aba **Eventos**. Há ações prontas
+para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento,
+ativar e restaurar as opções.
+
+### Salvar e opções
+
+```rhai
+salvar_jogo();  carregar_jogo();  apagar_salvamento();   // o espaço atual
+salvar_jogo(2); carregar_jogo(2); apagar_salvamento(2);
+usar_espaco(2);                     // o atual começa em 1; ver `jogo.espaco`
+if existe_salvamento(2) { }
+salvar_valor("moedas", 10);         // vai para o disco com o `salvar_jogo`
+let m = ler_valor("moedas", 0);
+apagar_valor("moedas");
+volume(0.5);  volume("musica", 0.5);   // as opções do jogador: geral e do grupo
+tela_cheia(true);  sincronizacao_vertical(false);
+resolucao(1920, 1080);  restaurar_opcoes();
+jogo.opcoes.volume                  // também musica, efeitos, voz, tela_cheia, sincronizacao, largura, altura
+```
+
 ### Grupos, timers e objetos
 
 ```rhai
@@ -883,7 +1021,8 @@ F12 continua. Os valores são só para ver.
 CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 ```
 
-Junto dele: `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
+Junto dele: `CHRONOS_CLICAR=Jogar,Pausar` (clica nesses elementos, um a cada
+25 quadros do Play; `CHRONOS_DADOS` troca a pasta de dados), `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
 `CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_LIGAR=ao_iniciar` (janela
 "Ligar evento"), `CHRONOS_PAINEL=Eventos`,
 `CHRONOS_ABA=jogo`, `CHRONOS_CONTROLE=playstation,xbox` (controles de mentira),

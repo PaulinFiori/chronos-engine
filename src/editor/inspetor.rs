@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     animacao::{Animacao, Clipes, NoOsso, Previa},
-    audio::Audio,
+    audio::{Audio, Grupo, Queda},
     cena::NaCena,
     cena::{DoPrefab, Tipo, UsaMaterial, UsaScripts},
     fisica::Fisica,
@@ -20,7 +20,10 @@ use crate::{
     particulas::{Particulas, PreviaDeParticulas},
     projeto::{Item, Projeto},
     scripts::DoObjeto,
-    ui::Ancora,
+    ui::{
+        Ancora,
+        elementos::{Alinhamento, Aparencia, Direcao, Opcao},
+    },
 };
 
 /// Guarda os graus digitados. Converter o quaternion de volta a cada quadro
@@ -679,6 +682,11 @@ pub fn nome_do_tipo(tipo: &Tipo) -> &'static str {
         Tipo::Canvas { .. } => "Canvas",
         Tipo::Imagem { .. } => "Imagem",
         Tipo::Texto { .. } => "Texto",
+        Tipo::Botao { .. } => "Botão",
+        Tipo::Barra { .. } => "Barra deslizante",
+        Tipo::Marcacao { .. } => "Caixa de marcar",
+        Tipo::Lista { .. } => "Lista de opções",
+        Tipo::Grupo { .. } => "Grupo",
     }
 }
 
@@ -868,8 +876,229 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
                 editar_cor(ui, cor);
             });
         }
+        Tipo::Botao {
+            texto,
+            tamanho,
+            ancora,
+            ativo,
+            opcao,
+            aparencia,
+        } => {
+            secao(ui, "Botão", |ui| {
+                ui.add(egui::TextEdit::multiline(texto).desired_rows(1));
+                medidas(ui, tamanho);
+                editar_ancora(ui, ancora);
+                ui.checkbox(ativo, "Ativo");
+                editar_opcao(ui, opcao, Controle::Botao);
+            });
+            editar_aparencia(ui, aparencia, projeto);
+        }
+        Tipo::Barra {
+            tamanho,
+            ancora,
+            valor,
+            minimo,
+            maximo,
+            passo,
+            ativo,
+            opcao,
+            aparencia,
+        } => {
+            secao(ui, "Barra deslizante", |ui| {
+                medidas(ui, tamanho);
+                editar_ancora(ui, ancora);
+                if matches!(opcao, Some(Opcao::Volume | Opcao::VolumeDoGrupo(_))) {
+                    ui.weak("Vai de 0 a 1 e mostra o volume do jogador.");
+                } else {
+                    numero(ui, "Mínimo", minimo);
+                    numero(ui, "Máximo", maximo);
+                    numero(ui, "Valor inicial", valor);
+                }
+                numero(ui, "Passo (0 = livre)", passo);
+                ui.checkbox(ativo, "Ativa");
+                editar_opcao(ui, opcao, Controle::Barra);
+            });
+            editar_aparencia(ui, aparencia, projeto);
+        }
+        Tipo::Marcacao {
+            texto,
+            tamanho,
+            ancora,
+            marcada,
+            ativo,
+            opcao,
+            aparencia,
+        } => {
+            secao(ui, "Caixa de marcar", |ui| {
+                ui.add(egui::TextEdit::singleline(texto));
+                medidas(ui, tamanho);
+                editar_ancora(ui, ancora);
+                if opcao.is_none() {
+                    ui.checkbox(marcada, "Começa marcada");
+                }
+                ui.checkbox(ativo, "Ativa");
+                editar_opcao(ui, opcao, Controle::Marcacao);
+            });
+            editar_aparencia(ui, aparencia, projeto);
+        }
+        Tipo::Lista {
+            opcoes,
+            tamanho,
+            ancora,
+            escolhida,
+            ativo,
+            opcao,
+            aparencia,
+        } => {
+            secao(ui, "Lista de opções", |ui| {
+                if *opcao == Some(Opcao::Resolucao) {
+                    ui.weak("Mostra as resoluções de tela.");
+                } else {
+                    let mut linhas = opcoes.join("\n");
+                    let campo = egui::TextEdit::multiline(&mut linhas).desired_rows(3);
+                    if ui.add(campo).on_hover_text("Uma por linha").changed() {
+                        *opcoes = linhas.split('\n').map(str::to_string).collect();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Começa na");
+                        let ultima = opcoes.len().saturating_sub(1) as u32;
+                        let mut n = (*escolhida).min(ultima) + 1;
+                        ui.add(egui::DragValue::new(&mut n).range(1..=ultima + 1));
+                        *escolhida = n - 1;
+                    });
+                }
+                medidas(ui, tamanho);
+                editar_ancora(ui, ancora);
+                ui.checkbox(ativo, "Ativa");
+                editar_opcao(ui, opcao, Controle::Lista);
+            });
+            editar_aparencia(ui, aparencia, projeto);
+        }
+        Tipo::Grupo {
+            direcao,
+            espacamento,
+            margem,
+            alinhamento,
+            tamanho,
+            tela_inteira,
+            cor,
+            opacidade,
+            ancora,
+        } => {
+            secao(ui, "Grupo", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Direção");
+                    ui.selectable_value(direcao, Direcao::Coluna, "Coluna");
+                    ui.selectable_value(direcao, Direcao::Linha, "Linha");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Alinhamento");
+                    egui::ComboBox::from_id_salt("alinhamento")
+                        .selected_text(alinhamento.nome())
+                        .show_ui(ui, |ui| {
+                            for a in Alinhamento::TODOS {
+                                ui.selectable_value(alinhamento, a, a.nome());
+                            }
+                        });
+                });
+                numero(ui, "Espaçamento", espacamento);
+                numero(ui, "Margem", margem);
+                ui.checkbox(tela_inteira, "Tela inteira");
+                if !*tela_inteira {
+                    medidas(ui, tamanho);
+                    editar_ancora(ui, ancora);
+                }
+                fracao(ui, "Fundo (opacidade)", opacidade);
+                editar_cor(ui, cor);
+                ui.weak("Os filhos diretos entram em fila, na ordem do Z e da Hierarquia.");
+            });
+        }
         Tipo::Camera | Tipo::Vazio => {}
     }
+}
+
+fn medidas(ui: &mut egui::Ui, tamanho: &mut (f32, f32)) {
+    medida(ui, "Largura", &mut tamanho.0);
+    medida(ui, "Altura", &mut tamanho.1);
+}
+
+fn numero(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.label(rotulo);
+        ui.add(egui::DragValue::new(valor).speed(0.1).max_decimals(2));
+    });
+}
+
+/// Onde o editor deixa os nomes das ações do projeto para o Inspetor.
+pub fn id_das_acoes() -> egui::Id {
+    egui::Id::new("acoes_do_projeto")
+}
+
+#[derive(Clone, Copy)]
+enum Controle {
+    Botao,
+    Barra,
+    Marcacao,
+    Lista,
+}
+
+/// Liga o controle a uma opção do jogador, sem script.
+fn editar_opcao(ui: &mut egui::Ui, opcao: &mut Option<Opcao>, controle: Controle) {
+    let possiveis: Vec<Opcao> = match controle {
+        Controle::Botao => {
+            let acoes: Vec<String> = ui.data(|d| d.get_temp(id_das_acoes())).unwrap_or_default();
+            let teclas = acoes.into_iter().map(Opcao::Tecla);
+            teclas.chain((1..=3).map(Opcao::Salvamento)).collect()
+        }
+        Controle::Barra => std::iter::once(Opcao::Volume)
+            .chain(Grupo::TODOS.map(Opcao::VolumeDoGrupo))
+            .collect(),
+        Controle::Marcacao => vec![Opcao::TelaCheia, Opcao::Sincronizacao],
+        Controle::Lista => vec![Opcao::Resolucao],
+    };
+    let nome = |o: &Option<Opcao>| o.as_ref().map_or_else(|| "Nenhuma".into(), Opcao::nome);
+    ui.horizontal(|ui| {
+        ui.label("Opção");
+        egui::ComboBox::from_id_salt("opcao")
+            .selected_text(nome(opcao))
+            .show_ui(ui, |ui| {
+                for possivel in std::iter::once(None).chain(possiveis.into_iter().map(Some)) {
+                    let texto = nome(&possivel);
+                    ui.selectable_value(opcao, possivel, texto);
+                }
+            })
+            .response
+            .on_hover_text("O que este controle muda nas opções do jogador");
+    });
+}
+
+fn editar_aparencia(ui: &mut egui::Ui, a: &mut Aparencia, projeto: &Projeto) {
+    secao(ui, "Aparência", |ui| {
+        for (rotulo, cor) in [
+            ("Normal", &mut a.normal),
+            ("Sobre", &mut a.sobre),
+            ("Apertado", &mut a.apertado),
+            ("Desativado", &mut a.desativado),
+            ("Destaque", &mut a.destaque),
+            ("Texto", &mut a.cor_do_texto),
+        ] {
+            ui.horizontal(|ui| {
+                ui.add_sized([80.0, 18.0], egui::Label::new(rotulo));
+                let mut rgb = [cor.0, cor.1, cor.2];
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    *cor = (rgb[0], rgb[1], rgb[2]);
+                }
+            });
+        }
+        medida(ui, "Fonte", &mut a.fonte);
+        fracao(ui, "Opacidade", &mut a.opacidade);
+        ui.label("Imagem de fundo");
+        let atual = (!a.imagem.is_empty()).then(|| a.imagem.clone());
+        let imagens = projeto.todos(Item::Imagem);
+        if let Some(novo) = escolher(ui, "fundo", atual, imagens, false) {
+            a.imagem = novo.unwrap_or_default();
+        }
+    });
 }
 
 /// Um valor de 0 a 1, estreito o bastante para o painel pequeno.
@@ -899,10 +1128,59 @@ pub fn editar_audio(ui: &mut egui::Ui, audio: &mut Audio, projeto: &Projeto) -> 
     if let Some(novo) = escolher(ui, "audio", atual, projeto.todos(Item::Audio), false) {
         audio.arquivo = novo.unwrap_or_default();
     }
+    ui.horizontal(|ui| {
+        ui.label("Grupo do mixer");
+        egui::ComboBox::from_id_salt("grupo_do_som")
+            .selected_text(audio.grupo.nome())
+            .show_ui(ui, |ui| {
+                for grupo in Grupo::TODOS {
+                    ui.selectable_value(&mut audio.grupo, grupo, grupo.nome());
+                }
+            });
+    });
     ui.add(egui::Slider::new(&mut audio.volume, 0.0..=2.0).text("Volume"));
+    ui.add(egui::Slider::new(&mut audio.tom, crate::audio::TOM).text("Tom"))
+        .on_hover_text("Velocidade e altura do som: 1 é o do arquivo");
     ui.checkbox(&mut audio.ao_iniciar, "Tocar ao iniciar");
     ui.checkbox(&mut audio.repetir, "Repetir");
+    segundos(ui, "Entrada (s)", &mut audio.entrada)
+        .on_hover_text("Tempo para chegar ao volume ao começar");
+    segundos(ui, "Saída (s)", &mut audio.saida).on_hover_text("Tempo para sumir ao parar");
+    ui.checkbox(&mut audio.espacial, "Som 3D")
+        .on_hover_text("Muda com a distância e a direção a partir da câmera");
+    if audio.espacial {
+        distancia(ui, "Distância mínima (m)", &mut audio.distancia_minima)
+            .on_hover_text("Até aqui o volume é o inteiro");
+        distancia(ui, "Distância máxima (m)", &mut audio.distancia_maxima)
+            .on_hover_text("Daqui em diante não se ouve");
+        audio.distancia_maxima = audio.distancia_maxima.max(audio.distancia_minima + 0.01);
+        ui.horizontal(|ui| {
+            ui.label("Queda");
+            ui.selectable_value(&mut audio.queda, Queda::Natural, "Natural");
+            ui.selectable_value(&mut audio.queda, Queda::Linear, "Linear");
+        });
+    }
     inspetor_fisica::botao_remover(ui)
+}
+
+fn segundos(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.label(rotulo);
+        ui.add(egui::DragValue::new(valor).speed(0.05).range(0.0..=60.0))
+    })
+    .inner
+}
+
+fn distancia(ui: &mut egui::Ui, rotulo: &str, valor: &mut f32) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.label(rotulo);
+        ui.add(
+            egui::DragValue::new(valor)
+                .speed(0.1)
+                .range(0.01..=10_000.0),
+        )
+    })
+    .inner
 }
 
 fn editar_luz(ui: &mut egui::Ui, lumens: &mut f32, alcance: &mut f32) {

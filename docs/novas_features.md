@@ -382,12 +382,97 @@ descida e áreas com custo. Descida de beirais não é automática.
 
 ---
 
+## 8. Rumo a uma engine completa
+
+Anotado em 27/12/2026. As fases 1 e 2 estão programadas.
+
+### Objetivo
+
+Cobrir o que quase todo jogo usa em Unity, Unreal ou Godot, para qualquer jogo e
+qualquer pessoa. Ter tudo o que elas têm não é meta realista: são muitos anos de
+equipes grandes.
+
+### Regras para cada item
+
+- Pode ser feito à mão no editor, sem escrever código.
+- A IA faz o mesmo pelo MCP, no mesmo momento em que o item é entregue.
+- Os scripts alcançam o que faz sentido durante o jogo.
+- Projetos e cenas antigos continuam abrindo.
+- A engine dá as peças; mecânicas de um jogo específico ficam fora dela.
+
+### Fase 1: jogo completo
+
+- [x] Botões e menus, com mouse, teclado e controle (foco).
+- [x] Salvar e carregar o progresso.
+- [x] Pausar o jogo (menus continuam andando) e sair.
+- [x] Opções do jogador: volume, resolução, tela cheia e controles.
+- [x] Tela de carregamento na troca de cena.
+
+### Fase 2: áudio
+
+- [x] Mixer com grupos (música, efeitos, voz).
+- [x] Som 3D, que muda com a distância e a direção.
+- [x] Volume, tom e transições por script e por evento.
+
+Os três grupos são fixos. O som 3D é distância e panorama, ouvido da câmera:
+sem HRTF, frente e trás, paredes, reverberação ou Doppler.
+
+### Fase 3: visual
+
+- [ ] Céu (skybox) e neblina.
+- [ ] Ajustes de sombra e de pós-processamento.
+- [ ] Materiais com texturas, editados no editor.
+- [ ] Shaders.
+
+### Fase 4: mundo
+
+- [ ] Terreno.
+- [ ] Pintura de vegetação e objetos.
+- [ ] Fases grandes carregadas aos poucos.
+- [ ] Luz pré-calculada.
+
+### Fase 5: 2D
+
+Os detalhes estão na seção 6.
+
+- [ ] Sprites, tilemaps, física e animação 2D.
+
+### Fase 6: produção
+
+- [ ] Prefab dentro de prefab.
+- [ ] Tradução do jogo para outros idiomas.
+- [ ] Medidor de desempenho.
+- [ ] Importação de mais formatos.
+- [ ] Extensões do editor.
+
+### Fase 7: plataformas e rede
+
+- [ ] Exportar para Windows a partir do Linux.
+- [ ] Web e celular.
+- [ ] Multiplayer.
+
+Consoles exigem contrato e kits dos fabricantes; ficam fora.
+
+### Em paralelo: IA e usuário comum
+
+- [ ] MCP com tudo o que o editor já faz. Hoje faltam, entre outros, o
+  componente Navegação, o objeto preso a osso, as configurações do projeto, a
+  importação de arquivos, gerar colisores e o build.
+- [ ] Tutorial e projetos-modelo.
+- [ ] Programar sem escrever código (como os Blueprints). Hoje há só os eventos
+  com ações prontas.
+
+---
+
 ## Ordem sugerida
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
 2. ~~Publicar versões (índice e pacotes).~~ Feito: GitHub Releases.
 3. ~~MCP, fases 1 a 3.~~ Feito.
-4. **Jogos 2D**.
+4. **Jogo completo** (seção 8, fase 1).
+5. **Áudio, visual e mundo** (fases 2 a 4).
+6. **Jogos 2D** (fase 5, seção 6).
+7. **Produção, plataformas e rede** (fases 6 e 7).
 
 ## A decidir
 

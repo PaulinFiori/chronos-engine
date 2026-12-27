@@ -716,7 +716,7 @@ fn mover(
     mut corpos: ParamSet<(MoveAndSlide, Corpos)>,
     gravidade: Res<Gravity>,
 ) {
-    let Some(dt_real) = passo.0 else {
+    let Some(dt_real) = passo.0.filter(|_| !jogo.pausa_do_jogo) else {
         return;
     };
     let dt = dt_real * jogo.escala_do_tempo;
@@ -877,7 +877,7 @@ fn avancar_fisica(world: &mut World) {
     let Some(dt) = world.resource::<crate::jogo::Passo>().0 else {
         return;
     };
-    if dt <= 0.0 {
+    if dt <= 0.0 || world.resource::<Jogo>().pausa_do_jogo {
         return;
     }
     let escala = world.resource::<Jogo>().escala_do_tempo;

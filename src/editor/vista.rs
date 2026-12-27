@@ -14,6 +14,7 @@ use super::{
     tema,
 };
 use crate::{
+    audio::Audio,
     cena::{Limites, NaCena, Tipo},
     config::ConfigDoProjeto,
     config::Preferencias,
@@ -527,15 +528,25 @@ pub fn desenhar_navegacao(
     }
 }
 
-/// Área com custo, salto e patrulha do que está selecionado.
+/// Área com custo, salto, patrulha e alcance do som 3D do que está selecionado.
 pub fn desenhar_ligacoes(
     mut gizmos: Gizmos<Frente>,
     aba: Res<Aba>,
     selecionado: Res<Selecionado>,
     objetos: Query<(Entity, &Name, &Transform, &Tipo, Option<&Nav>), With<NaCena>>,
+    sons: Query<(Entity, &Transform, &Audio), With<NaCena>>,
 ) {
     if *aba != Aba::Cena {
         return;
+    }
+    for (entidade, transform, audio) in &sons {
+        if !audio.espacial || !selecionado.contem(entidade) {
+            continue;
+        }
+        let onde = Isometry3d::from_translation(transform.translation);
+        let azul = Color::srgb(0.35, 0.7, 1.0);
+        gizmos.sphere(onde, audio.distancia_minima, azul);
+        gizmos.sphere(onde, audio.distancia_maxima, azul.with_alpha(0.45));
     }
     let onde = |nome: &str| {
         objetos

@@ -6,6 +6,7 @@ use bevy_egui::egui;
 
 use super::{seletor, seletor::Alvo, tema};
 use crate::{
+    audio::{Grupo, Volumes},
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
     entrada::{Acao, BOTOES, CONTROLE, Entradas, Marca, TECLAS, completar_com_controle},
@@ -14,6 +15,7 @@ use crate::{
     mcp::Mcp,
     navegacao::ConfigDaNavegacao,
     projeto::{Item, Projeto},
+    ui::carregamento::Carregamento,
 };
 
 #[derive(Default)]
@@ -110,7 +112,10 @@ Jogo
 
 Áudio
   Ponha o .ogg no projeto (Assets > Importar) e adicione uma Fonte de áudio.
-  Nos scripts: obj.tocar_som = true e obj.parar_som = true.
+  Na Fonte de áudio: grupo do mixer, volume, tom, entrada, saída e Som 3D.
+  O mixer fica em Arquivo > Configurações do projeto.
+  Nos scripts: obj.tocar_som, obj.parar_som, volume_do_som, tom_do_som e
+  volume_do_grupo. Sem script, use as ações da aba Eventos.
 
 Build
   Arquivo > Build do jogo gera uma pasta com o executável e os assets.
@@ -385,6 +390,10 @@ pub fn desenhar(
                             ui.end_row();
                         });
                         tema::linha(ui);
+                        mixer(ui, &mut c.mixer);
+                        tema::linha(ui);
+                        carregamento(ui, &mut c.carregamento, projeto);
+                        tema::linha(ui);
                         navegacao(ui, &mut c.navegacao);
                         tema::linha(ui);
                         scripts_globais(ui, &mut c.scripts_globais, projeto);
@@ -534,6 +543,50 @@ fn acesso_para_ias(
     }
     tema::linha(ui);
     ui.button("Fechar").clicked()
+}
+
+/// A tela mostrada enquanto a cena nova carrega.
+/// O equilíbrio entre os grupos de som; o jogador tem o volume dele por cima.
+fn mixer(ui: &mut egui::Ui, volumes: &mut Volumes) {
+    ui.label(tema::titulo("Mixer de áudio"));
+    ui.weak("Volume de cada grupo no jogo. A Fonte de áudio escolhe o grupo.");
+    for grupo in Grupo::TODOS {
+        let volume = volumes.de_mut(grupo);
+        ui.add(egui::Slider::new(volume, 0.0..=1.0).text(grupo.nome()));
+    }
+}
+
+fn carregamento(ui: &mut egui::Ui, c: &mut Carregamento, projeto: &Projeto) {
+    ui.label(tema::titulo("Tela de carregamento"));
+    ui.checkbox(&mut c.ligada, "Mostrar na troca de cena");
+    if !c.ligada {
+        return;
+    }
+    egui::Grid::new("carregamento")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Texto");
+            ui.text_edit_singleline(&mut c.texto);
+            ui.end_row();
+            ui.label("Cor");
+            super::inspetor::editar_cor(ui, &mut c.cor);
+            ui.end_row();
+            ui.label("Imagem");
+            let atual = (!c.imagem.is_empty()).then(|| c.imagem.clone());
+            let imagens = projeto.todos(Item::Imagem);
+            if let Some(nova) = super::inspetor::escolher(ui, "carregamento", atual, imagens, false)
+            {
+                c.imagem = nova.unwrap_or_default();
+            }
+            ui.end_row();
+            ui.label("Tempo mínimo (s)");
+            ui.add(
+                egui::DragValue::new(&mut c.minimo)
+                    .speed(0.05)
+                    .range(0.0..=10.0),
+            );
+            ui.end_row();
+        });
 }
 
 /// Scripts sem objeto, na ordem em que rodam.

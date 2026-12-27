@@ -1,0 +1,570 @@
+//! Os controles da interface no jogo: mouse, teclado e controle, com um foco
+//! que anda pelas direções.
+
+use std::collections::HashMap;
+
+use bevy::{ecs::system::SystemParam, input::InputSystems, prelude::*, window::PrimaryWindow};
+
+use super::{Caixa, Desenhados, Estado, elementos::Opcao, estado_do_controle};
+use crate::{
+    cena::{NaCena, Tipo},
+    config::ConfigDoProjeto,
+    entrada::Entradas,
+    fisica::Mundo,
+    jogo::{Jogo, Modo},
+    opcoes::{Ajuste, Opcoes},
+    scripts::{Interacao, Pedido, Scripts},
+};
+
+/// Segundos segurando uma direção antes de repetir, e entre as repetições.
+const ESPERA: f32 = 0.45;
+const REPETICAO: f32 = 0.09;
+
+#[derive(Resource, Default)]
+pub struct Menus {
+    /// O controle escolhido.
+    pub foco: Option<Entity>,
+    /// O que está debaixo do mouse.
+    pub sobre: Option<Entity>,
+    /// O que está sendo apertado.
+    pub apertado: Option<Entity>,
+    /// O botão que espera a tecla nova.
+    pub capturando: Option<Entity>,
+    /// O foco veio do teclado ou do controle: aparece o contorno.
+    pub mostrar_foco: bool,
+    mouse: Option<Vec2>,
+    /// As próprias entradas, um quadro de tela por vez.
+    entradas: Entradas,
+    segurando: f32,
+}
+
+impl Menus {
+    fn soltar_tudo(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Um controle na tela.
+#[derive(Clone)]
+struct Item {
+    caixa: Caixa,
+    estado: Estado,
+    tipo: Tipo,
+}
+
+impl Item {
+    fn centro(&self) -> Vec2 {
+        self.caixa.na_vista(Vec2::splat(0.5))
+    }
+}
+
+/// O próximo na direção: o mais perto, contando dobrado o desvio para o lado.
+/// Sem nenhum, dá a volta.
+fn vizinho(itens: &[(Entity, Vec2)], atual: Entity, direcao: Vec2) -> Option<Entity> {
+    let de = itens.iter().find(|i| i.0 == atual)?.1;
+    let medir = |para: Vec2| {
+        let d = para - de;
+        let adiante = d.dot(direcao);
+        let lado = d.perp_dot(direcao).abs();
+        (adiante, lado)
+    };
+    let outros = || itens.iter().filter(|i| i.0 != atual);
+    outros()
+        .filter_map(|i| {
+            let (adiante, lado) = medir(i.1);
+            (adiante > 1.0).then_some((adiante + lado * 2.0, i.0))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .or_else(|| {
+            // O que está mais longe no sentido contrário.
+            outros()
+                .filter_map(|i| {
+                    let (adiante, lado) = medir(i.1);
+                    (adiante < -1.0).then_some((adiante + lado * 2.0, i.0))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        })
+        .map(|(_, e)| e)
+}
+
+/// Onde começa o foco: o de cima, depois o da esquerda.
+fn primeiro(itens: &[(Entity, Vec2)]) -> Option<Entity> {
+    itens
+        .iter()
+        .min_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)))
+        .map(|i| i.0)
+}
+
+/// O valor da barra com o mouse em `x`, já no passo dela.
+fn valor_em(item: &Item, p: Vec2) -> f32 {
+    let e = &item.estado;
+    let esquerda = item.caixa.na_vista(Vec2::new(0.0, 0.5));
+    let direita = item.caixa.na_vista(Vec2::new(1.0, 0.5));
+    let eixo = direita - esquerda;
+    let fracao = ((p - esquerda).dot(eixo) / eixo.length_squared().max(0.001)).clamp(0.0, 1.0);
+    encaixar(e, e.minimo + (e.maximo - e.minimo) * fracao)
+}
+
+fn encaixar(e: &Estado, valor: f32) -> f32 {
+    let (a, b) = (e.minimo.min(e.maximo), e.minimo.max(e.maximo));
+    let valor = if e.passo > 0.0 {
+        e.minimo + ((valor - e.minimo) / e.passo).round() * e.passo
+    } else {
+        valor
+    };
+    ((valor * 1000.0).round() / 1000.0).clamp(a, b)
+}
+
+/// Guarda o valor novo, avisa a opção ligada e emite o evento.
+struct Mudancas<'a> {
+    mundo: &'a mut Mundo,
+    opcoes: &'a mut Opcoes,
+    config: &'a ConfigDoProjeto,
+    scripts: &'a Scripts,
+}
+
+impl Mudancas<'_> {
+    fn guardar(&mut self, dono: Entity, chave: &str, valor: rhai::Dynamic) {
+        let estado = self.mundo.estados.entry(dono).or_default();
+        estado.variaveis.insert(chave.into(), valor);
+    }
+
+    fn mudou(&mut self, dono: Entity, chave: &str, valor: rhai::Dynamic) {
+        self.guardar(dono, chave, valor.clone());
+        self.scripts
+            .pedir(Pedido::Interface(dono, Interacao::Mudou(valor)));
+    }
+
+    fn barra(&mut self, item: &Item, valor: f32) {
+        if (valor - item.estado.valor).abs() < 1e-6 {
+            return;
+        }
+        match &item.tipo {
+            Tipo::Barra {
+                opcao: Some(Opcao::Volume),
+                ..
+            } => self.opcoes.ajustar(Ajuste::Volume(valor), self.config),
+            Tipo::Barra {
+                opcao: Some(Opcao::VolumeDoGrupo(grupo)),
+                ..
+            } => self
+                .opcoes
+                .ajustar(Ajuste::VolumeDoGrupo(*grupo, valor), self.config),
+            _ => {}
+        }
+        let numero = rhai::Dynamic::from_float(f64::from(valor));
+        self.mudou(item.caixa.entidade, "valor", numero);
+    }
+
+    fn lista(&mut self, item: &Item, passo: isize) {
+        let total = item.estado.opcoes.len() as isize;
+        if total == 0 {
+            return;
+        }
+        let nova = (item.estado.escolhida as isize + passo).rem_euclid(total) as usize;
+        if matches!(
+            item.tipo,
+            Tipo::Lista {
+                opcao: Some(Opcao::Resolucao),
+                ..
+            }
+        ) && let Some(&(l, a)) = self.opcoes.resolucoes().get(nova)
+        {
+            self.opcoes.ajustar(Ajuste::Resolucao(l, a), self.config);
+        }
+        self.mudou(item.caixa.entidade, "escolhida", (nova as i64).into());
+    }
+
+    /// Um clique (ou Enter, ou o botão A). Devolve se é para capturar a tecla.
+    fn ativar(&mut self, item: &Item, passo: isize) -> bool {
+        match &item.tipo {
+            Tipo::Botao { opcao, .. } => {
+                self.scripts
+                    .pedir(Pedido::Interface(item.caixa.entidade, Interacao::Clique));
+                return matches!(opcao, Some(Opcao::Tecla(_)));
+            }
+            Tipo::Marcacao { opcao, .. } => {
+                let nova = !item.estado.marcada;
+                match opcao {
+                    Some(Opcao::TelaCheia) => {
+                        self.opcoes.ajustar(Ajuste::TelaCheia(nova), self.config)
+                    }
+                    Some(Opcao::Sincronizacao) => self
+                        .opcoes
+                        .ajustar(Ajuste::Sincronizacao(nova), self.config),
+                    _ => {}
+                }
+                self.mudou(item.caixa.entidade, "marcada", nova.into());
+            }
+            Tipo::Lista { .. } => self.lista(item, passo),
+            _ => {}
+        }
+        false
+    }
+}
+
+/// `CHRONOS_CLICAR=Jogar,Voltar` clica nesses objetos, um a cada meio segundo,
+/// para conferir na tela sem o mouse.
+fn clique_pedido(quadro: u32) -> Option<String> {
+    let pedidos = std::env::var("CHRONOS_CLICAR").ok()?;
+    let vez = quadro.checked_sub(50)?;
+    if vez % 25 != 0 {
+        return None;
+    }
+    pedidos
+        .split(',')
+        .nth((vez / 25) as usize)
+        .map(str::to_string)
+}
+
+/// O que o jogador tem na mão.
+#[derive(SystemParam)]
+struct Aparelhos<'w, 's> {
+    teclado: Option<Res<'w, ButtonInput<KeyCode>>>,
+    botoes: Option<Res<'w, ButtonInput<MouseButton>>>,
+    controles: Query<'w, 's, (Entity, &'static Gamepad, Option<&'static Name>)>,
+    janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn usar(
+    mut menus: ResMut<Menus>,
+    jogo: Res<Jogo>,
+    desenhados: Res<Desenhados>,
+    nos: Query<(&ComputedNode, &UiGlobalTransform)>,
+    objetos: Query<(Entity, &Tipo, &Name), With<NaCena>>,
+    cameras: Query<&Camera, With<NaCena>>,
+    aparelhos: Aparelhos,
+    tempo: Res<Time>,
+    config: Option<Res<ConfigDoProjeto>>,
+    scripts: Res<Scripts>,
+    mut mundo: ResMut<Mundo>,
+    mut opcoes: ResMut<Opcoes>,
+    mut do_jogo: Option<ResMut<Entradas>>,
+    mut quadro: Local<u32>,
+) {
+    if !jogo.rodando() {
+        menus.soltar_tudo();
+        *quadro = 0;
+        return;
+    }
+    if jogo.modo == Modo::Pausado || jogo.carregando {
+        menus.soltar_tudo();
+        return;
+    }
+    *quadro += 1;
+    let padrao = ConfigDoProjeto::default();
+    let config = config.as_deref().unwrap_or(&padrao);
+    let Aparelhos {
+        teclado,
+        botoes,
+        controles,
+        janela,
+    } = aparelhos;
+    let janela = janela.iter().next();
+    let em_foco = janela.is_none_or(|j| j.focused);
+    let travado = jogo.trava.travada();
+    let mouse_vale = jogo.mouse_livre && !travado;
+    menus.entradas.juntar(
+        teclado.as_deref().filter(|_| jogo.teclado_livre),
+        botoes.as_deref().filter(|_| mouse_vale),
+        controles
+            .iter()
+            .filter(|_| em_foco)
+            .map(|(e, c, n)| (e, c, n.map_or("", Name::as_str))),
+        config.zona_morta,
+    );
+    if menus.entradas.conectado {
+        opcoes.marca = menus.entradas.marca;
+    }
+
+    let tipos: HashMap<Entity, &Tipo> = objetos.iter().map(|o| (o.0, o.1)).collect();
+    let caixas = desenhados.caixas(&nos);
+    let itens: Vec<Item> = caixas
+        .iter()
+        .filter_map(|caixa| {
+            let tipo = *tipos.get(&caixa.entidade)?;
+            tipo.e_clicavel().then(|| Item {
+                caixa: *caixa,
+                estado: estado_do_controle(
+                    tipo,
+                    mundo.estados.get(&caixa.entidade).map(|e| &e.variaveis),
+                    Some(&opcoes),
+                ),
+                tipo: tipo.clone(),
+            })
+        })
+        .collect();
+    let ativos: Vec<(Entity, Vec2)> = itens
+        .iter()
+        .filter(|i| i.estado.ativo)
+        .map(|i| (i.caixa.entidade, i.centro()))
+        .collect();
+    let item = |e: Entity| {
+        itens
+            .iter()
+            .find(|i| i.caixa.entidade == e && i.estado.ativo)
+    };
+
+    // Um controle ligado a uma opção mostra ao script o que ela vale.
+    for i in &itens {
+        let chave_e_valor = match &i.tipo {
+            Tipo::Barra { opcao: Some(_), .. } => Some((
+                "valor",
+                rhai::Dynamic::from_float(f64::from(i.estado.valor)),
+            )),
+            Tipo::Marcacao { opcao: Some(_), .. } => Some(("marcada", i.estado.marcada.into())),
+            Tipo::Lista { opcao: Some(_), .. } => {
+                Some(("escolhida", (i.estado.escolhida as i64).into()))
+            }
+            _ => None,
+        };
+        if let Some((chave, valor)) = chave_e_valor {
+            let estado = mundo.estados.entry(i.caixa.entidade).or_default();
+            estado.variaveis.insert(chave.into(), valor);
+        }
+    }
+
+    // O foco que sumiu (tela fechada, controle desativado) passa adiante.
+    let mut capturando = menus.capturando;
+    if capturando.is_some_and(|e| item(e).is_none()) {
+        capturando = None;
+    }
+    menus.capturando = capturando;
+    let perdeu = menus.foco.is_some_and(|e| item(e).is_none());
+    if perdeu {
+        menus.foco = menus.mostrar_foco.then(|| primeiro(&ativos)).flatten();
+    }
+    // Com o jogo pausado e um controle na mão, o menu já vem com o foco.
+    if menus.foco.is_none() && jogo.pausa_do_jogo && menus.entradas.conectado {
+        menus.foco = primeiro(&ativos);
+        menus.mostrar_foco = menus.foco.is_some();
+    }
+
+    let mut mudancas = Mudancas {
+        mundo: &mut mundo,
+        opcoes: &mut opcoes,
+        config,
+        scripts: &scripts,
+    };
+    let mut engolir: Vec<String> = Vec::new();
+
+    if let Some(nome) = clique_pedido(*quadro) {
+        let achado = objetos.iter().find(|o| o.2.as_str() == nome);
+        match achado.and_then(|o| item(o.0)) {
+            Some(i) => {
+                if mudancas.ativar(i, 1) {
+                    menus.capturando = Some(i.caixa.entidade);
+                }
+                menus.foco = Some(i.caixa.entidade);
+                menus.mostrar_foco = true;
+            }
+            None => warn!("CHRONOS_CLICAR: \"{nome}\" não está na tela"),
+        }
+    } else if let Some(e) = menus.capturando {
+        // Esc desiste; qualquer outra entrada vira a da ação.
+        if menus.entradas.apertou("esc") {
+            menus.capturando = None;
+            engolir.push("esc".into());
+        } else if let Some(entrada) = menus.entradas.apertada_agora(false) {
+            if let Some(Tipo::Botao {
+                opcao: Some(Opcao::Tecla(acao)),
+                ..
+            }) = tipos.get(&e)
+            {
+                let ajuste = Ajuste::Tecla(acao.clone(), entrada.clone());
+                mudancas.opcoes.ajustar(ajuste, config);
+            }
+            menus.capturando = None;
+            engolir.push(entrada);
+        }
+    } else {
+        let mouse = janela.and_then(Window::cursor_position).map(|p| {
+            let canto = cameras
+                .iter()
+                .find_map(Camera::logical_viewport_rect)
+                .map_or(Vec2::ZERO, |r| r.min);
+            p - canto
+        });
+        let mouse = mouse.filter(|_| mouse_vale);
+        // O que está na frente sob o ponteiro: texto e grupo sem fundo não tapam.
+        let sob = mouse.and_then(|p| {
+            caixas
+                .iter()
+                .rev()
+                .find(|c| {
+                    let tapa = match tipos.get(&c.entidade) {
+                        Some(Tipo::Texto { .. }) | None => false,
+                        Some(Tipo::Grupo { opacidade, .. }) => *opacidade > 0.0,
+                        Some(_) => true,
+                    };
+                    tapa && c.contem(p)
+                })
+                .map(|c| c.entidade)
+        });
+        let mexeu = mouse != menus.mouse;
+        menus.mouse = mouse;
+        menus.sobre = sob.filter(|&e| item(e).is_some());
+        if mexeu {
+            match menus.sobre {
+                Some(e) => {
+                    menus.foco = Some(e);
+                    menus.mostrar_foco = false;
+                }
+                None if !menus.mostrar_foco => menus.foco = None,
+                None => {}
+            }
+        }
+        if menus.entradas.apertou("mouse_esquerdo") {
+            menus.apertado = menus.sobre;
+            if sob.is_some() {
+                engolir.push("mouse_esquerdo".into());
+            }
+        }
+        if let Some(e) = menus.apertado {
+            let barra = item(e).filter(|i| matches!(i.tipo, Tipo::Barra { .. }));
+            if let (Some(i), Some(p)) = (barra, mouse) {
+                mudancas.barra(i, valor_em(i, p));
+            }
+            if !menus.entradas.segurada("mouse_esquerdo") {
+                // Vale se soltou em cima do mesmo.
+                if menus.sobre == Some(e)
+                    && let Some(i) = item(e)
+                {
+                    // Na lista, a ponta esquerda volta.
+                    let volta = mouse.is_some_and(|p| {
+                        let meio = i.centro();
+                        matches!(i.tipo, Tipo::Lista { .. }) && p.x < meio.x
+                    });
+                    if mudancas.ativar(i, if volta { -1 } else { 1 }) {
+                        menus.capturando = Some(e);
+                    }
+                }
+                menus.apertado = None;
+            }
+        }
+
+        let direcoes = [
+            (["cima", "controle_cima", "lstick_cima"], Vec2::NEG_Y),
+            (["baixo", "controle_baixo", "lstick_baixo"], Vec2::Y),
+            (
+                ["esquerda", "controle_esquerda", "lstick_esquerda"],
+                Vec2::NEG_X,
+            ),
+            (["direita", "controle_direita", "lstick_direita"], Vec2::X),
+        ];
+        let segurada = direcoes
+            .iter()
+            .find(|d| d.0.iter().any(|n| menus.entradas.segurada(n)));
+        let mut repetiu = false;
+        if segurada.is_some() {
+            menus.segurando += tempo.delta_secs();
+            if menus.segurando > ESPERA {
+                menus.segurando -= REPETICAO;
+                repetiu = true;
+            }
+        } else {
+            menus.segurando = 0.0;
+        }
+        let apertada = direcoes
+            .iter()
+            .find(|d| d.0.iter().any(|n| menus.entradas.apertou(n)));
+        let direcao = apertada.or(segurada.filter(|_| repetiu)).map(|d| d.1);
+        let tab = menus.entradas.apertou("tab");
+        if (direcao.is_some() || tab) && !ativos.is_empty() {
+            match menus.foco.and_then(item) {
+                None => menus.foco = primeiro(&ativos),
+                Some(i) if tab => {
+                    let atual = ativos.iter().position(|a| a.0 == i.caixa.entidade);
+                    let proximo = atual.map_or(0, |n| (n + 1) % ativos.len());
+                    menus.foco = Some(ativos[proximo].0);
+                }
+                Some(i) => {
+                    let direcao = direcao.unwrap_or_default();
+                    let lado = direcao.x as isize;
+                    match i.tipo {
+                        Tipo::Barra { .. } if lado != 0 => {
+                            let e = &i.estado;
+                            let passo = if e.passo > 0.0 {
+                                e.passo
+                            } else {
+                                (e.maximo - e.minimo) / 20.0
+                            };
+                            mudancas.barra(i, encaixar(e, e.valor + passo * lado as f32));
+                        }
+                        Tipo::Lista { .. } if lado != 0 => mudancas.lista(i, lado),
+                        _ => {
+                            if let Some(novo) = vizinho(&ativos, i.caixa.entidade, direcao) {
+                                menus.foco = Some(novo);
+                            }
+                        }
+                    }
+                }
+            }
+            menus.mostrar_foco = true;
+        }
+        for tecla in ["enter", "espaco", "controle_a"] {
+            if menus.entradas.apertou(tecla)
+                && let Some(i) = menus.foco.and_then(item)
+            {
+                if mudancas.ativar(i, 1) {
+                    menus.capturando = Some(i.caixa.entidade);
+                }
+                engolir.push(tecla.into());
+                break;
+            }
+        }
+    }
+    // O que a interface usou não chega aos scripts nem vira ação.
+    if let Some(entradas) = &mut do_jogo {
+        for nome in engolir {
+            entradas.engolir(&nome);
+        }
+    }
+    menus.entradas.consumir();
+}
+
+pub struct InteracaoPlugin;
+
+impl Plugin for InteracaoPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Menus>().add_systems(
+            PreUpdate,
+            usar.after(InputSystems).after(crate::jogo::juntar_entradas),
+        );
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn o_foco_anda_pelas_direcoes_e_da_a_volta() {
+        let e = |i| Entity::from_raw_u32(i).unwrap();
+        // Dois em coluna e um ao lado do primeiro.
+        let itens = [
+            (e(1), Vec2::new(0.0, 0.0)),
+            (e(2), Vec2::new(0.0, 100.0)),
+            (e(3), Vec2::new(200.0, 0.0)),
+        ];
+        assert_eq!(primeiro(&itens), Some(e(1)));
+        assert_eq!(vizinho(&itens, e(1), Vec2::Y), Some(e(2)));
+        assert_eq!(vizinho(&itens, e(1), Vec2::X), Some(e(3)));
+        assert_eq!(vizinho(&itens, e(2), Vec2::Y), Some(e(1)), "dá a volta");
+        assert_eq!(vizinho(&itens, e(3), Vec2::X), Some(e(1)));
+    }
+
+    #[test]
+    fn a_barra_respeita_o_passo_e_os_limites() {
+        let estado = Estado {
+            minimo: 0.0,
+            maximo: 10.0,
+            passo: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(encaixar(&estado, 4.9), 4.0);
+        assert_eq!(encaixar(&estado, 99.0), 10.0);
+        assert_eq!(encaixar(&estado, -3.0), 0.0);
+    }
+}

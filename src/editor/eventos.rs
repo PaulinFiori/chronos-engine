@@ -8,6 +8,7 @@ use super::{Objetos, tema};
 use crate::{
     acoes::{self, AcaoPronta},
     animacao::Clipes,
+    audio::Grupo,
     cena::Tipo,
     config::ConfigDoProjeto,
     logica::{Ligacao, Logica, Valor},
@@ -142,6 +143,13 @@ impl Painel {
         }
         eventos.extend(config.eventos.iter().map(|e| (e.clone(), e.clone())));
         eventos.extend(DA_ENGINE.map(|(e, n)| (e.to_string(), n.to_string())));
+        match objeto.4 {
+            Tipo::Botao { .. } => eventos.push(("ao_clicar".into(), "Clicado".into())),
+            Tipo::Barra { .. } | Tipo::Marcacao { .. } | Tipo::Lista { .. } => {
+                eventos.push(("ao_mudar".into(), "Valor mudou".into()));
+            }
+            _ => {}
+        }
         if matches!(objeto.4, Tipo::Modelo { .. }) || objeto.12.is_some() {
             for evento in objeto.12.iter().flat_map(|a| a.eventos()) {
                 eventos.push((evento.clone(), format!("Animação: {evento}")));
@@ -599,6 +607,40 @@ fn parametros(ui: &mut egui::Ui, r: &mut Rascunho, listas: &Listas) {
             });
             ui.end_row();
         }
+        AcaoPronta::EntrarSom(segundos) | AcaoPronta::SairSom(segundos) => {
+            duracao(ui, segundos);
+        }
+        AcaoPronta::VolumeDoSom { volume, segundos } => {
+            ui.label("Volume");
+            ui.add(egui::Slider::new(volume, 0.0..=2.0));
+            ui.end_row();
+            duracao(ui, segundos);
+        }
+        AcaoPronta::TomDoSom { tom, segundos } => {
+            ui.label("Tom");
+            ui.add(egui::Slider::new(tom, crate::audio::TOM));
+            ui.end_row();
+            duracao(ui, segundos);
+        }
+        AcaoPronta::VolumeDoGrupo {
+            grupo,
+            volume,
+            segundos,
+        } => {
+            ui.label("Grupo");
+            egui::ComboBox::from_id_salt("grupo_da_acao")
+                .selected_text(grupo.nome())
+                .show_ui(ui, |ui| {
+                    for opcao in Grupo::TODOS {
+                        ui.selectable_value(grupo, opcao, opcao.nome());
+                    }
+                });
+            ui.end_row();
+            ui.label("Volume");
+            ui.add(egui::Slider::new(volume, 0.0..=1.0));
+            ui.end_row();
+            duracao(ui, segundos);
+        }
         AcaoPronta::Vibrar { forca, segundos } => {
             ui.label("Força");
             ui.add(egui::Slider::new(forca, 0.0..=1.0));
@@ -613,6 +655,13 @@ fn parametros(ui: &mut egui::Ui, r: &mut Rascunho, listas: &Listas) {
         }
         _ => {}
     }
+}
+
+/// Em quanto tempo a mudança de som acontece.
+fn duracao(ui: &mut egui::Ui, segundos: &mut f32) {
+    ui.label("Transição (s)");
+    ui.add(egui::DragValue::new(segundos).speed(0.05).range(0.0..=60.0));
+    ui.end_row();
 }
 
 #[cfg(test)]

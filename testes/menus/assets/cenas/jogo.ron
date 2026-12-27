@@ -1,0 +1,398 @@
+(
+    objetos: [
+        (
+            nome: "Camera",
+            posicao: (0.0, 9.0, 17.0),
+            rotacao: (-27.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Camera,
+        ),
+        (
+            nome: "Sol",
+            posicao: (0.0, 1.0, 0.0),
+            rotacao: (-55.0, 30.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Sol(
+                lux: 10000.0,
+            ),
+        ),
+        (
+            nome: "Chao",
+            posicao: (0.0, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Plano(
+                tamanho: 30.0,
+                cor: (90, 110, 90),
+            ),
+            fisica: Some((
+                colisores: [
+                    (
+                        forma: Caixa(
+                            tamanho: (30.0, 0.2, 30.0),
+                        ),
+                        centro: (0.0, -0.1, 0.0),
+                        gatilho: false,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Muro",
+            posicao: (6.0, 0.75, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Caixa(
+                tamanho: (0.5, 1.5, 3.0),
+                cor: (120, 120, 130),
+            ),
+            fisica: Some((
+                colisores: [
+                    (
+                        forma: Caixa(
+                            tamanho: (0.5, 1.5, 3.0),
+                        ),
+                        centro: (0.0, 0.0, 0.0),
+                        gatilho: false,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Bola",
+            posicao: (-4.0, 0.5, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Esfera(
+                raio: 0.5,
+                cor: (230, 200, 60),
+            ),
+            fisica: Some((
+                corpo: Some((
+                    tipo: Dinamico,
+                    massa: 1.0,
+                    arrasto: 0.0,
+                    arrasto_angular: 0.05,
+                    gravidade: 1.0,
+                    deteccao_continua: false,
+                    travar_posicao: (false, false, false),
+                    travar_rotacao: (false, false, false),
+                    velocidade_inicial: (0.0, 0.0, 0.0),
+                )),
+                colisores: [
+                    (
+                        forma: Esfera(
+                            raio: 0.5,
+                        ),
+                        centro: (0.0, 0.0, 0.0),
+                        gatilho: false,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+                forca: Some((
+                    forca: (1.2, 0.0, 0.0),
+                    torque: (0.0, 0.0, 0.0),
+                )),
+            )),
+            logica: Some((
+                salva: (
+                    posicao: true,
+                    variaveis: false,
+                    visivel: false,
+                ),
+            )),
+        ),
+        (
+            nome: "Moeda",
+            posicao: (1.0, 0.5, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Caixa(
+                tamanho: (0.4, 0.8, 0.4),
+                cor: (80, 200, 255),
+            ),
+            fisica: Some((
+                colisores: [
+                    (
+                        forma: Caixa(
+                            tamanho: (0.4, 0.8, 0.4),
+                        ),
+                        centro: (0.0, 0.0, 0.0),
+                        gatilho: true,
+                        atrito: 0.6,
+                        elasticidade: 0.0,
+                        camada: 0,
+                        colide_com: 255,
+                    ),
+                ],
+            )),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_entrar_gatilho",
+                        acao: Some(Esconder),
+                    ),
+                ],
+                salva: (
+                    posicao: false,
+                    variaveis: false,
+                    visivel: true,
+                ),
+            )),
+        ),
+        (
+            nome: "Faisca",
+            posicao: (0.0, 2.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Vazio,
+            particulas: Some((
+                emitindo: false,
+                por_segundo: 20.0,
+                rajada: 60,
+                ao_iniciar: false,
+                maximo: 200,
+                destruir_ao_acabar: false,
+                vida: (0.4, 0.8),
+                velocidade: (1.0, 2.0),
+                direcao: (0.0, 1.0, 0.0),
+                abertura: 25.0,
+                raio: 0.0,
+                centro: (0.0, 0.0, 0.0),
+                gravidade: 0.0,
+                arrasto: 0.0,
+                forma: Ponto,
+                tamanho: (0.1, 0.02),
+                cor: (255, 200, 80, 255),
+                cor_final: (255, 80, 20, 0),
+                brilho: 1.5,
+                aditivo: true,
+                no_mundo: true,
+                tempo_real: false,
+            )),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_apertar:pular",
+                        acao: Some(Rajada(None)),
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Tela",
+            posicao: (0.0, 0.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Canvas(
+                largura: 1280.0,
+                altura: 720.0,
+            ),
+        ),
+        (
+            nome: "Barra",
+            pai: Some(7),
+            posicao: (0.0, -16.0, 0.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Grupo(
+                direcao: Linha,
+                espacamento: 16.0,
+                margem: 0.0,
+                alinhamento: Centro,
+                tamanho: (1240.0, 60.0),
+                tela_inteira: false,
+                cor: (0, 0, 0),
+                opacidade: 0.0,
+                ancora: Alto,
+            ),
+        ),
+        (
+            nome: "Pausar",
+            pai: Some(8),
+            posicao: (0.0, 0.0, 16.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Botao(
+                texto: "Pausar",
+                tamanho: (160.0, 44.0),
+                ancora: Centro,
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_clicar",
+                        acao: Some(Pausar),
+                    ),
+                    (
+                        evento: "ao_clicar",
+                        alvo: "Menu de pausa",
+                        acao: Some(Mostrar),
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Menu de pausa",
+            pai: Some(7),
+            posicao: (0.0, 0.0, 1000.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Grupo(
+                direcao: Coluna,
+                espacamento: 10.0,
+                margem: 0.0,
+                alinhamento: Centro,
+                tamanho: (0.0, 0.0),
+                tela_inteira: true,
+                cor: (14, 16, 26),
+                opacidade: 0.8,
+                ancora: Centro,
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_apertar:pausa",
+                        acao: Some(Pausar),
+                    ),
+                    (
+                        evento: "ao_apertar:pausa",
+                        acao: Some(Mostrar),
+                    ),
+                ],
+                oculto: true,
+            )),
+        ),
+        (
+            nome: "Titulo",
+            pai: Some(10),
+            posicao: (0.0, 0.0, 17.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Texto(
+                texto: "Pausado",
+                tamanho: 52.0,
+                cor: (255, 255, 255),
+                opacidade: 1.0,
+                ancora: Centro,
+            ),
+        ),
+        (
+            nome: "Continuar",
+            pai: Some(10),
+            posicao: (0.0, 0.0, 18.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Botao(
+                texto: "Continuar",
+                tamanho: (380.0, 48.0),
+                ancora: Centro,
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_clicar",
+                        acao: Some(Continuar),
+                    ),
+                    (
+                        evento: "ao_clicar",
+                        alvo: "Menu de pausa",
+                        acao: Some(Esconder),
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Salvar",
+            pai: Some(10),
+            posicao: (0.0, 0.0, 19.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Botao(
+                texto: "Salvar",
+                tamanho: (380.0, 48.0),
+                ancora: Centro,
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_clicar",
+                        acao: Some(SalvarJogo(1)),
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Carregar",
+            pai: Some(10),
+            posicao: (0.0, 0.0, 20.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Botao(
+                texto: "Carregar",
+                tamanho: (380.0, 48.0),
+                ancora: Centro,
+                opcao: Some(Salvamento(1)),
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_clicar",
+                        acao: Some(CarregarJogo(1)),
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Menu",
+            pai: Some(10),
+            posicao: (0.0, 0.0, 21.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Botao(
+                texto: "Menu principal",
+                tamanho: (380.0, 48.0),
+                ancora: Centro,
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_clicar",
+                        acao: Some(TrocarCena("cenas/menu.ron")),
+                    ),
+                ],
+            )),
+        ),
+        (
+            nome: "Sair",
+            pai: Some(10),
+            posicao: (0.0, 0.0, 22.0),
+            rotacao: (0.0, 0.0, 0.0),
+            escala: (1.0, 1.0, 1.0),
+            tipo: Botao(
+                texto: "Sair",
+                tamanho: (380.0, 48.0),
+                ancora: Centro,
+            ),
+            logica: Some((
+                eventos: [
+                    (
+                        evento: "ao_clicar",
+                        acao: Some(Sair),
+                    ),
+                ],
+            )),
+        ),
+    ],
+)

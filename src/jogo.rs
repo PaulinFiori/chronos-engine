@@ -12,17 +12,23 @@ use rhai::Dynamic;
 use crate::{
     acoes::{self, Disparo},
     animacao::{self, Animados, Aviso, Clipes, Tocadores},
-    cena::{self, Instantaneo, NaCena, PedidoDeCena, Tipo, UsaScripts},
+    audio::{self, AjusteDoSom, Mesa},
+    cena::{self, ArquivoDaCena, Instantaneo, NaCena, PedidoDeCena, Tipo, UsaScripts},
     config::ConfigDoProjeto,
     console::Console,
     cursor::Trava,
     entrada::{Entradas, MouseAcumulado, juntar_mouse},
     fisica::{Mundo, alvos_do_raio},
     logica::Logica,
+    opcoes::Opcoes,
     parentesco::Pai,
     particulas::Emissores,
     projeto::Projeto,
-    scripts::{Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Pedido, Scripts, para_dynamic},
+    salvar::{self, Dado, ObjetoSalvo},
+    scripts::{
+        Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Interacao, Pedido, Scripts,
+        mapa_das_opcoes, para_dynamic,
+    },
     vibracao::{self, Vibracoes},
 };
 
@@ -50,6 +56,12 @@ pub struct Jogo {
     pub area_do_jogo: Option<Rect>,
     /// O cursor preso pelo `travar_mouse`.
     pub trava: Trava,
+    /// O jogo se pausou: o mundo para e os menus continuam.
+    pub pausa_do_jogo: bool,
+    /// Um "Sair do jogo" foi pedido.
+    pub quer_sair: bool,
+    /// A tela de carregamento está à mostra.
+    pub carregando: bool,
     /// Há um Mesh Collider de modelo ainda carregando: o jogo espera.
     pub esperando_modelos: bool,
     /// Conta os `trocar_cena`, para o som recomeçar na cena nova.
@@ -74,6 +86,9 @@ impl Default for Jogo {
             mouse_livre: false,
             area_do_jogo: None,
             trava: Trava::default(),
+            pausa_do_jogo: false,
+            quer_sair: false,
+            carregando: false,
             cenas_trocadas: 0,
             cena_do_play: None,
             esperando_modelos: false,
@@ -87,7 +102,9 @@ impl Default for Jogo {
 
 impl Jogo {
     fn deve_avancar(&self) -> bool {
-        !self.esperando_modelos && (self.modo == Modo::Jogando || self.quadros_pedidos > 0)
+        !self.esperando_modelos
+            && !self.carregando
+            && (self.modo == Modo::Jogando || self.quadros_pedidos > 0)
     }
 
     /// O primeiro passo do Play ainda não rodou.
@@ -113,6 +130,9 @@ impl Jogo {
         self.quadros_pedidos = 0;
         self.passos = 0;
         self.esperando_modelos = false;
+        self.pausa_do_jogo = false;
+        self.quer_sair = false;
+        self.carregando = false;
         self.trava = Trava::default();
     }
 
@@ -128,6 +148,9 @@ impl Jogo {
         self.cena_do_play = None;
         self.modo = Modo::Editando;
         self.quadros_pedidos = 0;
+        self.pausa_do_jogo = false;
+        self.quer_sair = false;
+        self.carregando = false;
         self.trava = Trava::default();
         self.antes.take()
     }
@@ -161,6 +184,11 @@ impl Jogo {
     pub fn passos(&self) -> u64 {
         self.passos
     }
+}
+
+/// A interface e quem pede continuam com o jogo pausado.
+pub fn roda_na_pausa(tipo: &Tipo, logica: Option<&Logica>) -> bool {
+    tipo.e_interface() || logica.is_some_and(|l| l.na_pausa)
 }
 
 /// Segundos (em tempo real) do quadro que está sendo simulado, se houver um.
@@ -326,6 +354,8 @@ struct Controles<'w, 's> {
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     cameras: Query<'w, 's, &'static Camera, With<NaCena>>,
     config: Option<Res<'w, ConfigDoProjeto>>,
+    opcoes: Option<Res<'w, Opcoes>>,
+    tipos: Query<'w, 's, &'static Tipo>,
 }
 
 impl Controles<'_, '_> {
@@ -363,12 +393,34 @@ fn simular(
     jogo.passos += 1;
     if std::mem::take(&mut jogo.comecou) {
         scripts.reiniciar();
+        let nome = controles.config.as_deref().map(|c| c.nome.clone());
+        let pasta = nome.and_then(|n| salvar::pasta_de_dados(&n));
+        if let Ok(mut progresso) = scripts.progresso.write()
+            && let Err(erro) = progresso.comecar(pasta)
+        {
+            console.escrever(format!("Erro no salvamento: {erro}"));
+        }
     }
     // Voltar a andar sai do ponto de parada.
     scripts.continuar();
     let dt_real = tempo.delta_secs();
     passo.0 = Some(dt_real);
-    let dt = dt_real * jogo.escala_do_tempo;
+    let parado = jogo.pausa_do_jogo;
+    let dt = if parado {
+        0.0
+    } else {
+        dt_real * jogo.escala_do_tempo
+    };
+    // Na pausa, só a interface e quem pediu continuam.
+    let mut continuam = BTreeSet::new();
+    let mut nomes_que_continuam = BTreeSet::new();
+    for ator in atores.iter() {
+        let tipo = controles.tipos.get(ator.0);
+        if !parado || tipo.is_ok_and(|t| roda_na_pausa(t, ator.5)) {
+            continuam.insert(ator.0);
+            nomes_que_continuam.insert(ator.2.to_string());
+        }
+    }
 
     let mut nomes = BTreeSet::new();
     let mut grupos: HashMap<String, Vec<String>> = HashMap::new();
@@ -416,7 +468,11 @@ fn simular(
         teclado: jogo.teclado_livre || travado,
         botoes: mouse_livre,
         mouse,
-        acoes: controles.config.as_deref().map_or(&[], |c| &c.acoes),
+        acoes: match &controles.opcoes {
+            // As teclas que o jogador trocou valem por cima do projeto.
+            Some(opcoes) if !opcoes.acoes.is_empty() => &opcoes.acoes,
+            _ => controles.config.as_deref().map_or(&[], |c| &c.acoes),
+        },
     };
     let mut entrada = Entrada::com_comandos(dt_real, jogo.escala_do_tempo, &comandos, &posicoes);
     for &(_, entidade) in &ordem {
@@ -424,6 +480,9 @@ fn simular(
             entrada.com_variaveis(ator.2.as_str(), &estado.variaveis);
         }
     }
+    let espaco = scripts.progresso.read().map_or(1, |p| p.espaco);
+    let opcoes = controles.opcoes.as_deref().map(mapa_das_opcoes);
+    entrada.com_estado(parado, espaco, opcoes.unwrap_or_default());
     controles.entradas.consumir();
     let quem_apertou = entrada.clone();
     // O jogador de cada objeto que emite, para o `ao_apertar` ser só do dele.
@@ -469,6 +528,15 @@ fn simular(
         let estado = mundo.estados.entry(entidade).or_default();
         let novo = !std::mem::replace(&mut estado.registrado, true);
         if novo {
+            if logica.is_some_and(|l| !l.salva.nada())
+                && let Ok(mut progresso) = scripts.progresso.write()
+            {
+                progresso.candidatos.insert(nome.to_string());
+            }
+            // O valor de partida dos controles, para o script ler.
+            if let Ok(tipo) = controles.tipos.get(entidade) {
+                semear(tipo, controles.opcoes.as_deref(), estado);
+            }
             for ligacao in logica.iter().flat_map(|l| &l.eventos) {
                 scripts.ligacoes.push((nome.to_string(), ligacao.clone()));
             }
@@ -508,8 +576,21 @@ fn simular(
         }
     }
 
-    scripts.vencer_adiadas(dt);
-    for (entidade, arquivo, funcao) in scripts.vencidas(dt) {
+    scripts.vencer_adiadas(|origem| {
+        if parado && nomes_que_continuam.contains(origem) {
+            dt_real
+        } else {
+            dt
+        }
+    });
+    let vencidas = scripts.vencidas(|entidade| {
+        if parado && (entidade == GLOBAL || continuam.contains(&entidade)) {
+            dt_real
+        } else {
+            dt
+        }
+    });
+    for (entidade, arquivo, funcao) in vencidas {
         if entidade == GLOBAL {
             chamar_global(&mut scripts, &projeto, &mut console, &arquivo, &funcao, &[]);
             continue;
@@ -546,6 +627,9 @@ fn simular(
         );
     }
     for &(_, entidade) in &ordem {
+        if !continuam.contains(&entidade) {
+            continue;
+        }
         let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade) else {
             continue;
         };
@@ -626,7 +710,15 @@ pub fn despachar(
     mut animacoes: Animacoes,
     mut emissores: Option<ResMut<Emissores>>,
     mut vibracoes: Option<ResMut<Vibracoes>>,
+    extras: Extras,
 ) {
+    let Extras {
+        mut opcoes,
+        mut mesa,
+        config,
+        arquivo_da_cena,
+        logicas,
+    } = extras;
     if passo.0.is_none() {
         return;
     }
@@ -693,6 +785,109 @@ pub fn despachar(
                     }
                 }
                 Pedido::TrocarCena(arquivo) => proxima_cena = Some(arquivo),
+                Pedido::Pausar(pausar) => {
+                    jogo.pausa_do_jogo = pausar.unwrap_or(!jogo.pausa_do_jogo);
+                }
+                Pedido::Som(entidade, ajuste) => {
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    match ajuste {
+                        AjusteDoSom::Volume(v, s) if v.is_finite() => {
+                            estado.volume_do_som.para(v.clamp(0.0, 2.0), s)
+                        }
+                        AjusteDoSom::Tom(v, s) if v.is_finite() => estado
+                            .tom_do_som
+                            .para(v.clamp(*audio::TOM.start(), *audio::TOM.end()), s),
+                        _ => {}
+                    }
+                }
+                Pedido::TocarSom(entidade, tocar, segundos) => {
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    estado.som = Some(tocar);
+                    estado.transicao_do_som = Some(segundos.max(0.0));
+                }
+                Pedido::Mixer(grupo, volume, segundos) => {
+                    if let Some(mesa) = &mut mesa {
+                        mesa.mudar(grupo, volume, segundos);
+                    }
+                }
+                Pedido::Sair => jogo.quer_sair = true,
+                Pedido::Ajuste(ajuste) => {
+                    if let (Some(opcoes), Some(config)) = (&mut opcoes, &config) {
+                        opcoes.ajustar(ajuste, config);
+                    }
+                }
+                Pedido::SalvarJogo(espaco) => {
+                    let cena = jogo.cena_do_play.clone().or_else(|| {
+                        let arquivo = arquivo_da_cena.as_ref()?;
+                        Some(projeto.relativo(&arquivo.caminho))
+                    });
+                    let resultado = cena
+                        .ok_or_else(|| "a cena não tem arquivo".to_string())
+                        .and_then(|cena| {
+                            let retrato = retratar(cena, &scripts, &atores, &mundo, &logicas);
+                            scripts
+                                .progresso
+                                .write()
+                                .map_err(|e| e.to_string())?
+                                .salvar_jogo(espaco, retrato)
+                        });
+                    match resultado {
+                        Ok(()) => console.escrever("Jogo salvo."),
+                        Err(erro) => console.escrever(format!("Erro ao salvar: {erro}")),
+                    }
+                }
+                Pedido::CarregarJogo(espaco) => {
+                    let lido = scripts
+                        .progresso
+                        .write()
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut p| p.carregar_jogo(espaco));
+                    match lido {
+                        Ok(cena) => proxima_cena = Some(cena),
+                        Err(erro) => console.escrever(format!("Erro ao carregar: {erro}")),
+                    }
+                }
+                Pedido::ApagarSalvamento(espaco) => {
+                    let apagado = scripts
+                        .progresso
+                        .write()
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut p| p.apagar(espaco));
+                    if let Err(erro) = apagado {
+                        console.escrever(format!("Erro ao apagar: {erro}"));
+                    }
+                }
+                Pedido::Interface(entidade, interacao) => {
+                    let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
+                    else {
+                        continue;
+                    };
+                    let (funcao, args) = match interacao {
+                        Interacao::Clique => ("ao_clicar", Vec::new()),
+                        Interacao::Mudou(valor) => ("ao_mudar", vec![valor]),
+                    };
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    chamar_nos_scripts(
+                        &mut scripts,
+                        &projeto,
+                        &mut console,
+                        Dono {
+                            objeto: entidade,
+                            nome: nome.as_str(),
+                        },
+                        usados,
+                        funcao,
+                        &args,
+                        &mut transform,
+                        estado,
+                    );
+                    scripts.pedir(Pedido::Emitir {
+                        origem: nome.to_string(),
+                        evento: funcao.into(),
+                        outro: nome.to_string(),
+                        args,
+                    });
+                }
                 Pedido::Vibrar(vibracao) => {
                     if let Some(vibracoes) = &mut vibracoes {
                         vibracoes.pedir(vibracao);
@@ -963,6 +1158,14 @@ pub fn despachar(
         mundo.estados.remove(&entidade);
         commands.entity(entidade).despawn();
     }
+    let gravado = scripts
+        .progresso
+        .write()
+        .map_err(|e| e.to_string())
+        .and_then(|mut p| p.gravar_valores());
+    if let Err(erro) = gravado {
+        console.escrever(format!("Erro no salvamento: {erro}"));
+    }
     for mensagem in scripts.tirar_mensagens() {
         console.escrever(mensagem);
     }
@@ -986,6 +1189,26 @@ pub fn despachar(
                 mundo.recomecar(&mut commands);
                 jogo.cenas_trocadas += 1;
                 jogo.cena_do_play = Some(arquivo.clone());
+                // A cena nova começa andando.
+                jogo.pausa_do_jogo = false;
+                let mut carregado = None;
+                if let Ok(mut progresso) = scripts.progresso.write() {
+                    progresso.candidatos.clear();
+                    carregado = progresso.aplicar.take().filter(|s| s.cena == arquivo);
+                }
+                if let Some(salvo) = &carregado {
+                    let globais = salvo.globais.iter();
+                    scripts.globais.repor(
+                        globais
+                            .map(|(k, v)| (k.as_str().into(), v.para()))
+                            .collect(),
+                    );
+                    if let Ok(mut progresso) = scripts.progresso.write() {
+                        progresso
+                            .candidatos
+                            .extend(salvo.destruidos.iter().cloned());
+                    }
+                }
                 // Depois dos comandos deste quadro, para levar o que foi criado nele.
                 commands.queue(|world: &mut World| {
                     let mut consulta = world.query_filtered::<Entity, With<NaCena>>();
@@ -996,13 +1219,147 @@ pub fn despachar(
                 });
                 // Números que a cena aberta no editor não usa: o Parar troca tudo.
                 let primeiro = scripts.proximo_numero;
+                let fora = carregado
+                    .as_ref()
+                    .map_or_else(BTreeSet::new, |s| destruidos_de(&nova, &s.destruidos));
                 for (i, mut objeto) in nova.objetos.into_iter().enumerate() {
-                    objeto.pai = objeto.pai.map(|p| primeiro + p);
-                    cena::criar(&mut commands, primeiro + i as u32, objeto);
                     scripts.proximo_numero += 1;
+                    if fora.contains(&i) {
+                        continue;
+                    }
+                    objeto.pai = objeto.pai.map(|p| primeiro + p);
+                    let salvo = carregado.as_ref().and_then(|s| s.objetos.get(&objeto.nome));
+                    let entidade = cena::criar(&mut commands, primeiro + i as u32, objeto.clone());
+                    let Some(salvo) = salvo else {
+                        continue;
+                    };
+                    let mut transform = cena::transform_de(&objeto);
+                    if let Some(p) = salvo.posicao {
+                        transform.translation = p.into();
+                    }
+                    if let Some(r) = salvo.rotacao {
+                        transform.rotation = Quat::from_array(r.into()).normalize();
+                    }
+                    commands.entity(entidade).insert(transform);
+                    // Entram antes dos scripts: o que foi salvo vale sobre o padrão.
+                    let estado = mundo.estados.entry(entidade).or_default();
+                    for (chave, dado) in &salvo.variaveis {
+                        estado.variaveis.insert(chave.as_str().into(), dado.para());
+                    }
+                    if let Some(visivel) = salvo.visivel {
+                        estado.variaveis.insert("visivel".into(), visivel.into());
+                    }
                 }
             }
             Err(erro) => console.escrever(format!("Erro ao trocar para {arquivo}: {erro}")),
+        }
+    }
+}
+
+/// O que `despachar` usa para as opções e o salvamento.
+#[derive(SystemParam)]
+pub(crate) struct Extras<'w, 's> {
+    opcoes: Option<ResMut<'w, Opcoes>>,
+    mesa: Option<ResMut<'w, Mesa>>,
+    config: Option<Res<'w, ConfigDoProjeto>>,
+    arquivo_da_cena: Option<Res<'w, ArquivoDaCena>>,
+    logicas: Query<'w, 's, &'static Logica>,
+}
+
+/// Os controles clicáveis começam com o valor da cena (ou da opção) no `obj`.
+fn semear(tipo: &Tipo, opcoes: Option<&Opcoes>, estado: &mut DoObjeto) {
+    if !tipo.e_clicavel() {
+        return;
+    }
+    let atual = crate::ui::estado_do_controle(tipo, None, opcoes);
+    let (chave, valor) = match tipo {
+        Tipo::Barra { .. } => ("valor", Dynamic::from_float(f64::from(atual.valor))),
+        Tipo::Marcacao { .. } => ("marcada", atual.marcada.into()),
+        Tipo::Lista { .. } => ("escolhida", (atual.escolhida as i64).into()),
+        _ => return,
+    };
+    estado.variaveis.entry(chave.into()).or_insert(valor);
+}
+
+/// O que o salvamento guarda: os globais e, de cada objeto, o que o Inspetor
+/// marcou.
+fn retratar(
+    cena: String,
+    scripts: &Scripts,
+    atores: &Atores,
+    mundo: &Mundo,
+    logicas: &Query<&Logica>,
+) -> salvar::Salvamento {
+    let globais = scripts.globais.ler();
+    let mut salvamento = salvar::Salvamento {
+        cena,
+        globais: globais
+            .iter()
+            .map(|(k, v)| (k.to_string(), Dado::de(v)))
+            .collect(),
+        ..Default::default()
+    };
+    let mut presentes = BTreeSet::new();
+    for ator in atores.iter() {
+        let estado = mundo.estados.get(&ator.0);
+        if estado.is_some_and(|e| e.destruir) {
+            continue;
+        }
+        presentes.insert(ator.2.to_string());
+        let Ok(logica) = logicas.get(ator.0) else {
+            continue;
+        };
+        let salva = logica.salva;
+        if salva.nada() {
+            continue;
+        }
+        let mut objeto = ObjetoSalvo::default();
+        if salva.posicao {
+            objeto.posicao = Some(ator.3.translation.into());
+            objeto.rotacao = Some(ator.3.rotation.to_array().into());
+        }
+        if let Some(estado) = estado {
+            if salva.variaveis {
+                objeto.variaveis = estado
+                    .variaveis
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != "visivel")
+                    .map(|(k, v)| (k.to_string(), Dado::de(v)))
+                    .collect();
+            }
+        }
+        if salva.visivel {
+            let pedido = estado
+                .and_then(|e| e.variaveis.get("visivel"))
+                .and_then(|v| v.as_bool().ok());
+            objeto.visivel = Some(pedido.unwrap_or(!logica.oculto));
+        }
+        salvamento.objetos.insert(ator.2.to_string(), objeto);
+    }
+    if let Ok(progresso) = scripts.progresso.read() {
+        salvamento.destruidos = progresso
+            .candidatos
+            .difference(&presentes)
+            .cloned()
+            .collect();
+    }
+    salvamento
+}
+
+/// As posições na cena dos objetos destruídos e do que está dentro deles. A
+/// câmera fica.
+fn destruidos_de(cena: &cena::Cena, nomes: &[String]) -> BTreeSet<usize> {
+    let mut fora = BTreeSet::new();
+    loop {
+        let antes = fora.len();
+        for (i, objeto) in cena.objetos.iter().enumerate() {
+            let dentro = objeto.pai.is_some_and(|p| fora.contains(&(p as usize)));
+            if objeto.tipo != Tipo::Camera && (dentro || nomes.contains(&objeto.nome)) {
+                fora.insert(i);
+            }
+        }
+        if fora.len() == antes {
+            return fora;
         }
     }
 }

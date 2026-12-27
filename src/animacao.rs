@@ -844,7 +844,7 @@ pub(crate) fn avancar(
     mut transforms: Query<&mut Transform, With<NaCena>>,
     jogadores: Query<&crate::logica::Logica>,
 ) {
-    let Some(dt_real) = passo.0 else {
+    let Some(dt_real) = passo.0.filter(|_| !jogo.pausa_do_jogo) else {
         return;
     };
     let padrao = Animacao::default();

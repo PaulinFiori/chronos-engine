@@ -39,6 +39,10 @@ impl Trava {
         self.travada
     }
 
+    fn suspender(&mut self) {
+        self.travada = false;
+    }
+
     fn soltar(&mut self) {
         if self.travada {
             self.solta = true;
@@ -97,6 +101,11 @@ fn controlar(
         .is_some_and(|(p, a)| a.contains(p));
     let clicou = sobre && BOTOES.iter().any(|&b| botoes.just_pressed(b));
     let esc = teclado.just_pressed(KeyCode::Escape);
+    // Com o jogo pausado há um menu: o cursor volta, e prende de novo sozinho.
+    if jogo.pausa_do_jogo || jogo.carregando {
+        jogo.trava.suspender();
+        return;
+    }
     if jogo.trava.atualizar(pode, esc, clicou) {
         // Sem o `just_released` depois: o script não vê nada deste clique.
         for botao in BOTOES {

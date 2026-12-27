@@ -283,7 +283,7 @@ pub fn mover(
     mut agentes: ResMut<Agentes>,
     mut objetos: Objetos,
 ) {
-    let Some(dt) = passo.0 else {
+    let Some(dt) = passo.0.filter(|_| !jogo.pausa_do_jogo) else {
         return;
     };
     let dt = dt * jogo.escala_do_tempo;

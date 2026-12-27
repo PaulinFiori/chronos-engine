@@ -18,11 +18,15 @@ mod jogo;
 mod logica;
 mod mcp;
 mod navegacao;
+mod opcoes;
 mod parentesco;
 mod particulas;
 mod projeto;
 mod registro;
+mod salvar;
 mod scripts;
+#[cfg(test)]
+mod testes_menus;
 mod ui;
 mod vibracao;
 mod vigia;
@@ -45,6 +49,7 @@ use inicio::Comando;
 use jogo::{Jogo, JogoPlugin};
 use mcp::McpPlugin;
 use navegacao::NavegacaoPlugin;
+use opcoes::OpcoesPlugin;
 use particulas::ParticulasPlugin;
 use projeto::Projeto;
 use registro::RegistroPlugin;
@@ -139,9 +144,10 @@ fn rodar() {
             NavegacaoPlugin,
             InterfacePlugin,
             RegistroPlugin,
+            OpcoesPlugin { janela: e_jogo },
         ));
     if e_jogo {
-        app.add_systems(Update, (comecar_o_jogo, medir_a_vista));
+        app.add_systems(Update, (comecar_o_jogo, medir_a_vista, sair_do_jogo));
     } else {
         app.add_plugins((EditorPlugin, McpPlugin, VigiaPlugin));
     }
@@ -175,6 +181,13 @@ fn comecar_o_jogo(mut jogo: ResMut<Jogo>, objetos: DadosDaCena) {
 /// No build a vista do jogo é a janela inteira.
 fn medir_a_vista(mut jogo: ResMut<Jogo>, janela: Single<&Window>) {
     jogo.area_do_jogo = Some(Rect::from_corners(Vec2::ZERO, janela.size()));
+}
+
+/// O "Sair" do jogo fecha o programa.
+fn sair_do_jogo(jogo: Res<Jogo>, mut sair: MessageWriter<AppExit>) {
+    if jogo.quer_sair {
+        sair.write(AppExit::Success);
+    }
 }
 
 #[derive(Resource)]

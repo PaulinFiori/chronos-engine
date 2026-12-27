@@ -1,0 +1,357 @@
+//! O progresso do jogador: valores por chave e o retrato do jogo, em espaços de
+//! salvamento na pasta de dados do usuário.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+};
+
+use rhai::{Array, Dynamic, Map};
+use serde::{Deserialize, Serialize};
+
+/// Um valor de script que vai para o arquivo.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum Dado {
+    Nada,
+    Logico(bool),
+    Inteiro(i64),
+    Numero(f64),
+    Texto(String),
+    Lista(Vec<Dado>),
+    Mapa(BTreeMap<String, Dado>),
+}
+
+impl Dado {
+    /// O que não dá para guardar (funções, por exemplo) vira `Nada`.
+    pub fn de(valor: &Dynamic) -> Self {
+        if let Ok(v) = valor.as_bool() {
+            Self::Logico(v)
+        } else if let Ok(v) = valor.as_int() {
+            Self::Inteiro(v)
+        } else if let Ok(v) = valor.as_float() {
+            Self::Numero(v)
+        } else if let Some(v) = valor.read_lock::<Array>() {
+            Self::Lista(v.iter().map(Self::de).collect())
+        } else if let Some(v) = valor.read_lock::<Map>() {
+            let par = |(k, v): (&rhai::Identifier, &Dynamic)| (k.to_string(), Self::de(v));
+            Self::Mapa(v.iter().map(par).collect())
+        } else {
+            valor.clone().into_string().map_or(Self::Nada, Self::Texto)
+        }
+    }
+
+    pub fn para(&self) -> Dynamic {
+        match self {
+            Self::Nada => Dynamic::UNIT,
+            Self::Logico(v) => (*v).into(),
+            Self::Inteiro(v) => (*v).into(),
+            Self::Numero(v) => Dynamic::from_float(*v),
+            Self::Texto(v) => v.clone().into(),
+            Self::Lista(v) => v.iter().map(Self::para).collect::<Array>().into(),
+            Self::Mapa(v) => v
+                .iter()
+                .map(|(k, v)| (k.as_str().into(), v.para()))
+                .collect::<Map>()
+                .into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct ObjetoSalvo {
+    pub posicao: Option<(f32, f32, f32)>,
+    /// Quaternião.
+    pub rotacao: Option<(f32, f32, f32, f32)>,
+    pub variaveis: BTreeMap<String, Dado>,
+    pub visivel: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Salvamento {
+    /// Relativa a `assets/`; vazia enquanto só há valores por chave.
+    pub cena: String,
+    pub globais: BTreeMap<String, Dado>,
+    pub valores: BTreeMap<String, Dado>,
+    /// Pelo nome do objeto.
+    pub objetos: BTreeMap<String, ObjetoSalvo>,
+    /// Os que salvavam algo e já tinham sido destruídos.
+    pub destruidos: Vec<String>,
+}
+
+/// A pasta de dados deste jogo: a mesma no editor e no build.
+/// `CHRONOS_DADOS` troca a pasta, para testes e capturas.
+pub fn pasta_de_dados(jogo: &str) -> Option<PathBuf> {
+    if let Some(pasta) = std::env::var_os("CHRONOS_DADOS") {
+        return Some(pasta.into());
+    }
+    let variavel = |nome: &str| {
+        std::env::var_os(nome)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(windows) {
+        variavel("APPDATA")
+    } else {
+        variavel("XDG_DATA_HOME").or_else(|| Some(crate::config::casa()?.join(".local/share")))
+    };
+    let mut nome: String = jogo
+        .chars()
+        .map(|c| match c {
+            c if c.is_alphanumeric() || " -_.".contains(c) => c,
+            _ => '_',
+        })
+        .collect();
+    if nome.trim_matches(['.', ' ']).is_empty() {
+        nome = "jogo".into();
+    }
+    Some(base?.join("chronos-jogos").join(nome))
+}
+
+/// Grava ao lado e troca de nome: se o jogo fechar no meio, o arquivo anterior
+/// continua inteiro.
+pub fn gravar_inteiro(caminho: &Path, texto: &str) -> Result<(), String> {
+    let erro = |e: std::io::Error| e.to_string();
+    let pasta = caminho.parent().ok_or("caminho sem pasta")?;
+    fs::create_dir_all(pasta).map_err(erro)?;
+    let temporario = caminho.with_extension("tmp");
+    let mut arquivo = fs::File::create(&temporario).map_err(erro)?;
+    arquivo.write_all(texto.as_bytes()).map_err(erro)?;
+    arquivo.sync_all().map_err(erro)?;
+    drop(arquivo);
+    fs::rename(&temporario, caminho).map_err(erro)?;
+    // Garante a troca de nome no disco (no Windows não dá para abrir a pasta).
+    #[cfg(unix)]
+    fs::File::open(pasta)
+        .and_then(|p| p.sync_all())
+        .map_err(erro)?;
+    Ok(())
+}
+
+pub fn arquivo_do_espaco(pasta: &Path, espaco: u32) -> PathBuf {
+    pasta.join(format!("salvamento_{espaco}.ron"))
+}
+
+/// `None` sem arquivo; erro se ele existe e não dá para ler.
+pub fn ler(pasta: &Path, espaco: u32) -> Result<Option<Salvamento>, String> {
+    let caminho = arquivo_do_espaco(pasta, espaco);
+    match fs::read_to_string(&caminho) {
+        Ok(texto) => ron::from_str(&texto)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", caminho.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", caminho.display())),
+    }
+}
+
+pub fn gravar(pasta: &Path, espaco: u32, salvamento: &Salvamento) -> Result<(), String> {
+    let formato = ron::ser::PrettyConfig::default();
+    let texto = ron::ser::to_string_pretty(salvamento, formato).map_err(|e| e.to_string())?;
+    gravar_inteiro(&arquivo_do_espaco(pasta, espaco), &texto)
+}
+
+/// Há um jogo salvo (e não só valores soltos) no espaço.
+pub fn existe(pasta: &Path, espaco: u32) -> bool {
+    matches!(ler(pasta, espaco), Ok(Some(s)) if !s.cena.is_empty())
+}
+
+/// O progresso do Play em andamento.
+#[derive(Default, Debug)]
+pub struct Progresso {
+    pub pasta: Option<PathBuf>,
+    pub espaco: u32,
+    valores: BTreeMap<String, Dado>,
+    sujo: bool,
+    /// Um jogo carregado, esperando a cena dele ser aberta.
+    pub aplicar: Option<Salvamento>,
+    /// Os objetos desta cena que salvam algo, para saber quais sumiram.
+    pub candidatos: BTreeSet<String>,
+}
+
+impl Progresso {
+    /// Começa um Play: lê os valores do espaço 1.
+    pub fn comecar(&mut self, pasta: Option<PathBuf>) -> Result<(), String> {
+        *self = Self {
+            pasta,
+            ..Self::default()
+        };
+        self.usar(1)
+    }
+
+    /// O espaço que `salvar_valor` e `ler_valor` usam. 0 é o atual.
+    pub fn usar(&mut self, espaco: u32) -> Result<(), String> {
+        if espaco == 0 {
+            return Ok(());
+        }
+        self.gravar_valores()?;
+        self.espaco = espaco;
+        self.valores = match &self.pasta {
+            Some(pasta) => ler(pasta, espaco)?.map_or_else(BTreeMap::new, |s| s.valores),
+            None => BTreeMap::new(),
+        };
+        Ok(())
+    }
+
+    pub fn do_espaco(&self, espaco: u32) -> u32 {
+        if espaco == 0 {
+            self.espaco.max(1)
+        } else {
+            espaco
+        }
+    }
+
+    pub fn ler_valor(&self, chave: &str) -> Option<Dynamic> {
+        self.valores.get(chave).map(Dado::para)
+    }
+
+    pub fn salvar_valor(&mut self, chave: &str, valor: &Dynamic) {
+        let dado = Dado::de(valor);
+        if self.valores.get(chave) != Some(&dado) {
+            self.valores.insert(chave.into(), dado);
+            self.sujo = true;
+        }
+    }
+
+    pub fn apagar_valor(&mut self, chave: &str) {
+        self.sujo |= self.valores.remove(chave).is_some();
+    }
+
+    /// Grava os valores mudados, sem tocar no jogo salvo do espaço.
+    pub fn gravar_valores(&mut self) -> Result<(), String> {
+        if !std::mem::take(&mut self.sujo) {
+            return Ok(());
+        }
+        let Some(pasta) = &self.pasta else {
+            return Err("sem pasta do usuário para salvar".into());
+        };
+        // Um arquivo estragado não é trocado por um vazio.
+        let mut salvamento = ler(pasta, self.espaco)?.unwrap_or_default();
+        salvamento.valores = self.valores.clone();
+        gravar(pasta, self.espaco, &salvamento)
+    }
+
+    /// Grava o jogo no espaço, que passa a ser o atual.
+    pub fn salvar_jogo(&mut self, espaco: u32, mut jogo: Salvamento) -> Result<(), String> {
+        let espaco = self.do_espaco(espaco);
+        let pasta = self
+            .pasta
+            .clone()
+            .ok_or("sem pasta do usuário para salvar")?;
+        jogo.valores = self.valores.clone();
+        gravar(&pasta, espaco, &jogo)?;
+        self.espaco = espaco;
+        self.sujo = false;
+        Ok(())
+    }
+
+    /// Lê o espaço e o deixa para ser aplicado; devolve a cena a abrir.
+    pub fn carregar_jogo(&mut self, espaco: u32) -> Result<String, String> {
+        let espaco = self.do_espaco(espaco);
+        let pasta = self.pasta.clone().ok_or("sem pasta do usuário")?;
+        let jogo = ler(&pasta, espaco)?
+            .filter(|s| !s.cena.is_empty())
+            .ok_or_else(|| format!("não há jogo salvo no espaço {espaco}"))?;
+        self.gravar_valores()?;
+        self.espaco = espaco;
+        self.valores = jogo.valores.clone();
+        let cena = jogo.cena.clone();
+        self.aplicar = Some(jogo);
+        Ok(cena)
+    }
+
+    pub fn apagar(&mut self, espaco: u32) -> Result<(), String> {
+        let espaco = self.do_espaco(espaco);
+        let pasta = self.pasta.as_ref().ok_or("sem pasta do usuário")?;
+        if espaco == self.espaco {
+            self.valores.clear();
+            self.sujo = false;
+        }
+        match fs::remove_file(arquivo_do_espaco(pasta, espaco)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+pub type ProgressoPartilhado = Arc<RwLock<Progresso>>;
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn pasta(nome: &str) -> PathBuf {
+        let pasta =
+            std::env::temp_dir().join(format!("chronos-salvar-{}-{nome}", std::process::id()));
+        let _ = fs::remove_dir_all(&pasta);
+        pasta
+    }
+
+    #[test]
+    fn valores_e_jogo_ficam_por_espaco_e_sobrevivem() {
+        let pasta = pasta("espacos");
+        let mut p = Progresso::default();
+        p.comecar(Some(pasta.clone())).unwrap();
+        p.salvar_valor("moedas", &Dynamic::from(3_i64));
+        p.gravar_valores().unwrap();
+        assert!(!existe(&pasta, 1), "só valores não é um jogo salvo");
+        let jogo = Salvamento {
+            cena: "cenas/a.ron".into(),
+            ..Default::default()
+        };
+        p.salvar_jogo(2, jogo).unwrap();
+        assert!(existe(&pasta, 2));
+        assert_eq!(p.espaco, 2);
+
+        let mut outro = Progresso::default();
+        outro.comecar(Some(pasta.clone())).unwrap();
+        assert_eq!(outro.ler_valor("moedas").unwrap().as_int(), Ok(3));
+        assert_eq!(outro.carregar_jogo(2).unwrap(), "cenas/a.ron");
+        assert!(outro.carregar_jogo(3).is_err());
+        outro.apagar(2).unwrap();
+        assert!(!existe(&pasta, 2));
+        fs::remove_dir_all(pasta).unwrap();
+    }
+
+    #[test]
+    fn um_arquivo_estragado_nao_e_sobrescrito_e_a_gravacao_e_por_troca_de_nome() {
+        let pasta = pasta("estragado");
+        fs::create_dir_all(&pasta).unwrap();
+        let caminho = arquivo_do_espaco(&pasta, 1);
+        fs::write(&caminho, "(cena:").unwrap();
+        let mut p = Progresso {
+            pasta: Some(pasta.clone()),
+            espaco: 1,
+            ..Default::default()
+        };
+        p.salvar_valor("x", &Dynamic::from(1_i64));
+        assert!(p.gravar_valores().is_err());
+        assert_eq!(fs::read_to_string(&caminho).unwrap(), "(cena:");
+
+        // Uma gravação interrompida deixa só o temporário: o anterior vale.
+        gravar(
+            &pasta,
+            1,
+            &Salvamento {
+                cena: "cenas/a.ron".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(caminho.with_extension("tmp"), "(cen").unwrap();
+        assert_eq!(ler(&pasta, 1).unwrap().unwrap().cena, "cenas/a.ron");
+        fs::remove_dir_all(pasta).unwrap();
+    }
+
+    #[test]
+    fn o_dado_volta_igual() {
+        let mut mapa = Map::new();
+        mapa.insert("a".into(), vec![Dynamic::from(1_i64), "b".into()].into());
+        mapa.insert("c".into(), Dynamic::from_float(1.5));
+        let dado = Dado::de(&mapa.into());
+        assert_eq!(Dado::de(&dado.para()), dado);
+    }
+}

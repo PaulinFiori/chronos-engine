@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     animacao::Comando,
+    audio::{AjusteDoSom, Grupo},
     console::Console,
     fisica::Mundo,
-    logica::Ligacao,
+    logica::{Ligacao, Logica},
     navegacao::Destino,
     particulas::Rajada,
     scripts::{Pedido, Scripts},
@@ -19,6 +20,24 @@ use crate::{
 pub enum AcaoPronta {
     TocarSom,
     PararSom,
+    /// Toca subindo o volume aos poucos, por estes segundos.
+    EntrarSom(f32),
+    /// Para sumindo aos poucos.
+    SairSom(f32),
+    VolumeDoSom {
+        volume: f32,
+        segundos: f32,
+    },
+    TomDoSom {
+        tom: f32,
+        segundos: f32,
+    },
+    /// Muda um grupo do mixer do jogo (não as opções do jogador).
+    VolumeDoGrupo {
+        grupo: Grupo,
+        volume: f32,
+        segundos: f32,
+    },
     Animar(String),
     PararAnimacao,
     /// Uma rajada; `None` usa a quantidade do componente.
@@ -42,13 +61,42 @@ pub enum AcaoPronta {
         forca: f32,
         segundos: f32,
     },
+    /// Para o mundo; os menus continuam.
+    Pausar,
+    Continuar,
+    AlternarPausa,
+    /// Fecha o jogo (no editor, para o Play).
+    Sair,
+    /// Grava o jogo num espaço; 0 é o atual.
+    SalvarJogo(u32),
+    CarregarJogo(u32),
+    ApagarSalvamento(u32),
+    /// Ativa ou desativa um controle da interface.
+    Ativar(bool),
+    /// Volta o volume, a janela e as teclas ao padrão do projeto.
+    RestaurarOpcoes,
 }
 
 /// Os tipos de ação, para a lista do editor, com valores de partida.
-pub fn modelos() -> [AcaoPronta; 18] {
+pub fn modelos() -> [AcaoPronta; 32] {
     [
         AcaoPronta::TocarSom,
         AcaoPronta::PararSom,
+        AcaoPronta::EntrarSom(1.0),
+        AcaoPronta::SairSom(1.0),
+        AcaoPronta::VolumeDoSom {
+            volume: 0.3,
+            segundos: 1.0,
+        },
+        AcaoPronta::TomDoSom {
+            tom: 1.5,
+            segundos: 0.5,
+        },
+        AcaoPronta::VolumeDoGrupo {
+            grupo: Grupo::Musica,
+            volume: 0.3,
+            segundos: 1.0,
+        },
         AcaoPronta::Animar(String::new()),
         AcaoPronta::PararAnimacao,
         AcaoPronta::Rajada(None),
@@ -68,6 +116,15 @@ pub fn modelos() -> [AcaoPronta; 18] {
             forca: 0.7,
             segundos: 0.3,
         },
+        AcaoPronta::Pausar,
+        AcaoPronta::Continuar,
+        AcaoPronta::AlternarPausa,
+        AcaoPronta::Sair,
+        AcaoPronta::SalvarJogo(0),
+        AcaoPronta::CarregarJogo(0),
+        AcaoPronta::ApagarSalvamento(0),
+        AcaoPronta::Ativar(true),
+        AcaoPronta::RestaurarOpcoes,
     ]
 }
 
@@ -76,6 +133,11 @@ impl AcaoPronta {
         match self {
             Self::TocarSom => "Tocar som",
             Self::PararSom => "Parar som",
+            Self::EntrarSom(_) => "Tocar som aos poucos",
+            Self::SairSom(_) => "Parar som aos poucos",
+            Self::VolumeDoSom { .. } => "Volume do som",
+            Self::TomDoSom { .. } => "Tom do som",
+            Self::VolumeDoGrupo { .. } => "Volume do grupo",
             Self::Animar(_) => "Animar",
             Self::PararAnimacao => "Parar animação",
             Self::Rajada(_) => "Soltar partículas",
@@ -93,6 +155,16 @@ impl AcaoPronta {
             Self::TrocarCena(_) => "Trocar de cena",
             Self::Emitir(_) => "Emitir evento",
             Self::Vibrar { .. } => "Vibrar o controle",
+            Self::Pausar => "Pausar o jogo",
+            Self::Continuar => "Continuar o jogo",
+            Self::AlternarPausa => "Alternar a pausa",
+            Self::Sair => "Sair do jogo",
+            Self::SalvarJogo(_) => "Salvar o jogo",
+            Self::CarregarJogo(_) => "Carregar o jogo",
+            Self::ApagarSalvamento(_) => "Apagar salvamento",
+            Self::Ativar(true) => "Ativar controle",
+            Self::Ativar(false) => "Desativar controle",
+            Self::RestaurarOpcoes => "Restaurar opções",
         }
     }
 
@@ -102,7 +174,26 @@ impl AcaoPronta {
             Self::Animar(x) | Self::Criar(x) | Self::TrocarCena(x) | Self::Emitir(x) => {
                 format!("{} \"{x}\"", self.nome())
             }
+            Self::EntrarSom(s) | Self::SairSom(s) => format!("{} ({s:.1} s)", self.nome()),
+            Self::VolumeDoSom { volume, segundos } => {
+                format!("{} ({volume:.2} em {segundos:.1} s)", self.nome())
+            }
+            Self::TomDoSom { tom, segundos } => {
+                format!("{} ({tom:.2} em {segundos:.1} s)", self.nome())
+            }
+            Self::VolumeDoGrupo {
+                grupo,
+                volume,
+                segundos,
+            } => format!(
+                "{} {} ({volume:.2} em {segundos:.1} s)",
+                self.nome(),
+                grupo.nome()
+            ),
             Self::Rajada(Some(n)) => format!("{} ({n})", self.nome()),
+            Self::SalvarJogo(n) | Self::CarregarJogo(n) | Self::ApagarSalvamento(n) if *n > 0 => {
+                format!("{} (espaço {n})", self.nome())
+            }
             Self::Vibrar { forca, segundos } => {
                 format!("{} ({forca:.1} por {segundos:.1} s)", self.nome())
             }
@@ -151,6 +242,24 @@ pub fn executar(
     match acao {
         AcaoPronta::TocarSom => mundo.estados.entry(entidade).or_default().som = Some(true),
         AcaoPronta::PararSom => mundo.estados.entry(entidade).or_default().som = Some(false),
+        AcaoPronta::EntrarSom(segundos) => {
+            scripts.pedir(Pedido::TocarSom(entidade, true, *segundos))
+        }
+        AcaoPronta::SairSom(segundos) => {
+            scripts.pedir(Pedido::TocarSom(entidade, false, *segundos))
+        }
+        AcaoPronta::VolumeDoSom { volume, segundos } => scripts.pedir(Pedido::Som(
+            entidade,
+            AjusteDoSom::Volume(*volume, *segundos),
+        )),
+        AcaoPronta::TomDoSom { tom, segundos } => {
+            scripts.pedir(Pedido::Som(entidade, AjusteDoSom::Tom(*tom, *segundos)))
+        }
+        AcaoPronta::VolumeDoGrupo {
+            grupo,
+            volume,
+            segundos,
+        } => scripts.pedir(Pedido::Mixer(*grupo, *volume, *segundos)),
         AcaoPronta::Animar(animacao) => scripts.animar(
             entidade,
             Comando::Animar {
@@ -215,6 +324,20 @@ pub fn executar(
             forca: *forca,
             segundos: *segundos,
         })),
+        AcaoPronta::Pausar => scripts.pedir(Pedido::Pausar(Some(true))),
+        AcaoPronta::Continuar => scripts.pedir(Pedido::Pausar(Some(false))),
+        AcaoPronta::AlternarPausa => scripts.pedir(Pedido::Pausar(None)),
+        AcaoPronta::Sair => scripts.pedir(Pedido::Sair),
+        AcaoPronta::SalvarJogo(n) => scripts.pedir(Pedido::SalvarJogo(*n)),
+        AcaoPronta::CarregarJogo(n) => scripts.pedir(Pedido::CarregarJogo(*n)),
+        AcaoPronta::ApagarSalvamento(n) => scripts.pedir(Pedido::ApagarSalvamento(*n)),
+        AcaoPronta::Ativar(ativo) => {
+            let estado = mundo.estados.entry(entidade).or_default();
+            estado.variaveis.insert("ativo".into(), (*ativo).into());
+        }
+        AcaoPronta::RestaurarOpcoes => {
+            scripts.pedir(Pedido::Ajuste(crate::opcoes::Ajuste::Restaurar))
+        }
     }
 }
 
@@ -231,6 +354,7 @@ pub fn aplicar_visibilidade(
         &crate::cena::Tipo,
         Option<&Visibility>,
     )>,
+    logicas: Query<&Logica>,
 ) {
     if !jogo.rodando() {
         return;
@@ -241,7 +365,10 @@ pub fn aplicar_visibilidade(
             .get(&e)
             .and_then(|estado| estado.variaveis.get("visivel"))
             .and_then(|v| v.as_bool().ok())
-            == Some(false)
+            .map_or_else(
+                || logicas.get(e).is_ok_and(|l| l.oculto),
+                |visivel| !visivel,
+            )
     };
     let por_numero: std::collections::HashMap<u32, (Entity, Option<u32>)> = objetos
         .iter()

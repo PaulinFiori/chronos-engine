@@ -54,6 +54,18 @@ pub fn desenhar(
             });
         });
     }
+    secao(ui, "No jogo", |ui| {
+        ui.checkbox(&mut logica.oculto, "Começa escondido")
+            .on_hover_text("Aparece com a ação Mostrar ou com obj.visivel = true");
+        ui.checkbox(&mut logica.na_pausa, "Continua na pausa")
+            .on_hover_text("A interface já continua; marque nos outros que precisam");
+        ui.label("Vai para o jogo salvo:");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut logica.salva.posicao, "Posição");
+            ui.checkbox(&mut logica.salva.variaveis, "Variáveis");
+            ui.checkbox(&mut logica.salva.visivel, "Visível");
+        });
+    });
     secao(ui, "Grupos", |ui| grupos(ui, entidade, &mut logica.grupos));
     if logica != atual.cloned().unwrap_or_default() {
         if logica.vazia() {

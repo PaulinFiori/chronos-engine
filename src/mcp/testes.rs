@@ -380,7 +380,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(nomes.len(), 22);
+    assert_eq!(nomes.len(), 23);
     for ferramenta in r["result"]["tools"].as_array().unwrap() {
         let nome = ferramenta["name"].as_str().unwrap();
         let anotacoes = &ferramenta["annotations"];
@@ -399,6 +399,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
             "editar_arquivo",
             "excluir_arquivo",
             "salvar_cena",
+            "configurar_projeto",
             "parar",
         ];
         assert_eq!(le, !altera.contains(&nome), "{nome}");

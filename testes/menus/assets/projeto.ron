@@ -1,0 +1,75 @@
+(
+    nome: "Menus",
+    cena_inicial: "cenas/menu.ron",
+    gravidade: 9.81,
+    largura: 1280,
+    altura: 720,
+    tela_cheia: false,
+    acoes: [
+        (
+            nome: "frente",
+            entradas: [
+                "w",
+                "cima",
+                "lstick_cima",
+                "controle_cima",
+            ],
+        ),
+        (
+            nome: "tras",
+            entradas: [
+                "s",
+                "baixo",
+                "lstick_baixo",
+                "controle_baixo",
+            ],
+        ),
+        (
+            nome: "esquerda",
+            entradas: [
+                "a",
+                "esquerda",
+                "lstick_esquerda",
+                "controle_esquerda",
+            ],
+        ),
+        (
+            nome: "direita",
+            entradas: [
+                "d",
+                "direita",
+                "lstick_direita",
+                "controle_direita",
+            ],
+        ),
+        (
+            nome: "pular",
+            entradas: [
+                "espaco",
+                "controle_a",
+            ],
+        ),
+        (
+            nome: "atirar",
+            entradas: [
+                "mouse_esquerdo",
+                "controle_rt",
+            ],
+        ),
+        (
+            nome: "pausa",
+            entradas: [
+                "esc",
+                "controle_start",
+            ],
+        ),
+    ],
+    carregamento: (
+        ligada: true,
+        cor: (12, 13, 18),
+        imagem: "",
+        texto: "Carregando…",
+        minimo: 0.5,
+    ),
+    versao_do_editor: "0.6.0",
+)

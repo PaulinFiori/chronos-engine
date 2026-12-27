@@ -24,7 +24,10 @@ use crate::{
     parentesco::{self, Pai},
     particulas::Particulas,
     projeto::{Material, Projeto},
-    ui::Ancora,
+    ui::{
+        Ancora,
+        elementos::{Alinhamento, Aparencia, Direcao, Opcao, aparencia_padrao, e_sim, sim},
+    },
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -187,6 +190,93 @@ pub enum Tipo {
         #[serde(default)]
         ancora: Ancora,
     },
+    /// Um botão clicável. O clique emite `ao_clicar`.
+    Botao {
+        texto: String,
+        tamanho: (f32, f32),
+        #[serde(default)]
+        ancora: Ancora,
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ativo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opcao: Option<Opcao>,
+        #[serde(default, skip_serializing_if = "aparencia_padrao")]
+        aparencia: Aparencia,
+    },
+    /// Uma barra deslizante. Mudar emite `ao_mudar`.
+    Barra {
+        tamanho: (f32, f32),
+        #[serde(default)]
+        ancora: Ancora,
+        valor: f32,
+        #[serde(default)]
+        minimo: f32,
+        #[serde(default = "inteiro")]
+        maximo: f32,
+        /// Quanto anda nas setas e no controle; 0 é um vigésimo da faixa.
+        #[serde(default)]
+        passo: f32,
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ativo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opcao: Option<Opcao>,
+        #[serde(default, skip_serializing_if = "aparencia_padrao")]
+        aparencia: Aparencia,
+    },
+    /// Uma caixa de marcar. Mudar emite `ao_mudar`.
+    Marcacao {
+        texto: String,
+        tamanho: (f32, f32),
+        #[serde(default)]
+        ancora: Ancora,
+        #[serde(default)]
+        marcada: bool,
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ativo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opcao: Option<Opcao>,
+        #[serde(default, skip_serializing_if = "aparencia_padrao")]
+        aparencia: Aparencia,
+    },
+    /// Uma lista de opções. Mudar emite `ao_mudar`.
+    Lista {
+        opcoes: Vec<String>,
+        tamanho: (f32, f32),
+        #[serde(default)]
+        ancora: Ancora,
+        #[serde(default)]
+        escolhida: u32,
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ativo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opcao: Option<Opcao>,
+        #[serde(default, skip_serializing_if = "aparencia_padrao")]
+        aparencia: Aparencia,
+    },
+    /// Arruma o que está dentro em linha ou coluna.
+    Grupo {
+        #[serde(default)]
+        direcao: Direcao,
+        #[serde(default)]
+        espacamento: f32,
+        #[serde(default)]
+        margem: f32,
+        #[serde(default)]
+        alinhamento: Alinhamento,
+        /// Zero em um eixo: o tamanho do que está dentro.
+        #[serde(default)]
+        tamanho: (f32, f32),
+        /// Cobre a vista inteira (fundo de um menu).
+        #[serde(default)]
+        tela_inteira: bool,
+        #[serde(default)]
+        cor: (u8, u8, u8),
+        /// 0 é sem fundo.
+        #[serde(default)]
+        opacidade: f32,
+        #[serde(default)]
+        ancora: Ancora,
+    },
 }
 
 fn inteiro() -> f32 {
@@ -196,9 +286,28 @@ fn inteiro() -> f32 {
 impl Tipo {
     /// É da interface 2D: não tem lugar no mundo.
     pub fn e_interface(&self) -> bool {
+        matches!(self, Self::Canvas { .. }) || self.e_elemento()
+    }
+
+    /// Um elemento da interface, que vive dentro de um Canvas.
+    pub fn e_elemento(&self) -> bool {
         matches!(
             self,
-            Self::Canvas { .. } | Self::Imagem { .. } | Self::Texto { .. }
+            Self::Imagem { .. }
+                | Self::Texto { .. }
+                | Self::Botao { .. }
+                | Self::Barra { .. }
+                | Self::Marcacao { .. }
+                | Self::Lista { .. }
+                | Self::Grupo { .. }
+        )
+    }
+
+    /// Reage ao mouse, ao teclado e ao controle.
+    pub fn e_clicavel(&self) -> bool {
+        matches!(
+            self,
+            Self::Botao { .. } | Self::Barra { .. } | Self::Marcacao { .. } | Self::Lista { .. }
         )
     }
 
@@ -880,9 +989,15 @@ fn aplicar_tipo(
             }),
             Tipo::Camera => entidade.insert(Camera3d::default()),
             // A interface é desenhada por `ui.rs`.
-            Tipo::Vazio | Tipo::Canvas { .. } | Tipo::Imagem { .. } | Tipo::Texto { .. } => {
-                &mut entidade
-            }
+            Tipo::Vazio
+            | Tipo::Canvas { .. }
+            | Tipo::Imagem { .. }
+            | Tipo::Texto { .. }
+            | Tipo::Botao { .. }
+            | Tipo::Barra { .. }
+            | Tipo::Marcacao { .. }
+            | Tipo::Lista { .. }
+            | Tipo::Grupo { .. } => &mut entidade,
             Tipo::LuzPontual { lumens, alcance } => entidade.insert(PointLight {
                 intensity: lumens,
                 range: alcance,

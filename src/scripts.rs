@@ -13,10 +13,13 @@ use rhai::{AST, ASTNode, Array, Dynamic, Engine, Map, Scope, debugger::DebuggerC
 use crate::{
     acoes::Disparo,
     animacao::{Aviso, Comando},
+    audio::{AjusteDoSom, Grupo, Rampa},
     entrada::{Acao, BOTOES, CONTROLE, Entradas, JOGADORES, TECLAS},
     logica::{Ligacao, Valor},
     navegacao::{Destino, Mapa},
+    opcoes::{Ajuste, Opcoes},
     particulas::Rajada,
+    salvar::ProgressoPartilhado,
     vibracao::Vibracao,
 };
 
@@ -285,6 +288,13 @@ impl Entrada {
             .map_or(0.0, |v| v as f32)
     }
 
+    /// `jogo.pausado`, `jogo.espaco` e `jogo.opcoes`.
+    pub fn com_estado(&mut self, pausado: bool, espaco: u32, opcoes: Map) {
+        self.mapa.insert("pausado".into(), pausado.into());
+        self.mapa.insert("espaco".into(), i64::from(espaco).into());
+        self.mapa.insert("opcoes".into(), opcoes.into());
+    }
+
     pub fn com_variaveis(&mut self, nome: &str, variaveis: &Map) {
         let Some(mut objetos) = self
             .mapa
@@ -309,6 +319,11 @@ pub struct DoObjeto {
     pub pedido: PedidoAFisica,
     /// `obj.tocar_som` (verdadeiro) ou `obj.parar_som`, até o som atender.
     pub som: Option<bool>,
+    /// Os segundos da entrada ou saída desse pedido; sem eles, os do componente.
+    pub transicao_do_som: Option<f32>,
+    /// `volume_do_som()` e `tom_do_som()`: multiplicam os do componente.
+    pub volume_do_som: Rampa,
+    pub tom_do_som: Rampa,
     /// Variáveis dos scripts, que duram até o fim do Play.
     pub variaveis: Map,
     /// Scripts que já passaram pelo `ao_iniciar`.
@@ -410,6 +425,12 @@ pub enum Pedido {
     Disparar(Box<Disparo>),
     /// O som da Fonte de áudio do objeto chegou ao fim.
     SomTerminou(Entity),
+    /// `volume_do_som()` e `tom_do_som()` do objeto.
+    Som(Entity, AjusteDoSom),
+    /// `tocar_som_em()` e `parar_som_em()`: (objeto, tocar, segundos).
+    TocarSom(Entity, bool, f32),
+    /// `volume_do_grupo()`: (grupo, volume, segundos).
+    Mixer(Grupo, f32, f32),
     Ligar(String, Ligacao),
     Desligar(String, Ligacao),
     /// Chama `funcao` em todos do grupo.
@@ -418,6 +439,23 @@ pub enum Pedido {
         funcao: String,
         origem: String,
     },
+    /// Um controle da interface foi usado.
+    Interface(Entity, Interacao),
+    /// Pausa, continua ou alterna a pausa do jogo.
+    Pausar(Option<bool>),
+    Sair,
+    SalvarJogo(u32),
+    CarregarJogo(u32),
+    ApagarSalvamento(u32),
+    /// Uma opção do jogador mudada por script ou ação.
+    Ajuste(Ajuste),
+}
+
+#[derive(Debug, Clone)]
+pub enum Interacao {
+    Clique,
+    /// Com o valor novo da barra, da caixa de marcar ou da lista.
+    Mudou(Dynamic),
 }
 
 /// Uma função marcada para depois.
@@ -439,6 +477,13 @@ pub struct Globais(Arc<RwLock<Map>>);
 impl Globais {
     pub fn ler(&self) -> Map {
         self.0.read().map_or_else(|_| Map::new(), |m| m.clone())
+    }
+
+    /// Os valores de um jogo carregado.
+    pub fn repor(&self, novos: Map) {
+        if let Ok(mut mapa) = self.0.write() {
+            *mapa = novos;
+        }
     }
 
     fn definir(&self, chave: &str, valor: Dynamic) {
@@ -482,6 +527,8 @@ struct Anfitriao {
     adiadas: Vec<(f32, Disparo)>,
     /// O jogador de cada objeto que está preso a um.
     jogadores: HashMap<Entity, u8>,
+    /// Falhas de `salvar_valor` e companhia.
+    progresso: ProgressoPartilhado,
 }
 
 /// Uma linha executada, com o que as variáveis valiam antes dela.
@@ -530,6 +577,8 @@ pub struct Scripts {
     pub globais: Globais,
     /// Scripts globais que já passaram pelo `ao_iniciar` neste Play.
     pub globais_iniciados: Vec<String>,
+    /// O salvamento, também lido pelas funções dos scripts.
+    pub progresso: ProgressoPartilhado,
 }
 
 /// Longe dos números da cena, para o Parar nunca confundir um com o outro.
@@ -569,8 +618,13 @@ impl Default for Scripts {
                 *pedida = Some(travar);
             }
         });
-        let anfitriao = Arc::new(RwLock::new(Anfitriao::default()));
+        let progresso = ProgressoPartilhado::default();
+        let anfitriao = Arc::new(RwLock::new(Anfitriao {
+            progresso: progresso.clone(),
+            ..Anfitriao::default()
+        }));
         registrar_objetos(&mut motor, &anfitriao);
+        registrar_jogo(&mut motor, &anfitriao, &progresso);
         registrar_declaracoes(&mut motor);
         registrar_globais(&mut motor);
         let depuracao = Arc::new(RwLock::new(Depuracao::default()));
@@ -589,6 +643,7 @@ impl Default for Scripts {
             prefabs_bons: Default::default(),
             globais: Globais::default(),
             globais_iniciados: Vec::new(),
+            progresso,
         }
     }
 }
@@ -938,6 +993,49 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
         )
     );
     registrar!("parar_vibracao", |h| h.pedidos.push(Pedido::PararVibracao));
+    fn no_som(h: &mut Anfitriao, ajuste: AjusteDoSom) {
+        if let Some(objeto) = h.objeto {
+            h.pedidos.push(Pedido::Som(objeto, ajuste));
+        }
+    }
+    registrar!("volume_do_som", |h, v: Dynamic| no_som(
+        &mut h,
+        AjusteDoSom::Volume(real(&v) as f32, 0.0)
+    ));
+    registrar!("volume_do_som", |h, v: Dynamic, s: Dynamic| no_som(
+        &mut h,
+        AjusteDoSom::Volume(real(&v) as f32, real(&s) as f32)
+    ));
+    registrar!("tom_do_som", |h, v: Dynamic| no_som(
+        &mut h,
+        AjusteDoSom::Tom(real(&v) as f32, 0.0)
+    ));
+    registrar!("tom_do_som", |h, v: Dynamic, s: Dynamic| no_som(
+        &mut h,
+        AjusteDoSom::Tom(real(&v) as f32, real(&s) as f32)
+    ));
+    fn tocar_em(h: &mut Anfitriao, tocar: bool, segundos: &Dynamic) {
+        if let Some(objeto) = h.objeto {
+            let segundos = real(segundos) as f32;
+            h.pedidos.push(Pedido::TocarSom(objeto, tocar, segundos));
+        }
+    }
+    registrar!("tocar_som_em", |h, s: Dynamic| tocar_em(&mut h, true, &s));
+    registrar!("parar_som_em", |h, s: Dynamic| tocar_em(&mut h, false, &s));
+    fn no_mixer(h: &mut Anfitriao, grupo: &str, volume: &Dynamic, segundos: f32) {
+        match Grupo::da_chave(grupo) {
+            Some(grupo) => h
+                .pedidos
+                .push(Pedido::Mixer(grupo, real(volume) as f32, segundos)),
+            None => h.mensagens.push(grupo_desconhecido(grupo)),
+        }
+    }
+    registrar!("volume_do_grupo", |h, g: &str, v: Dynamic| no_mixer(
+        &mut h, g, &v, 0.0
+    ));
+    registrar!("volume_do_grupo", |h, g: &str, v: Dynamic, s: Dynamic| {
+        no_mixer(&mut h, g, &v, real(&s) as f32)
+    });
     let mensagens = anfitriao.clone();
     motor.on_print(move |texto| {
         if let Ok(mut h) = mensagens.write() {
@@ -945,6 +1043,124 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
             h.mensagens.push(format!("{nome}: {texto}"));
         }
     });
+}
+
+fn grupo_desconhecido(grupo: &str) -> String {
+    format!("Erro: não há o grupo de som \"{grupo}\" (musica, efeitos ou voz)")
+}
+
+/// Pausa, saída, salvamento e opções do jogador.
+fn registrar_jogo(
+    motor: &mut Engine,
+    anfitriao: &Arc<RwLock<Anfitriao>>,
+    progresso: &ProgressoPartilhado,
+) {
+    fn pedir(anfitriao: &Arc<RwLock<Anfitriao>>, pedido: Pedido) {
+        if let Ok(mut h) = anfitriao.write() {
+            h.pedidos.push(pedido);
+        }
+    }
+    macro_rules! pedido {
+        ($nome:literal, || $pedido:expr) => {{
+            let anfitriao = anfitriao.clone();
+            motor.register_fn($nome, move || pedir(&anfitriao, $pedido));
+        }};
+        ($nome:literal, |$($arg:ident: $tipo:ty),*| $pedido:expr) => {{
+            let anfitriao = anfitriao.clone();
+            motor.register_fn($nome, move |$($arg: $tipo),*| pedir(&anfitriao, $pedido));
+        }};
+    }
+    let espaco = |n: i64| n.clamp(0, i64::from(u32::MAX)) as u32;
+    pedido!("pausar_jogo", || Pedido::Pausar(Some(true)));
+    pedido!("continuar_jogo", || Pedido::Pausar(Some(false)));
+    pedido!("alternar_pausa", || Pedido::Pausar(None));
+    pedido!("sair_do_jogo", || Pedido::Sair);
+    pedido!("salvar_jogo", || Pedido::SalvarJogo(0));
+    pedido!("salvar_jogo", |n: i64| Pedido::SalvarJogo(espaco(n)));
+    pedido!("carregar_jogo", || Pedido::CarregarJogo(0));
+    pedido!("carregar_jogo", |n: i64| Pedido::CarregarJogo(espaco(n)));
+    pedido!("apagar_salvamento", || Pedido::ApagarSalvamento(0));
+    pedido!("apagar_salvamento", |n: i64| Pedido::ApagarSalvamento(
+        espaco(n)
+    ));
+    pedido!("volume", |v: Dynamic| Pedido::Ajuste(Ajuste::Volume(
+        real(&v) as f32
+    )));
+    let falhas = anfitriao.clone();
+    motor.register_fn("volume", move |grupo: &str, v: Dynamic| {
+        let Ok(mut h) = falhas.write() else {
+            return;
+        };
+        match Grupo::da_chave(grupo) {
+            Some(grupo) => {
+                let ajuste = Ajuste::VolumeDoGrupo(grupo, real(&v) as f32);
+                h.pedidos.push(Pedido::Ajuste(ajuste));
+            }
+            None => h.mensagens.push(grupo_desconhecido(grupo)),
+        }
+    });
+    pedido!("tela_cheia", |v: bool| Pedido::Ajuste(Ajuste::TelaCheia(v)));
+    pedido!("sincronizacao_vertical", |v: bool| Pedido::Ajuste(
+        Ajuste::Sincronizacao(v)
+    ));
+    pedido!("resolucao", |l: i64, a: i64| Pedido::Ajuste(
+        Ajuste::Resolucao(espaco(l), espaco(a))
+    ));
+    pedido!("restaurar_opcoes", || Pedido::Ajuste(Ajuste::Restaurar));
+
+    let com = progresso.clone();
+    motor.register_fn("salvar_valor", move |chave: &str, valor: Dynamic| {
+        if let Ok(mut p) = com.write() {
+            p.salvar_valor(chave, &valor);
+        }
+    });
+    let com = progresso.clone();
+    motor.register_fn("ler_valor", move |chave: &str| {
+        let valor = com.read().ok().and_then(|p| p.ler_valor(chave));
+        valor.unwrap_or(Dynamic::UNIT)
+    });
+    let com = progresso.clone();
+    motor.register_fn("ler_valor", move |chave: &str, padrao: Dynamic| {
+        let valor = com.read().ok().and_then(|p| p.ler_valor(chave));
+        valor.unwrap_or(padrao)
+    });
+    let com = progresso.clone();
+    motor.register_fn("apagar_valor", move |chave: &str| {
+        if let Ok(mut p) = com.write() {
+            p.apagar_valor(chave);
+        }
+    });
+    let com = progresso.clone();
+    let falhas = anfitriao.clone();
+    motor.register_fn("usar_espaco", move |n: i64| {
+        let erro = com.write().ok().and_then(|mut p| p.usar(espaco(n)).err());
+        if let (Some(erro), Ok(mut h)) = (erro, falhas.write()) {
+            h.mensagens.push(format!("Erro no salvamento: {erro}"));
+        }
+    });
+    let com = progresso.clone();
+    motor.register_fn("existe_salvamento", move |n: i64| {
+        com.read().is_ok_and(|p| {
+            p.pasta
+                .as_ref()
+                .is_some_and(|pasta| crate::salvar::existe(pasta, p.do_espaco(espaco(n))))
+        })
+    });
+}
+
+/// `jogo.opcoes`, para os scripts lerem.
+pub fn mapa_das_opcoes(o: &Opcoes) -> Map {
+    let mut mapa = Map::new();
+    mapa.insert("volume".into(), Dynamic::from_float(f64::from(o.volume)));
+    for grupo in Grupo::TODOS {
+        let volume = f64::from(o.grupos.de(grupo));
+        mapa.insert(grupo.chave().into(), Dynamic::from_float(volume));
+    }
+    mapa.insert("tela_cheia".into(), o.tela_cheia.into());
+    mapa.insert("sincronizacao".into(), o.sincronizacao.into());
+    mapa.insert("largura".into(), i64::from(o.largura).into());
+    mapa.insert("altura".into(), i64::from(o.altura).into());
+    mapa
 }
 
 /// As funções usadas dentro de `variaveis()` para pedir um campo especial.
@@ -1211,8 +1427,10 @@ impl Scripts {
         if let Ok(mut h) = self.anfitriao.write() {
             // O mapa é do cenário, não do que os scripts fizeram.
             let mapa = h.mapa.take();
+            let progresso = h.progresso.clone();
             *h = Anfitriao {
                 mapa,
+                progresso,
                 ..Anfitriao::default()
             };
         }
@@ -1396,13 +1614,13 @@ impl Scripts {
     }
 
     /// Passa o tempo dos atrasos; os que acabam viram pedidos.
-    pub fn vencer_adiadas(&self, dt: f32) {
+    pub fn vencer_adiadas(&self, dt: impl Fn(&str) -> f32) {
         let Ok(mut h) = self.anfitriao.write() else {
             return;
         };
         let mut prontas = Vec::new();
         h.adiadas.retain_mut(|(falta, disparo)| {
-            *falta -= dt;
+            *falta -= dt(&disparo.origem);
             let espera = *falta > 1e-4;
             if !espera {
                 prontas.push(Pedido::Disparar(Box::new(disparo.clone())));
@@ -1458,13 +1676,13 @@ impl Scripts {
     }
 
     /// Passa o tempo e devolve o que venceu: (objeto, arquivo, função).
-    pub fn vencidas(&self, dt: f32) -> Vec<(Entity, String, String)> {
+    pub fn vencidas(&self, dt: impl Fn(Entity) -> f32) -> Vec<(Entity, String, String)> {
         let Ok(mut h) = self.anfitriao.write() else {
             return Vec::new();
         };
         let mut vencidas = Vec::new();
         h.esperas.retain_mut(|e| {
-            e.falta -= dt;
+            e.falta -= dt(e.objeto);
             if e.falta > 1e-4 {
                 return true;
             }

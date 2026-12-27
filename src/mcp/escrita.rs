@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
+    mem::discriminant,
     path::{Path, PathBuf},
 };
 
@@ -15,7 +16,7 @@ use serde_json::{Map, Value, json};
 use super::{Mcp, arquivos, mundo::retrato};
 use crate::{
     animacao::Animacao,
-    audio::Audio,
+    audio::{Audio, Grupo},
     cena::{
         self, ArquivoDaCena, Cena, DadosDaCena, DoPrefab, Instantaneo, Tipo, UsaMaterial,
         UsaScripts, VersaoDosMateriais,
@@ -76,6 +77,7 @@ pub fn executar(world: &mut World, nome: &str, argumentos: &Value) -> Result<Val
         "excluir_arquivo" => excluir_arquivo(world, argumentos),
         "abrir_cena" => abrir_cena(world, argumentos),
         "salvar_cena" => salvar_cena(world, argumentos),
+        "configurar_projeto" => configurar_projeto(world, argumentos),
         _ => Err(format!("ferramenta desconhecida: {nome}")),
     }
 }
@@ -234,7 +236,62 @@ fn conferir_tipo(projeto: &Projeto, tipo: &Tipo) -> Result<(), String> {
             }
         }
         Tipo::Texto { tamanho, .. } => positivos(&[*tamanho], "Texto"),
+        Tipo::Botao {
+            tamanho: (x, y),
+            aparencia,
+            ..
+        }
+        | Tipo::Marcacao {
+            tamanho: (x, y),
+            aparencia,
+            ..
+        }
+        | Tipo::Lista {
+            tamanho: (x, y),
+            aparencia,
+            ..
+        } => {
+            positivos(&[*x, *y, aparencia.fonte], "controle")?;
+            imagem_de_fundo(projeto, &aparencia.imagem)
+        }
+        Tipo::Barra {
+            tamanho: (x, y),
+            minimo,
+            maximo,
+            passo,
+            aparencia,
+            ..
+        } => {
+            positivos(&[*x, *y], "Barra")?;
+            if maximo <= minimo || *passo < 0.0 {
+                return Err(
+                    "Barra: o máximo precisa passar do mínimo, e o passo não é negativo".into(),
+                );
+            }
+            imagem_de_fundo(projeto, &aparencia.imagem)
+        }
+        Tipo::Grupo {
+            tamanho: (x, y),
+            espacamento,
+            margem,
+            ..
+        } => {
+            if [x, y, espacamento, margem]
+                .iter()
+                .any(|v| !v.is_finite() || **v < 0.0)
+            {
+                return Err("Grupo: tamanho, espaçamento e margem não são negativos".into());
+            }
+            Ok(())
+        }
         _ => Ok(()),
+    }
+}
+
+fn imagem_de_fundo(projeto: &Projeto, arquivo: &str) -> Result<(), String> {
+    match arquivo.is_empty() {
+        true => Ok(()),
+        false => existente(projeto, arquivo, Item::Imagem).map(drop),
     }
 }
 
@@ -296,6 +353,21 @@ fn procurar(cena: &Instantaneo, id: u32) -> Result<&cena::Objeto, String> {
         .find(|o| o.0 == id)
         .map(|o| &o.1)
         .ok_or_else(|| format!("não há objeto com id {id}"))
+}
+
+/// "Botão" e "botao" são o mesmo pedido.
+fn sem_acento(nome: &str) -> String {
+    nome.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ã' | 'á' | 'â' => 'a',
+            'ç' => 'c',
+            'õ' | 'ó' | 'ô' => 'o',
+            'é' | 'ê' => 'e',
+            'í' => 'i',
+            c => c,
+        })
+        .collect()
 }
 
 /// "Caixa", "Caixa 2"... sem repetir o nome de outro objeto.
@@ -371,7 +443,7 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         let pronto = valor.as_str().and_then(|nome| {
             prontos
                 .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(nome))
+                .find(|(n, _)| sem_acento(n) == sem_acento(nome))
                 .cloned()
         });
         match pronto {
@@ -382,9 +454,9 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
             None => {
                 let tipo: Tipo = de_json(valor, "tipo")?;
                 conferir_tipo(&projeto, &tipo)?;
-                let nome = format!("{tipo:?}");
-                let nome = nome.split([' ', '(', '{']).next().unwrap_or("Objeto");
-                let pronto = prontos.iter().find(|(n, _)| n.replace(' ', "") == nome);
+                let pronto = prontos
+                    .iter()
+                    .find(|(_, t)| discriminant(t) == discriminant(&tipo));
                 match (pronto, &tipo) {
                     (_, Tipo::Modelo { arquivo }) => {
                         Acao::Modelo(arquivo.clone(), Vec3::ZERO, None)
@@ -404,10 +476,7 @@ fn criar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         Acao::Instanciar(hierarquia::do_prefab(&real)?, Vec3::ZERO)
     };
     // Sem Canvas na cena, um é criado junto; o pedido é o elemento, o último.
-    let elemento = matches!(
-        &acao,
-        Acao::Criar(_, Tipo::Imagem { .. } | Tipo::Texto { .. })
-    );
+    let elemento = matches!(&acao, Acao::Criar(_, tipo) if tipo.e_elemento());
     na_hierarquia(world, acao)?;
 
     let (cena, entidades) = retrato(world)?;
@@ -482,6 +551,7 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
             "logica",
             "animacao",
             "particulas",
+            "tipo",
         ],
     )?;
     if argumentos.len() < 2 {
@@ -532,10 +602,11 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         conferir_fisica(fisica)?;
     }
     let audio = componente::<Audio>(argumentos, "audio")?;
-    if let Some(Some(audio)) = &audio
-        && !audio.arquivo.is_empty()
-    {
-        existente(&projeto, &audio.arquivo, Item::Audio)?;
+    if let Some(Some(audio)) = &audio {
+        audio.conferir()?;
+        if !audio.arquivo.is_empty() {
+            existente(&projeto, &audio.arquivo, Item::Audio)?;
+        }
     }
     let logica = componente::<Logica>(argumentos, "logica")?;
     let animacao = componente::<Animacao>(argumentos, "animacao")?;
@@ -543,6 +614,19 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         return Err("só um Modelo 3D tem animações".into());
     }
     let particulas = componente::<Particulas>(argumentos, "particulas")?;
+    let tipo = match argumentos.get("tipo") {
+        None => None,
+        Some(valor) => {
+            let tipo: Tipo = de_json(valor, "tipo")?;
+            if discriminant(&tipo) != discriminant(&objeto.tipo) {
+                return Err("o \"tipo\" muda medidas e aparência, não a espécie do objeto".into());
+            }
+            if tipo != Tipo::Camera {
+                conferir_tipo(&projeto, &tipo)?;
+            }
+            Some(tipo)
+        }
+    };
 
     pedida.aplicar(world, entidade);
     let mut avisos = Vec::new();
@@ -584,6 +668,9 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     trocar_componente(world, entidade, audio);
     trocar_componente(world, entidade, animacao);
     trocar_componente(world, entidade, particulas);
+    if let Some(tipo) = tipo {
+        world.entity_mut(entidade).insert(tipo);
+    }
     trocar_componente(world, entidade, logica.map(|l| l.filter(|l| !l.vazia())));
     let nome = nome.unwrap_or_else(|| objeto.nome.clone());
     concluir(world, Vec::new(), format!("mudou o objeto {nome}"))?;
@@ -937,6 +1024,69 @@ fn excluir_arquivo(world: &mut World, argumentos: &Argumentos) -> Result<Value, 
 }
 
 // ---- Cena ----
+
+/// Troca chaves de primeiro nível do `projeto.ron`; o resto fica como está.
+fn configurar_projeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, String> {
+    if argumentos.is_empty() {
+        return Err("diga o que configurar".into());
+    }
+    if argumentos.contains_key("versao_do_editor") {
+        return Err("\"versao_do_editor\" é do editor".into());
+    }
+    let projeto = world.resource::<Projeto>().clone();
+    let destino = arquivos::destino(&projeto.raiz, ARQUIVO_DO_PROJETO)?;
+    let antigo = fs::read(&destino).ok();
+    let atual = match &antigo {
+        Some(_) => ConfigDoProjeto::tentar_ler(&projeto)
+            .map_err(|e| format!("o projeto.ron está com problema: {e}"))?,
+        None => ConfigDoProjeto::default(),
+    };
+    let mut mapa = serde_json::to_value(&atual).map_err(|e| e.to_string())?;
+    for (chave, valor) in argumentos {
+        mapa[chave.as_str()] = valor.clone();
+    }
+    let nova: ConfigDoProjeto =
+        serde_json::from_value(mapa).map_err(|e| format!("configuração inválida: {e}"))?;
+    conferir_config(&projeto, &nova)?;
+    let formato = ron::ser::PrettyConfig::default();
+    let texto = ron::ser::to_string_pretty(&nova, formato).map_err(|e| e.to_string())? + "\n";
+    let trocas = vec![Troca {
+        caminho: ARQUIVO_DO_PROJETO.into(),
+        antes: antigo,
+        depois: Some(texto.into_bytes()),
+    }];
+    gravar_trocas(world, &trocas)?;
+    let chaves: Vec<&str> = argumentos.keys().map(String::as_str).collect();
+    let mensagem = format!("mudou as configurações: {}", chaves.join(", "));
+    concluir(world, trocas, mensagem)?;
+    Ok(json!({ "alteradas": chaves }))
+}
+
+fn conferir_config(projeto: &Projeto, c: &ConfigDoProjeto) -> Result<(), String> {
+    if c.nome.trim().is_empty() {
+        return Err("o nome do jogo não pode ficar vazio".into());
+    }
+    existente(projeto, &c.cena_inicial, Item::Cena)?;
+    for script in &c.scripts_globais {
+        existente(projeto, script, Item::Script)?;
+    }
+    imagem_de_fundo(projeto, &c.carregamento.imagem)?;
+    if !(320..=7680).contains(&c.largura) || !(240..=4320).contains(&c.altura) {
+        return Err("a janela vai de 320x240 a 7680x4320".into());
+    }
+    if !(0.0..=100.0).contains(&c.gravidade)
+        || !(0.0..=0.9).contains(&c.zona_morta)
+        || !(0.0..=1.0).contains(&c.brilho_ao_redor)
+        || !(0.0..=10.0).contains(&c.carregamento.minimo)
+    {
+        return Err("gravidade, zona_morta, brilho_ao_redor ou tempo mínimo fora da faixa".into());
+    }
+    let fora = |g| !(0.0..=1.0).contains(&c.mixer.de(g));
+    if Grupo::TODOS.into_iter().any(fora) {
+        return Err("os volumes do mixer vão de 0 a 1".into());
+    }
+    Ok(())
+}
 
 fn abrir_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, String> {
     so_estes(argumentos, &["caminho"])?;

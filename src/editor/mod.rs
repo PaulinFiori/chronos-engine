@@ -103,7 +103,7 @@ impl Plugin for EditorPlugin {
                     vista::desenhar_ligacoes,
                 ),
             )
-            .add_systems(Update, recarregar::arquivos)
+            .add_systems(Update, (recarregar::arquivos, sair_do_play))
             .add_systems(EguiPrimaryContextPass, desenhar_editor)
             .configure_sets(
                 PreUpdate,
@@ -127,6 +127,18 @@ fn calar_os_paineis(jogo: Res<Jogo>, mut entradas: Query<&mut EguiInput>) {
     for mut entrada in &mut entradas {
         entrada.events.clear();
         entrada.events.push(egui::Event::PointerGone);
+    }
+}
+
+/// No editor, o "Sair" do jogo para o Play.
+fn sair_do_play(
+    mut jogo: ResMut<Jogo>,
+    mut console: ResMut<Console>,
+    mut pedidos: MessageWriter<PedidoDeCena>,
+) {
+    if jogo.quer_sair {
+        console.escrever("O jogo pediu para sair: no build ele fecha.");
+        jogo.parar(&mut pedidos);
     }
 }
 
@@ -207,7 +219,7 @@ struct Estado<'w, 's> {
     perguntas: Local<'s, Vec<(u32, String)>>,
     limites: Query<'w, 's, &'static Limites>,
     interface: Res<'w, Desenhados>,
-    nos: Query<'w, 's, &'static ComputedNode>,
+    nos: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
     gesto: Local<'s, interface::Gesto>,
     salvar_de_novo: Local<'s, bool>,
     /// A pergunta sobre a cena mudada por fora está na tela.
@@ -785,6 +797,10 @@ fn desenhar_editor(
                     let ossos = estado.selecionado.principal().map_or_else(Vec::new, |e| {
                         ossos_de(e, &estado.filhos, &estado.nomes_de_ossos)
                     });
+                    // As ações do mapa de entrada, para os botões de tecla.
+                    let acoes: Vec<String> =
+                        estado.config.acoes.iter().map(|a| a.nome.clone()).collect();
+                    ui.data_mut(|d| d.insert_temp(inspetor::id_das_acoes(), acoes));
                     let fonte = inspetor::desenhar(
                         ui,
                         &mut commands,

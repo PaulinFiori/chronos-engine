@@ -7,7 +7,31 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 48] = [
+pub const DA_ENGINE: [&str; 72] = [
+    "ao_clicar",
+    "ao_mudar",
+    "pausar_jogo",
+    "continuar_jogo",
+    "alternar_pausa",
+    "sair_do_jogo",
+    "salvar_jogo",
+    "carregar_jogo",
+    "apagar_salvamento",
+    "volume",
+    "volume_do_som",
+    "volume_do_grupo",
+    "tom_do_som",
+    "tocar_som_em",
+    "parar_som_em",
+    "tela_cheia",
+    "sincronizacao_vertical",
+    "resolucao",
+    "restaurar_opcoes",
+    "salvar_valor",
+    "ler_valor",
+    "apagar_valor",
+    "usar_espaco",
+    "existe_salvamento",
     "ir_ate",
     "ir_para",
     "patrulhar",
@@ -57,7 +81,11 @@ pub const DA_ENGINE: [&str; 48] = [
     "arquivo",
     "jogo",
 ];
-const DO_OBJ: [&str; 29] = [
+const DO_OBJ: [&str; 33] = [
+    "valor",
+    "marcada",
+    "escolhida",
+    "ativo",
     "cor",
     "emitindo",
     "x",
@@ -88,7 +116,10 @@ const DO_OBJ: [&str; 29] = [
     "quadro_da_animacao",
     "animacao_tempo_real",
 ];
-const DO_JOGO: [&str; 13] = [
+const DO_JOGO: [&str; 16] = [
+    "pausado",
+    "espaco",
+    "opcoes",
     "controles",
     "global",
     "dt_real",

@@ -252,6 +252,8 @@ pub struct Entradas {
     valores: HashMap<Cow<'static, str>, f32>,
     apertadas: HashSet<Cow<'static, str>>,
     soltas: HashSet<Cow<'static, str>>,
+    /// Usadas pela interface: não valem até serem soltas.
+    engolidas: HashSet<Cow<'static, str>>,
     pub conectado: bool,
     /// Do primeiro controle que conta aqui.
     pub marca: Marca,
@@ -268,7 +270,27 @@ pub struct Entradas {
 
 impl Entradas {
     pub fn valor(&self, nome: &str) -> f32 {
+        if self.engolidas.contains(nome) {
+            return 0.0;
+        }
         self.valores.get(nome).copied().unwrap_or(0.0)
+    }
+
+    /// A interface usou esta entrada: os scripts não a veem até ser solta.
+    pub fn engolir(&mut self, nome: &str) {
+        let nome: Cow<'static, str> = nome.to_string().into();
+        self.apertadas.remove(&nome);
+        self.engolidas.insert(nome);
+        for jogador in &mut self.jogadores {
+            jogador.engolir_so_este(self.engolidas.iter());
+        }
+    }
+
+    fn engolir_so_este<'a>(&mut self, nomes: impl Iterator<Item = &'a Cow<'static, str>>) {
+        for nome in nomes {
+            self.apertadas.remove(nome);
+            self.engolidas.insert(nome.clone());
+        }
     }
 
     pub fn segurada(&self, nome: &str) -> bool {
@@ -480,8 +502,15 @@ impl Entradas {
     }
 
     fn anotar(&mut self, nome: Cow<'static, str>, valor: f32, apertada: bool, solta: bool) {
-        let antes = self.segurada(&nome);
+        let antes = self
+            .valores
+            .get(nome.as_ref())
+            .is_some_and(|v| *v >= LIMIAR);
         let agora = valor >= LIMIAR;
+        if !agora && !apertada && self.engolidas.remove(&nome) {
+            self.valores.insert(nome, valor);
+            return;
+        }
         if apertada || agora && !antes {
             self.apertadas.insert(nome.clone());
         }

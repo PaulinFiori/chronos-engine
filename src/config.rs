@@ -9,12 +9,14 @@ use std::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::audio::Volumes;
 use crate::navegacao::ConfigDaNavegacao;
 use crate::{
     editor::tema::Tema,
     entrada::{Acao, acoes_iniciais},
     fisica::GerarColisor,
     projeto::Projeto,
+    ui::carregamento::Carregamento,
 };
 
 pub const ARQUIVO_DO_PROJETO: &str = "projeto.ron";
@@ -48,9 +50,15 @@ pub struct ConfigDoProjeto {
     /// Scripts sem objeto, que valem em todas as cenas, em ordem.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scripts_globais: Vec<String>,
+    /// O volume de cada grupo de som, o equilíbrio que o jogo quer.
+    #[serde(skip_serializing_if = "e_o_mixer_padrao")]
+    pub mixer: Volumes,
     /// Os eventos que o projeto declara, para escolher nas listas.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eventos: Vec<String>,
+    /// A tela entre uma cena e outra.
+    #[serde(skip_serializing_if = "e_o_carregamento_padrao")]
+    pub carregamento: Carregamento,
     /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
     pub versao_do_editor: String,
 }
@@ -62,12 +70,20 @@ fn e_a_zona_padrao(zona: &f32) -> bool {
     *zona == ZONA_MORTA
 }
 
+fn e_o_mixer_padrao(v: &Volumes) -> bool {
+    *v == Volumes::default()
+}
+
 fn sem_brilho(v: &f32) -> bool {
     *v <= 0.0
 }
 
 fn e_a_navegacao_padrao(n: &ConfigDaNavegacao) -> bool {
     *n == ConfigDaNavegacao::default()
+}
+
+fn e_o_carregamento_padrao(c: &Carregamento) -> bool {
+    *c == Carregamento::default()
 }
 
 impl Default for ConfigDoProjeto {
@@ -85,7 +101,9 @@ impl Default for ConfigDoProjeto {
             colisores_de_modelos: BTreeMap::new(),
             navegacao: ConfigDaNavegacao::default(),
             scripts_globais: Vec::new(),
+            mixer: Volumes::default(),
             eventos: Vec::new(),
+            carregamento: Carregamento::default(),
             versao_do_editor: String::new(),
         }
     }
