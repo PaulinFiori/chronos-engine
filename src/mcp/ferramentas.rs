@@ -170,6 +170,7 @@ pub fn lista() -> Vec<Value> {
                 "tipo": { "type": "object", "description": "o tipo inteiro, da mesma espécie, como no ler_objeto: muda texto, tamanho, cor, âncora, aparência, opcao (\"Volume\", \"TelaCheia\", \"Sincronizacao\", \"Resolucao\", {\"Tecla\": \"pular\"}, {\"Salvamento\": 1}, {\"VolumeDoGrupo\": \"Musica\"}) e o arranjo do Grupo." },
                 "animacao": ou_nulo("object", "de um Modelo: inicial, transicao, tempo_real e clipes (nome: repetir, velocidade, eventos [nome, quadro, ate])."),
                 "particulas": ou_nulo("object", "emitindo, por_segundo, rajada, ao_iniciar, maximo, destruir_ao_acabar, vida, velocidade, direcao, abertura, raio, centro, gravidade, arrasto, forma (Ponto ou Traco(comprimento)), tamanho, cor, cor_final, brilho, aditivo, no_mundo, tempo_real."),
+                "visual": ou_nulo("object", "aparência. Na Camera: ceu {fundo: {\"Cor\": [r,g,b]}, {\"Degrade\": {alto, horizonte, chao}} ou {\"Imagem\": \"imagens/ceu.hdr\"}, brilho, giro, luz (quanto o céu ilumina)}, ambiente {cor, intensidade}, neblina {cor, queda: {\"Linear\": {inicio, fim}} ou {\"Densidade\": 0.03}, cor_do_sol}, pos {tom: \"Padrao\", \"Nenhum\", \"Reinhard\", \"Aces\", \"AgX\", \"Filmico\" ou \"Neutro\"; exposicao, saturacao, contraste, temperatura, matiz, vinheta, aberracao, desfoque {distancia, abertura}, suavizacao: \"Msaa4\", \"Msaa2\", \"Fxaa\" ou \"Nenhuma\"; oclusao} e qualidade {resolucao, suave}. Em Sol, Luz pontual e Holofote: sombra {ligada, distancia, vies}."),
             }),
         ),
         ferramenta(
@@ -184,8 +185,12 @@ pub fn lista() -> Vec<Value> {
         ),
         ferramenta(
             "escrever_arquivo",
-            "Cria ou substitui um .ron ou .rhai. .ron inválido é recusado; script com erro é \
-             gravado e a resposta traz o erro. Mudar um prefab atualiza as cópias dele. A cena \
+            "Cria ou substitui um .ron, .rhai ou .wgsl. .ron inválido é recusado; script ou shader \
+             com erro é gravado e a resposta traz o erro. Material (materiais/x.ron): cor, \
+             metalico, rugosidade e, opcionais, textura, normal, textura_de_metal, oclusao, \
+             cor_emissiva, brilho, textura_emissiva, repeticao, deslocamento, opacidade, \
+             recorte, dupla_face, sem_luz, shader, parametros. Shader (shaders/x.wgsl): \
+             fn superficie(e: Entrada, s: Superficie) -> Superficie. Mudar um prefab atualiza as cópias dele. A cena \
              aberta não se escreve por aqui.",
             json!({
                 "caminho": texto("relativo a assets/"),
@@ -195,7 +200,7 @@ pub fn lista() -> Vec<Value> {
         ),
         ferramenta(
             "editar_arquivo",
-            "Troca um trecho, que aparece uma só vez, num .ron ou .rhai.",
+            "Troca um trecho, que aparece uma só vez, num .ron, .rhai ou .wgsl.",
             json!({
                 "caminho": texto("relativo a assets/"),
                 "antigo": texto("o trecho como está"),

@@ -1,0 +1,1 @@
+(cor: (220, 220, 220), metalico: 0.0, rugosidade: 0.5, textura: "imagens/ladrilho.png", dupla_face: true, shader: "shaders/dissolver.wgsl", parametros: (0.35, 0.0, 0.0, 0.0))

@@ -384,7 +384,7 @@ descida e áreas com custo. Descida de beirais não é automática.
 
 ## 8. Rumo a uma engine completa
 
-Anotado em 27/12/2026. As fases 1 e 2 estão programadas.
+Anotado em 27/12/2026. As fases 1 a 3 estão programadas.
 
 ### Objetivo
 
@@ -419,10 +419,16 @@ sem HRTF, frente e trás, paredes, reverberação ou Doppler.
 
 ### Fase 3: visual
 
-- [ ] Céu (skybox) e neblina.
-- [ ] Ajustes de sombra e de pós-processamento.
-- [ ] Materiais com texturas, editados no editor.
-- [ ] Shaders.
+- [x] Céu (skybox) e neblina.
+- [x] Ajustes de sombra e de pós-processamento.
+- [x] Materiais com texturas, editados no editor.
+- [x] Shaders.
+
+Ficou de fora: atmosfera física e neblina volumétrica; neblina sobre o céu;
+TAA, desfoque de movimento, auto-exposição e sombras de contato; materiais em
+Modelos 3D (usam os do arquivo); compressão de texturas; shader de vértice,
+editor de shader por nós e `tempo` que siga a pausa; ações de aparência na aba
+Eventos.
 
 ### Fase 4: mundo
 

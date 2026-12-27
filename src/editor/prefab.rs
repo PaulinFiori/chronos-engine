@@ -21,6 +21,7 @@ use crate::{
     navegacao::Nav,
     particulas::Particulas,
     projeto::{Item, Projeto},
+    visual::Visual,
 };
 
 /// Uma cena em memória: o número de cada objeto, e `pai` apontando para ele.
@@ -96,6 +97,7 @@ pub struct Parte {
     logica: Option<Logica>,
     animacao: Option<Animacao>,
     particulas: Option<Particulas>,
+    visual: Option<Visual>,
     no_osso: Option<NoOsso>,
     navegacao: Option<Nav>,
 }
@@ -198,6 +200,7 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                 logica,
                 animacao: objeto.animacao.clone(),
                 particulas: objeto.particulas.clone(),
+                visual: objeto.visual.clone(),
                 no_osso: objeto.no_osso.clone(),
                 navegacao: objeto.navegacao.clone(),
             };
@@ -248,6 +251,7 @@ pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
                     || x.logica != y.logica
                     || x.animacao != y.animacao
                     || x.particulas != y.particulas
+                    || x.visual != y.visual
                     || x.no_osso != y.no_osso
                     || x.navegacao != y.navegacao
             })
@@ -289,6 +293,7 @@ pub fn mesclar(antigo: &Modelo, novo: &Modelo, copia: &Modelo) -> Modelo {
             manter!(logica, |a, b| a == b);
             manter!(animacao, |a, b| a == b);
             manter!(particulas, |a, b| a == b);
+            manter!(visual, |a, b| a == b);
             manter!(no_osso, |a, b| a == b);
             manter!(navegacao, |a, b| a == b);
         }
@@ -361,6 +366,7 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
             audio: None,
             animacao: None,
             particulas: None,
+            visual: None,
             no_osso: None,
             navegacao: None,
             prefab: None,
@@ -408,6 +414,7 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
         objeto.audio = dados.audio.clone();
         objeto.animacao = dados.animacao.clone();
         objeto.particulas = dados.particulas.clone();
+        objeto.visual = dados.visual.clone();
         objeto.no_osso = dados.no_osso.clone();
         objeto.navegacao = dados.navegacao.clone();
         objeto.fisica = dados.fisica.clone();
@@ -458,6 +465,7 @@ fn em_cena(arquivo: &str, modelo: &Modelo, raiz: &Transform) -> Result<Cena, Str
         audio: None,
         animacao: None,
         particulas: None,
+        visual: None,
         no_osso: None,
         navegacao: None,
         logica: None,
@@ -714,6 +722,7 @@ mod testes {
             audio: None,
             animacao: None,
             particulas: None,
+            visual: None,
             no_osso: None,
             navegacao: None,
             prefab: None,

@@ -10,6 +10,7 @@ use avian3d::prelude::Collider;
 use bevy::prelude::*;
 use rhai::{AST, ASTNode, Array, Dynamic, Engine, Map, Scope, debugger::DebuggerCommand};
 
+use crate::visual::Ajuste as Visual;
 use crate::{
     acoes::Disparo,
     animacao::{Aviso, Comando},
@@ -431,6 +432,8 @@ pub enum Pedido {
     TocarSom(Entity, bool, f32),
     /// `volume_do_grupo()`: (grupo, volume, segundos).
     Mixer(Grupo, f32, f32),
+    /// `neblina()`, `exposicao()` e os outros ajustes de aparência.
+    Visual(crate::visual::Ajuste),
     Ligar(String, Ligacao),
     Desligar(String, Ligacao),
     /// Chama `funcao` em todos do grupo.
@@ -1036,6 +1039,39 @@ fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfitriao>>) {
     registrar!("volume_do_grupo", |h, g: &str, v: Dynamic, s: Dynamic| {
         no_mixer(&mut h, g, &v, real(&s) as f32)
     });
+    fn no_visual(h: &mut Anfitriao, ajuste: Visual) {
+        h.pedidos.push(Pedido::Visual(ajuste));
+    }
+    let n = |v: &Dynamic| real(v) as f32;
+    registrar!("neblina", |h, i: Dynamic, f: Dynamic| no_visual(
+        &mut h,
+        Visual::Neblina(n(&i), n(&f))
+    ));
+    registrar!("densidade_da_neblina", |h, d: Dynamic| no_visual(
+        &mut h,
+        Visual::Densidade(n(&d))
+    ));
+    registrar!("cor_da_neblina", |h, r: i64, g: i64, b: i64| {
+        let c = |v: i64| v.clamp(0, 255) as u8;
+        no_visual(&mut h, Visual::CorDaNeblina(c(r), c(g), c(b)))
+    });
+    registrar!("sem_neblina", |h| no_visual(&mut h, Visual::SemNeblina));
+    registrar!("exposicao", |h, v: Dynamic| no_visual(
+        &mut h,
+        Visual::Exposicao(n(&v))
+    ));
+    registrar!("saturacao", |h, v: Dynamic| no_visual(
+        &mut h,
+        Visual::Saturacao(n(&v))
+    ));
+    registrar!("brilho_do_ceu", |h, v: Dynamic| no_visual(
+        &mut h,
+        Visual::BrilhoDoCeu(n(&v))
+    ));
+    registrar!("giro_do_ceu", |h, v: Dynamic| no_visual(
+        &mut h,
+        Visual::GiroDoCeu(n(&v))
+    ));
     let mensagens = anfitriao.clone();
     motor.on_print(move |texto| {
         if let Ok(mut h) = mensagens.write() {

@@ -60,6 +60,7 @@ pub fn criar_projeto(pasta: &Path, nome: Option<&str>) -> Result<(), String> {
         "prefabs",
         "modelos",
         "imagens",
+        "shaders",
     ] {
         fs::create_dir_all(assets.join(sub)).map_err(erro)?;
     }
@@ -88,6 +89,7 @@ pub enum Item {
     Prefab,
     Modelo,
     Imagem,
+    Shader,
 }
 
 impl Item {
@@ -101,6 +103,7 @@ impl Item {
             Self::Prefab => "Prefab",
             Self::Modelo => "Modelo",
             Self::Imagem => "Imagem",
+            Self::Shader => "Shader",
         }
     }
 
@@ -112,6 +115,7 @@ impl Item {
             Self::Audio => Some("ogg"),
             Self::Modelo => Some("glb"),
             Self::Imagem => Some("png"),
+            Self::Shader => Some("wgsl"),
         }
     }
 
@@ -123,6 +127,7 @@ impl Item {
                 "(\n    cor: (200, 200, 200),\n    metalico: 0.0,\n    rugosidade: 0.5,\n)\n"
             }
             Self::Script => SCRIPT_NOVO,
+            Self::Shader => SHADER_NOVO,
         }
     }
 
@@ -136,7 +141,9 @@ impl Item {
             "rhai" => Some(Self::Script),
             "ogg" | "oga" => Some(Self::Audio),
             "glb" | "gltf" => Some(Self::Modelo),
-            "png" => Some(Self::Imagem),
+            // `.hdr` só serve de panorama do céu.
+            "png" | "hdr" => Some(Self::Imagem),
+            "wgsl" => Some(Self::Shader),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
             "ron" if e_prefab(caminho) => Some(Self::Prefab),
             "ron" => Some(Self::Cena),
@@ -260,6 +267,17 @@ const CENA_NOVA: &str = "(
 )
 ";
 
+pub const SHADER_NOVO: &str = "// Muda a aparência de cada ponto da superfície. Devolva `s`.
+// e.uv, e.posicao (mundo), e.normal, e.vista, e.tempo (segundos),
+// e.parametros (os 4 números do material). textura(e.uv) lê a textura.
+// s.cor (com transparência), s.brilho, s.metalico, s.rugosidade.
+fn superficie(e: Entrada, s: Superficie) -> Superficie {
+    var saida = s;
+    saida.cor = s.cor * textura(e.uv);
+    return saida;
+}
+";
+
 const SCRIPT_NOVO: &str = "// Roda uma vez, quando o objeto começa.
 fn ao_iniciar(obj) {
     obj
@@ -275,13 +293,111 @@ fn atualizar(obj, dt, jogo) {
 }
 ";
 
-/// Material guardado em arquivo, para vários objetos usarem o mesmo.
+/// Material guardado em arquivo, para vários objetos usarem o mesmo. Os
+/// campos no padrão ficam fora do arquivo.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
     pub cor: (u8, u8, u8),
     pub metalico: f32,
     pub rugosidade: f32,
+    /// Imagem `.png` que pinta a superfície (multiplica a cor).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub textura: String,
+    /// Relevo (convenção do glTF e do OpenGL: verde para cima).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub normal: String,
+    /// Verde: rugosidade; azul: metálico (como no glTF).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub textura_de_metal: String,
+    /// Sombra das frestas, no vermelho.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oclusao: String,
+    /// Cor da luz própria; só aparece com `brilho` acima de 0.
+    #[serde(default = "branco", skip_serializing_if = "e_branco")]
+    pub cor_emissiva: (u8, u8, u8),
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub brilho: f32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub textura_emissiva: String,
+    /// Quantas vezes a textura se repete em cada direção.
+    #[serde(default = "um_por_um", skip_serializing_if = "e_um_por_um")]
+    pub repeticao: (f32, f32),
+    #[serde(default, skip_serializing_if = "e_origem")]
+    pub deslocamento: (f32, f32),
+    /// Abaixo de 1 é transparente.
+    #[serde(default = "um", skip_serializing_if = "e_um")]
+    pub opacidade: f32,
+    /// Acima de 0, o que na textura for mais transparente que isso some.
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub recorte: f32,
+    #[serde(default, skip_serializing_if = "desligado")]
+    pub dupla_face: bool,
+    /// Sem luz nem sombra: a cor como está.
+    #[serde(default, skip_serializing_if = "desligado")]
+    pub sem_luz: bool,
+    /// Arquivo `.wgsl` de `shaders/`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shader: String,
+    /// Os quatro números que o shader recebe.
+    #[serde(default, skip_serializing_if = "sem_parametros")]
+    pub parametros: (f32, f32, f32, f32),
+}
+
+fn branco() -> (u8, u8, u8) {
+    (255, 255, 255)
+}
+fn e_branco(c: &(u8, u8, u8)) -> bool {
+    *c == branco()
+}
+fn e_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+fn um() -> f32 {
+    1.0
+}
+fn e_um(v: &f32) -> bool {
+    *v == 1.0
+}
+fn um_por_um() -> (f32, f32) {
+    (1.0, 1.0)
+}
+fn e_um_por_um(v: &(f32, f32)) -> bool {
+    *v == um_por_um()
+}
+fn e_origem(v: &(f32, f32)) -> bool {
+    *v == (0.0, 0.0)
+}
+fn desligado(v: &bool) -> bool {
+    !*v
+}
+fn sem_parametros(v: &(f32, f32, f32, f32)) -> bool {
+    *v == (0.0, 0.0, 0.0, 0.0)
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            cor: (200, 200, 200),
+            metalico: 0.0,
+            rugosidade: 0.5,
+            textura: String::new(),
+            normal: String::new(),
+            textura_de_metal: String::new(),
+            oclusao: String::new(),
+            cor_emissiva: branco(),
+            brilho: 0.0,
+            textura_emissiva: String::new(),
+            repeticao: um_por_um(),
+            deslocamento: (0.0, 0.0),
+            opacidade: 1.0,
+            recorte: 0.0,
+            dupla_face: false,
+            sem_luz: false,
+            shader: String::new(),
+            parametros: (0.0, 0.0, 0.0, 0.0),
+        }
+    }
 }
 
 impl Material {
@@ -394,9 +510,11 @@ impl Projeto {
             Some(Item::Prefab) => "prefabs",
             Some(Item::Modelo) => return self.importar_modelo(origem),
             Some(Item::Imagem) => "imagens",
+            Some(Item::Shader) => "shaders",
             _ => {
                 return Err(
-                    "a engine só usa arquivos .ron, .rhai, .ogg, .png, .glb e .gltf".into(),
+                    "a engine só usa arquivos .ron, .rhai, .wgsl, .ogg, .png, .hdr, .glb e .gltf"
+                        .into(),
                 );
             }
         };

@@ -8,6 +8,7 @@ use std::{
 use bevy::{
     camera::primitives::Aabb,
     gltf::{GltfAssetLabel, GltfLoaderSettings},
+    light::CascadeShadowConfigBuilder,
     math::Affine3A,
     prelude::*,
     world_serialization::WorldAssetRoot,
@@ -27,6 +28,11 @@ use crate::{
     ui::{
         Ancora,
         elementos::{Alinhamento, Aparencia, Direcao, Opcao, aparencia_padrao, e_sim, sim},
+    },
+    visual::{
+        Visual,
+        shader::{ComShader, DoProjeto, ParametrosDoArquivo, Shaders},
+        texturas::Texturas,
     },
 };
 
@@ -84,6 +90,9 @@ pub struct Objeto {
     /// Faz parte de uma cópia de prefab (ou do próprio arquivo de prefab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<DoPrefab>,
+    /// Céu, neblina e pós-processamento (câmera) ou sombra (luzes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<Visual>,
 }
 
 /// De que prefab o objeto veio. A raiz de uma cópia é a `parte` 0; os de
@@ -587,7 +596,11 @@ pub type DadosDaCena<'w, 's> = Query<
         Option<&'static Logica>,
         Option<&'static Animacao>,
         Option<&'static Particulas>,
-        (Option<&'static NoOsso>, Option<&'static Nav>),
+        (
+            Option<&'static NoOsso>,
+            Option<&'static Nav>,
+            Option<&'static Visual>,
+        ),
     ),
 >;
 
@@ -729,6 +742,10 @@ pub fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Insta
             Some(nav) => alvo.insert(nav.clone()),
             None => alvo.remove::<Nav>(),
         };
+        match &objeto.visual {
+            Some(visual) => alvo.insert(visual.clone()),
+            None => alvo.remove::<Visual>(),
+        };
         match &objeto.particulas {
             Some(particulas) => alvo.insert(particulas.clone()),
             None => alvo.remove::<Particulas>(),
@@ -809,6 +826,9 @@ pub fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) -> Entity {
     }
     if let Some(logica) = objeto.logica {
         entidade.insert(logica);
+    }
+    if let Some(visual) = objeto.visual {
+        entidade.insert(visual);
     }
     entidade.id()
 }
@@ -902,10 +922,23 @@ pub fn carregar_gltf(servidor: &AssetServer, arquivo: &str) -> Handle<bevy::gltf
 
 /// Cria ou atualiza malha, material e luz quando o `Tipo` ou o material mudam.
 /// Assim o editor só precisa alterar os componentes.
+#[allow(clippy::too_many_arguments)]
 fn aplicar_tipo(
     mut commands: Commands,
-    objetos: Query<(Entity, Ref<Tipo>, Option<Ref<UsaMaterial>>)>,
+    objetos: Query<(
+        Entity,
+        Ref<Tipo>,
+        Option<Ref<UsaMaterial>>,
+        Option<Ref<Visual>>,
+    )>,
     mut removidos: RemovedComponents<UsaMaterial>,
+    mut sem_visual: RemovedComponents<Visual>,
+    // Sem eles (nos testes), materiais saem sem textura nem shader.
+    imagens: Option<ResMut<Assets<Image>>>,
+    mut texturas: Option<ResMut<Texturas>>,
+    mut shaders: Option<ResMut<Shaders>>,
+    codigos: Option<ResMut<Assets<bevy::shader::Shader>>>,
+    com_shader: Option<ResMut<Assets<ComShader>>>,
     versao: Res<VersaoDosMateriais>,
     projeto: Res<Projeto>,
     // Sem ele (nos testes), os modelos não carregam.
@@ -916,8 +949,21 @@ fn aplicar_tipo(
     mut ultimos: Local<HashMap<String, Material>>,
 ) {
     let removidos: Vec<Entity> = removidos.read().collect();
-    for (entidade, tipo, usa) in &objetos {
-        let mudou = tipo.is_changed()
+    let sem_visual: Vec<Entity> = sem_visual.read().collect();
+    let (mut imagens, mut codigos, mut com_shader) = (imagens, codigos, com_shader);
+    for (entidade, tipo, usa, visual) in &objetos {
+        // A sombra é do componente de luz, que se refaz junto.
+        let luz_mudou = matches!(
+            *tipo,
+            Tipo::Sol { .. } | Tipo::LuzPontual { .. } | Tipo::Holofote { .. }
+        ) && (sem_visual.contains(&entidade)
+            || visual.as_ref().is_some_and(|v| v.is_changed()));
+        let sombra = visual
+            .as_ref()
+            .and_then(|v| v.sombra.clone())
+            .unwrap_or_default();
+        let mudou = luz_mudou
+            || tipo.is_changed()
             || removidos.contains(&entidade)
             || usa
                 .as_ref()
@@ -937,18 +983,54 @@ fn aplicar_tipo(
                 Err(_) => None,
             }
         });
-        let mut material = |(r, g, b): (u8, u8, u8)| {
-            let novo = match &do_arquivo {
-                Some(m) => StandardMaterial {
-                    base_color: Color::srgb_u8(m.cor.0, m.cor.1, m.cor.2),
-                    metallic: m.metalico,
-                    perceptual_roughness: m.rugosidade,
-                    ..default()
-                },
-                None => Color::srgb_u8(r, g, b).into(),
+        // O material pronto do objeto, comum ou com shader.
+        if tipo.tem_malha() {
+            let cor = match *tipo {
+                Tipo::Plano { cor, .. }
+                | Tipo::Capsula { cor, .. }
+                | Tipo::Caixa { cor, .. }
+                | Tipo::Esfera { cor, .. } => cor,
+                _ => default(),
             };
-            MeshMaterial3d(materiais.add(novo))
-        };
+            let dados = do_arquivo.unwrap_or(Material {
+                cor,
+                rugosidade: 0.5,
+                ..default()
+            });
+            let mut textura = |arquivo: &str, e_cor: bool| {
+                texturas
+                    .as_mut()?
+                    .carregar(&projeto.raiz, arquivo, e_cor, imagens.as_mut()?)
+            };
+            let base = padrao(&dados, &mut textura);
+            let shader = (!dados.shader.is_empty())
+                .then(|| {
+                    shaders
+                        .as_mut()?
+                        .carregar(&projeto.raiz, &dados.shader, codigos.as_mut()?)
+                })
+                .flatten();
+            let mut alvo = commands.entity(entidade);
+            match (shader, com_shader.as_mut()) {
+                (Some(shader), Some(com_shader)) => {
+                    let parametros = Vec4::from(<[f32; 4]>::from(dados.parametros));
+                    let novo = com_shader.add(ComShader {
+                        extension: DoProjeto {
+                            parametros,
+                            textura: textura(&dados.textura, true),
+                            shader,
+                        },
+                        base,
+                    });
+                    alvo.insert((MeshMaterial3d(novo), ParametrosDoArquivo(parametros)));
+                    alvo.remove::<MeshMaterial3d<StandardMaterial>>();
+                }
+                _ => {
+                    alvo.insert(MeshMaterial3d(materiais.add(base)));
+                    alvo.remove::<(MeshMaterial3d<ComShader>, ParametrosDoArquivo)>();
+                }
+            }
+        }
         let mut entidade = commands.entity(entidade);
         match *tipo {
             Tipo::Modelo { ref arquivo } => {
@@ -963,30 +1045,35 @@ fn aplicar_tipo(
                 }
                 &mut entidade
             }
-            Tipo::Plano { tamanho, cor } => entidade.insert((
-                Mesh3d(meshes.add(Plane3d::default().mesh().size(tamanho, tamanho))),
-                material(cor),
-            )),
+            Tipo::Plano { tamanho, .. } => entidade.insert(Mesh3d(meshes.add(com_tangentes(
+                Plane3d::default().mesh().size(tamanho, tamanho),
+            )))),
             Tipo::Capsula {
-                raio,
-                comprimento,
-                cor,
-            } => entidade.insert((
-                Mesh3d(meshes.add(Capsule3d::new(raio, comprimento))),
-                material(cor),
+                raio, comprimento, ..
+            } => entidade.insert(Mesh3d(
+                meshes.add(com_tangentes(Capsule3d::new(raio, comprimento))),
             )),
             Tipo::Caixa {
-                tamanho: (x, y, z),
-                cor,
-            } => entidade.insert((Mesh3d(meshes.add(Cuboid::new(x, y, z))), material(cor))),
-            Tipo::Esfera { raio, cor } => {
-                entidade.insert((Mesh3d(meshes.add(Sphere::new(raio))), material(cor)))
-            }
-            Tipo::Sol { lux } => entidade.insert(DirectionalLight {
-                illuminance: lux,
-                shadow_maps_enabled: true,
-                ..default()
-            }),
+                tamanho: (x, y, z), ..
+            } => entidade.insert(Mesh3d(meshes.add(com_tangentes(Cuboid::new(x, y, z))))),
+            Tipo::Esfera { raio, .. } => entidade.insert(Mesh3d(
+                meshes.add(com_tangentes(Sphere::new(raio).mesh().uv(48, 24))),
+            )),
+            Tipo::Sol { lux } => entidade.insert((
+                DirectionalLight {
+                    illuminance: lux,
+                    shadow_maps_enabled: sombra.ligada,
+                    shadow_depth_bias: DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS * sombra.vies,
+                    shadow_normal_bias: DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS * sombra.vies,
+                    ..default()
+                },
+                CascadeShadowConfigBuilder {
+                    maximum_distance: sombra.distancia,
+                    first_cascade_far_bound: (sombra.distancia / 15.0).max(1.0),
+                    ..default()
+                }
+                .build(),
+            )),
             Tipo::Camera => entidade.insert(Camera3d::default()),
             // A interface é desenhada por `ui.rs`.
             Tipo::Vazio
@@ -1001,7 +1088,9 @@ fn aplicar_tipo(
             Tipo::LuzPontual { lumens, alcance } => entidade.insert(PointLight {
                 intensity: lumens,
                 range: alcance,
-                shadow_maps_enabled: true,
+                shadow_maps_enabled: sombra.ligada,
+                shadow_depth_bias: PointLight::DEFAULT_SHADOW_DEPTH_BIAS * sombra.vies,
+                shadow_normal_bias: PointLight::DEFAULT_SHADOW_NORMAL_BIAS * sombra.vies,
                 ..default()
             }),
             Tipo::Holofote {
@@ -1013,10 +1102,60 @@ fn aplicar_tipo(
                 range: alcance,
                 outer_angle: angulo.to_radians(),
                 inner_angle: angulo.to_radians() * 0.8,
-                shadow_maps_enabled: true,
+                shadow_maps_enabled: sombra.ligada,
+                shadow_depth_bias: SpotLight::DEFAULT_SHADOW_DEPTH_BIAS * sombra.vies,
+                shadow_normal_bias: SpotLight::DEFAULT_SHADOW_NORMAL_BIAS * sombra.vies,
                 ..default()
             }),
         };
+    }
+}
+
+/// Malha com tangentes, que o mapa de relevo precisa.
+fn com_tangentes(forma: impl Into<Mesh>) -> Mesh {
+    let mut malha: Mesh = forma.into();
+    if let Err(erro) = malha.generate_tangents() {
+        warn!("tangentes: {erro}");
+    }
+    malha
+}
+
+/// O material do Bevy feito dos dados do arquivo.
+fn padrao(
+    m: &Material,
+    textura: &mut impl FnMut(&str, bool) -> Option<Handle<Image>>,
+) -> StandardMaterial {
+    let emissiva = Color::srgb_u8(m.cor_emissiva.0, m.cor_emissiva.1, m.cor_emissiva.2);
+    let alpha_mode = if m.opacidade < 1.0 {
+        AlphaMode::Blend
+    } else if m.recorte > 0.0 {
+        AlphaMode::Mask(m.recorte)
+    } else {
+        AlphaMode::Opaque
+    };
+    let com_metal = textura(&m.textura_de_metal, false);
+    let textura_emissiva = textura(&m.textura_emissiva, true);
+    StandardMaterial {
+        base_color: Color::srgb_u8(m.cor.0, m.cor.1, m.cor.2).with_alpha(m.opacidade),
+        base_color_texture: textura(&m.textura, true),
+        // Com o mapa, os números multiplicam: 1 deixa o mapa mandar.
+        metallic: m.metalico,
+        perceptual_roughness: m.rugosidade,
+        metallic_roughness_texture: com_metal,
+        normal_map_texture: textura(&m.normal, false),
+        occlusion_texture: textura(&m.oclusao, false),
+        emissive: emissiva.to_linear() * m.brilho,
+        emissive_texture: textura_emissiva,
+        uv_transform: bevy::math::Affine2::from_scale_angle_translation(
+            Vec2::from(m.repeticao),
+            0.0,
+            Vec2::from(m.deslocamento),
+        ),
+        alpha_mode,
+        unlit: m.sem_luz,
+        double_sided: m.dupla_face,
+        cull_mode: (!m.dupla_face).then_some(bevy::render::render_resource::Face::Back),
+        ..default()
     }
 }
 
@@ -1065,7 +1204,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                 logica,
                 animacao,
                 particulas,
-                (no_osso, nav),
+                (no_osso, nav, visual),
             )| {
                 let mut objeto = Objeto {
                     nome: nome.to_string(),
@@ -1086,6 +1225,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                     navegacao: nav.cloned(),
                     prefab: prefab.cloned(),
                     logica: logica.filter(|l| !l.vazia()).cloned(),
+                    visual: visual.filter(|v| !v.vazio()).cloned(),
                 };
                 posicionar(&mut objeto, transform);
                 // Quem segue um osso tem a posição recalculada a cada quadro:

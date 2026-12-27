@@ -1,0 +1,1 @@
+(cor: (60, 220, 255), metalico: 0.0, rugosidade: 0.5, opacidade: 0.7, shader: "shaders/holograma.wgsl")

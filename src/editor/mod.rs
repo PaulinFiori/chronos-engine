@@ -21,6 +21,7 @@ mod inspetor_logica;
 mod inspetor_navegacao;
 mod inspetor_particulas;
 mod inspetor_varios;
+mod inspetor_visual;
 mod interface;
 pub(crate) mod janelas;
 mod menu;
@@ -69,6 +70,7 @@ use crate::{
     scripts::Scripts,
     ui::Desenhados,
     vigia::MudouFora,
+    visual::Visual,
 };
 use alcas::{Arrasto, Ferramenta, Frente};
 use egui_dock::DockArea;
@@ -179,7 +181,11 @@ pub(crate) type Objetos<'w, 's> = Query<
         Option<&'static Logica>,
         Option<&'static Animacao>,
         Option<&'static Particulas>,
-        (Option<&'static NoOsso>, Option<&'static Nav>),
+        (
+            Option<&'static NoOsso>,
+            Option<&'static Nav>,
+            Option<&'static Visual>,
+        ),
     ),
     Without<CameraDoEditor>,
 >;

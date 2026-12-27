@@ -30,6 +30,7 @@ use crate::{
         mapa_das_opcoes, para_dynamic,
     },
     vibracao::{self, Vibracoes},
+    visual::VisualNoPlay,
 };
 
 /// Eventos que geram outros eventos param aqui, para não travar o quadro.
@@ -715,6 +716,7 @@ pub fn despachar(
     let Extras {
         mut opcoes,
         mut mesa,
+        mut visual,
         config,
         arquivo_da_cena,
         logicas,
@@ -804,6 +806,11 @@ pub fn despachar(
                     let estado = mundo.estados.entry(entidade).or_default();
                     estado.som = Some(tocar);
                     estado.transicao_do_som = Some(segundos.max(0.0));
+                }
+                Pedido::Visual(ajuste) => {
+                    if let Some(visual) = &mut visual {
+                        visual.ajustes.push(ajuste);
+                    }
                 }
                 Pedido::Mixer(grupo, volume, segundos) => {
                     if let Some(mesa) = &mut mesa {
@@ -1186,6 +1193,9 @@ pub fn despachar(
         match ler_proxima(&projeto, &arquivo) {
             Ok(nova) => {
                 scripts.trocar_de_cena();
+                if let Some(visual) = &mut visual {
+                    visual.ajustes.clear();
+                }
                 mundo.recomecar(&mut commands);
                 jogo.cenas_trocadas += 1;
                 jogo.cena_do_play = Some(arquivo.clone());
@@ -1261,6 +1271,7 @@ pub fn despachar(
 pub(crate) struct Extras<'w, 's> {
     opcoes: Option<ResMut<'w, Opcoes>>,
     mesa: Option<ResMut<'w, Mesa>>,
+    visual: Option<ResMut<'w, VisualNoPlay>>,
     config: Option<Res<'w, ConfigDoProjeto>>,
     arquivo_da_cena: Option<Res<'w, ArquivoDaCena>>,
     logicas: Query<'w, 's, &'static Logica>,

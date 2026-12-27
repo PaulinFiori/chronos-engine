@@ -95,15 +95,22 @@ fn atender(mudanca: &MudouFora, alvos: &mut Alvos) {
         }
     } else if nome.starts_with("modelos/") {
         recarregar_modelos(mudanca, &nome, alvos);
-    } else if extensao == "png" {
+    } else if matches!(extensao, "png" | "hdr") {
         if let Some(servidor) = &alvos.servidor
             && !excluido
         {
             servidor.reload(nome.clone());
         }
+        // Materiais e céu leem a imagem por conta própria.
+        alvos.versao.0 += 1;
         alvos
             .console
             .escrever(format!("Imagem {como} no disco: {nome}"));
+    } else if extensao == "wgsl" {
+        alvos.versao.0 += 1;
+        alvos
+            .console
+            .escrever(format!("Shader {como} no disco: {nome}"));
     } else if !matches!(extensao, "ogg" | "oga") {
         alvos
             .console

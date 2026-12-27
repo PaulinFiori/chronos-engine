@@ -151,7 +151,13 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
         menu(ui, "Assets", &mut |ui| {
             ui.add_enabled_ui(editando, |ui| {
                 ui.menu_button("Criar", |ui| {
-                    for tipo in [Item::Pasta, Item::Cena, Item::Material, Item::Script] {
+                    for tipo in [
+                        Item::Pasta,
+                        Item::Cena,
+                        Item::Material,
+                        Item::Script,
+                        Item::Shader,
+                    ] {
                         item(ui, true, tipo.nome(), "", Pedido::Criar(tipo), s);
                     }
                 });

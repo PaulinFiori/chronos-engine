@@ -27,7 +27,10 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 tiny_http = "0.12"
 getrandom = "0.4"
 base64 = "0.23"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+# Céu (cubo em meia precisão) e conferência dos shaders (o mesmo naga do Bevy).
+half = "2"
+naga = { version = "30", features = ["wgsl-in"] }
 
 # Sem otimização o Bevy fica muito lento em debug.
 [profile.dev]

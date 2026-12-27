@@ -1,0 +1,5 @@
+(
+    nome: "Visual",
+    cena_inicial: "cenas/principal.ron",
+    brilho_ao_redor: 0.2,
+)

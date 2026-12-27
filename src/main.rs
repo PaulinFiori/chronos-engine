@@ -30,6 +30,7 @@ mod testes_menus;
 mod ui;
 mod vibracao;
 mod vigia;
+mod visual;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -55,6 +56,7 @@ use projeto::Projeto;
 use registro::RegistroPlugin;
 use ui::InterfacePlugin;
 use vigia::VigiaPlugin;
+use visual::VisualPlugin;
 
 fn main() -> ExitCode {
     match preparar() {
@@ -145,6 +147,7 @@ fn rodar() {
             InterfacePlugin,
             RegistroPlugin,
             OpcoesPlugin { janela: e_jogo },
+            VisualPlugin,
         ));
     if e_jogo {
         app.add_systems(Update, (comecar_o_jogo, medir_a_vista, sair_do_jogo));

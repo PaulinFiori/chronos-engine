@@ -202,6 +202,7 @@ mod testes {
                 audio: None,
                 animacao: None,
                 particulas: None,
+                visual: None,
                 no_osso: None,
                 navegacao: None,
                 prefab: None,

@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, Color32};
 
 use super::{
     Objetos, hierarquia, inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_varios,
-    tema,
+    inspetor_visual, tema,
 };
 use crate::{
     animacao::{Animacao, Clipes, NoOsso, Previa},
@@ -24,6 +24,7 @@ use crate::{
         Ancora,
         elementos::{Alinhamento, Aparencia, Direcao, Opcao},
     },
+    visual::Visual,
 };
 
 /// Guarda os graus digitados. Converter o quaternion de volta a cada quadro
@@ -130,7 +131,7 @@ pub fn desenhar(
         logica,
         animacao,
         particulas,
-        (no_osso, nav),
+        (no_osso, nav, visual),
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         ui.weak("Selecione um objeto na hierarquia.");
@@ -207,6 +208,13 @@ pub fn desenhar(
                         };
                     }
                 });
+            }
+            if let Some(novo) = inspetor_visual::desenhar(ui, &tipo, visual, projeto) {
+                if novo.vazio() {
+                    commands.entity(entidade).remove::<Visual>();
+                } else {
+                    commands.entity(entidade).insert(novo);
+                }
             }
             let atuais = usa_scripts.map_or_else(Vec::new, |s| s.0.clone());
             secao(ui, "Scripts", |ui| {

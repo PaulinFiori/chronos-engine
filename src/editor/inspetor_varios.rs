@@ -9,7 +9,7 @@ use bevy_egui::egui;
 use super::{
     Objetos,
     inspetor::{self, Angulos, secao},
-    inspetor_fisica, inspetor_navegacao, inspetor_particulas, selecao, tema,
+    inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_visual, selecao, tema,
 };
 use crate::{
     animacao::{Animacao, Clipes},
@@ -20,6 +20,7 @@ use crate::{
     parentesco::Pai,
     particulas::Particulas,
     projeto::{Item, Projeto},
+    visual::Visual,
 };
 
 struct Retrato {
@@ -34,6 +35,7 @@ struct Retrato {
     animacao: Option<Animacao>,
     particulas: Option<Particulas>,
     navegacao: Option<Nav>,
+    visual: Option<Visual>,
 }
 
 /// `selecionados` tem o principal por último.
@@ -61,6 +63,7 @@ pub fn desenhar(
             animacao: o.12.cloned(),
             particulas: o.13.cloned(),
             navegacao: o.14.1.cloned(),
+            visual: o.14.2.cloned(),
         })
         .collect();
     let principal = retratos.last()?;
@@ -119,6 +122,7 @@ pub fn desenhar(
                 }));
             }
             editar_particulas(ui, commands, &retratos, projeto);
+            editar_sombras(ui, commands, &retratos);
             editar_navegacao(ui, commands, &retratos, &nomes);
             editar_fisicas(ui, commands, &retratos, &nomes);
         });
@@ -636,6 +640,40 @@ fn editar_navegacao(
             Some(nova) => entidade.insert(nova.clone()),
             None => entidade.remove::<Nav>(),
         };
+    }
+}
+
+/// Várias luzes: a sombra de todas muda junto.
+fn editar_sombras(ui: &mut egui::Ui, commands: &mut Commands, retratos: &[Retrato]) {
+    let principal = &retratos[retratos.len() - 1];
+    let luz = |t: &Tipo| {
+        matches!(
+            t,
+            Tipo::Sol { .. } | Tipo::LuzPontual { .. } | Tipo::Holofote { .. }
+        )
+    };
+    if !retratos.iter().all(|r| luz(&r.tipo)) {
+        return;
+    }
+    let de = |r: &Retrato| r.visual.as_ref().and_then(|v| v.sombra.clone());
+    let mut nova = de(principal);
+    let antes = nova.clone();
+    let do_sol = retratos.iter().all(|r| matches!(r.tipo, Tipo::Sol { .. }));
+    secao(ui, "Sombra", |ui| {
+        inspetor_visual::sombra(ui, &mut nova, do_sol);
+    });
+    if nova == antes {
+        return;
+    }
+    for retrato in retratos {
+        let mut visual = retrato.visual.clone().unwrap_or_default();
+        visual.sombra = nova.clone();
+        let mut entidade = commands.entity(retrato.entidade);
+        if visual.vazio() {
+            entidade.remove::<Visual>();
+        } else {
+            entidade.insert(visual);
+        }
     }
 }
 

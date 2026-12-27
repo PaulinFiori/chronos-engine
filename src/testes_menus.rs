@@ -12,6 +12,7 @@ use crate::{
     logica::{Ligacao, Logica, Salva},
     projeto::Projeto,
     scripts::{Interacao, Pedido, Scripts},
+    visual::{Ajuste, VisualNoPlay},
 };
 
 fn app(nome: &str) -> App {
@@ -256,4 +257,22 @@ fn salvar_e_carregar_devolvem_o_que_foi_marcado() {
     let solto = por_nome(&mut app, "Solto").unwrap();
     assert_eq!(valor(&app, solto, "vida"), 100);
     sem_erros(&app);
+}
+
+#[test]
+fn o_script_ajusta_o_visual_so_durante_o_play() {
+    let mut app = app("visual");
+    app.init_resource::<VisualNoPlay>();
+    let caixa = objeto(&mut app, 0, "Caixa", Tipo::Vazio, Logica::default());
+    script(
+        &mut app,
+        caixa,
+        "v.rhai",
+        "fn ao_iniciar(obj) { neblina(2, 8); exposicao(1.5); obj }",
+    );
+    jogar(&mut app, 3);
+    assert_eq!(
+        app.world().resource::<VisualNoPlay>().ajustes,
+        [Ajuste::Neblina(2.0, 8.0), Ajuste::Exposicao(1.5)]
+    );
 }

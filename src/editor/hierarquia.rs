@@ -27,6 +27,7 @@ use crate::{
         Ancora,
         elementos::{Alinhamento, Direcao},
     },
+    visual::Visual,
 };
 
 #[derive(Resource, Default)]
@@ -791,6 +792,7 @@ pub struct Copiado {
     particulas: Option<Particulas>,
     no_osso: Option<NoOsso>,
     navegacao: Option<Nav>,
+    visual: Option<Visual>,
 }
 
 /// Os objetos e tudo o que está dentro deles, sempre o pai antes do filho.
@@ -816,7 +818,7 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
             logica,
             animacao,
             particulas,
-            (no_osso, nav),
+            (no_osso, nav, visual),
         )) = objetos.get(ramo[i])
         {
             if *tipo != Tipo::Camera {
@@ -840,6 +842,7 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
                     particulas: particulas.cloned(),
                     no_osso: no_osso.cloned(),
                     navegacao: nav.cloned(),
+                    visual: visual.cloned(),
                 });
             }
         }
@@ -898,6 +901,7 @@ pub fn do_prefab(caminho: &Path) -> Result<Vec<Copiado>, String> {
             particulas: o.particulas,
             no_osso: o.no_osso,
             navegacao: o.navegacao,
+            visual: o.visual,
         })
         .collect())
 }
@@ -988,6 +992,9 @@ fn colar(
         }
         if let Some(particulas) = &copiado.particulas {
             novo.insert(particulas.clone());
+        }
+        if let Some(visual) = &copiado.visual {
+            novo.insert(visual.clone());
         }
         if let Some(logica) = &copiado.logica {
             let mut logica = logica.clone();
@@ -1141,6 +1148,7 @@ mod testes {
             particulas: None,
             no_osso: None,
             navegacao: None,
+            visual: None,
             prefab: None,
             logica: None,
         };

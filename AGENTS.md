@@ -51,6 +51,10 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/navegacao.rs` | Área navegável: junta o cenário e atende o `caminho()` |
 | `src/navegacao/grade.rs` | Grade de pisos e busca de caminho, só geometria |
 | `src/navegacao/agente.rs` | `Nav`: agente, obstáculo, salto e área; o andar dos agentes |
+| `src/visual.rs` | `Visual`: céu, luz ambiente, neblina, pós-processamento e sombras; aplica nas câmeras |
+| `src/visual/ceu.rs` | Panorama, degradê ou cor transformados em cubo |
+| `src/visual/texturas.rs` | Imagens dos materiais, com repetição e mipmaps |
+| `src/visual/shader.rs` | Shaders do projeto: conferência, encaixe no PBR e exemplos |
 | `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, desenho e bloom |
 | `src/particulas/forma.rs` | Formas de emissão |
 | `src/audio.rs` | `Audio` (Fonte de áudio), grupos, mixer, som 3D, transições e os sons do Play |
@@ -99,6 +103,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
 | `src/editor/inspetor_varios.rs` | O mesmo para vários objetos: o que têm em comum |
 | `src/editor/inspetor_fisica.rs` | Componentes de física e "Adicionar componente" |
+| `src/editor/inspetor_visual.rs` | Céu, neblina, pós-processamento e sombras no Inspetor |
 | `src/editor/inspetor_navegacao.rs` | Seção Navegação: agente, obstáculo, salto, área |
 | `src/editor/inspetor_particulas.rs` | Seção Partículas e os modelos prontos |
 | `src/editor/inspetor_animacao.rs` | Animações no Inspetor: prévia, eventos e quadros-chave |
@@ -131,10 +136,11 @@ repositório também vale como projeto.
 
 ```
 assets/cenas/*.ron        cenas (a inicial é principal.ron)
-assets/materiais/*.ron    cor, metalico, rugosidade
+assets/materiais/*.ron    cor, texturas, transparência, luz própria, shader
+assets/shaders/*.wgsl     shaders dos materiais (só a função `superficie`)
 assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*.ogg       sons das Fontes de áudio
-assets/imagens/*.png      imagens da interface
+assets/imagens/*.png      imagens da interface, texturas e céu (também `.hdr`)
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro)
 assets/modelos/           modelos .glb/.gltf; com dependências, um por pasta
 assets/projeto.ron        nome, cena inicial, gravidade, janela, mapa de entrada,
@@ -155,6 +161,9 @@ testes/audio              mixer, som 3D, transições e voz abaixando a música,
                           sem script
 testes/brilho             bloom, folha de quadros, curvas, formas, rastro e
                           colisão
+testes/visual             céu, neblina, sombras, texturas e os shaders, sem
+                          script; as imagens saem de
+                          `ferramentas/imagens_de_teste.py`
 testes/particulas         faísca, traçante e brasa (Espaço atira, F faísca, C lenta)
 testes/controle           dois jogadores, cada um com seu controle, e vibração
 testes/eventos            gatilho que abre uma porta, sem nenhum script
@@ -521,6 +530,46 @@ em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
 - Bloom: `brilho_ao_redor` no `projeto.ron` (0, o padrão, desliga), em
   Configurações do projeto. Vale para as câmeras do jogo e do editor.
 
+## Visual
+
+- Campo `visual: Some((...))` do objeto. Na **Camera**: `ceu`, `ambiente`,
+  `neblina`, `pos` e `qualidade`; em Sol, Luz pontual e Holofote: `sombra`. Sem
+  o campo, tudo como antes. Vale para a câmera do jogo e a do editor.
+- `ceu`: `fundo` `Cor`, `Degrade(alto, horizonte, chao)` ou `Imagem` (panorama
+  360° 2:1, `.png` ou `.hdr`), `brilho`, `giro` e `luz` (ilumina e reflete nos
+  objetos; 0 desliga). Vira um cubo de 512 por face, calculado na CPU.
+- `neblina`: `cor`, `queda` (`Linear(inicio, fim)` ou `Densidade`) e
+  `cor_do_sol`. O céu não recebe neblina.
+- `pos`: `tom` (tonemapping), `exposicao`, `saturacao`, `contraste`,
+  `temperatura`, `matiz`, `vinheta`, `aberracao`, `desfoque` (profundidade de
+  campo), `suavizacao` (MSAA 4x ou 2x, FXAA, nenhuma) e `oclusao` (SSAO, que
+  desliga o MSAA). O bloom continua em `brilho_ao_redor`, no `projeto.ron`.
+- `qualidade`: resolução do mapa de sombra do Sol e bordas suaves. `sombra`:
+  `ligada`, `distancia` (só o Sol) e `vies`.
+- Script muda por cima (`VisualNoPlay`), sem alterar a cena; some no Parar e na
+  troca de cena. Não há ações prontas na aba Eventos para isso.
+
+### Materiais e shaders
+
+- Só Plano, Capsula, Caixa e Esfera usam material; um Modelo usa os do arquivo.
+  Editados no painel Projeto, e salvos na hora. Campos no padrão ficam fora do
+  arquivo (um material antigo continua igual).
+- `textura`, `normal` (verde para cima, como no glTF), `textura_de_metal`
+  (verde: rugosidade; azul: metálico), `oclusao`, `textura_emissiva`,
+  `cor_emissiva` e `brilho`, `repeticao`, `deslocamento`, `opacidade`,
+  `recorte`, `dupla_face`, `sem_luz`, `shader` e `parametros` (4 números).
+- O shader (`shaders/*.wgsl`) é WGSL puro, sem `import` nem `@group`:
+  `fn superficie(e: Entrada, s: Superficie) -> Superficie`. `Entrada`: `uv`,
+  `posicao`, `normal`, `vista`, `tempo`, `parametros`; `Superficie`: `cor`,
+  `brilho`, `metalico`, `rugosidade`; `textura(uv)` lê a do material. Nomes
+  `chronos_` são da engine.
+- `shader::conferir` (naga) recusa antes de chegar à GPU, com a linha; com erro
+  vale a última versão boa. `montar` gera o WESL do Bevy 0.20.
+- `tempo` é o relógio do programa: não segue pausa nem câmera lenta. Sombras e
+  profundidade usam o material comum (um `discard` não recorta a sombra).
+- Texturas são lidas por `texturas.rs`, não pelo `AssetServer` (mipmaps,
+  repetição e sRGB só na cor).
+
 ## Física
 
 - Um campo só na cena, `fisica: Some((...))`, com tudo do objeto.
@@ -655,9 +704,9 @@ Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
   depois, avisa no Console e não sobrescreve.
 - A cena nunca é salva sozinha. `salvar_cena` é o Ctrl+S: grava também os
   scripts abertos e pergunta sobre os prefabs.
-- Escrita só em `.ron` e `.rhai` dentro de `assets/`. Para substituir, a
+- Escrita só em `.ron`, `.rhai` e `.wgsl` dentro de `assets/`. Para substituir, a
   `versao` que o `ler_arquivo` devolve. `.ron` inválido é recusado; script com
-  erro de sintaxe é gravado e a resposta traz o erro.
+  erro de sintaxe é gravado e a resposta traz o erro (shader também).
 - A cena aberta não se escreve como arquivo (o próximo salvamento apagaria);
   use as ferramentas de objeto. O `projeto.ron` não pode ser excluído.
 - Mudar um prefab atualiza as cópias na cena aberta (sem salvar) e nas outras
@@ -791,6 +840,24 @@ mesmo que ele e `acao`, `apertou_acao`, `soltou_acao` e `valor`. No Inspetor,
 **Jogador > Controle** prende o objeto a um jogador: o `jogo.controle`, o
 `jogo.acao`, o `ao_apertar` e o `vibrar` dele passam a valer só para aquele. O
 jogador 1 tem também o teclado e o mouse. A vibração para na pausa e no Parar.
+
+### Visual
+
+Durante o Play, por cima do que a câmera da cena tem; o Parar desfaz:
+
+```rhai
+neblina(5.0, 40.0);            // começa e cobre tudo, em metros
+densidade_da_neblina(0.05);    // ou por densidade
+cor_da_neblina(180, 190, 200);
+sem_neblina();
+exposicao(1.0);                // +1 dobra a luz
+saturacao(0.0);                // preto e branco
+brilho_do_ceu(0.3);
+giro_do_ceu(90.0);             // graus
+```
+
+Num objeto cujo material tem shader, `obj.parametro_1` a `obj.parametro_4`
+trocam os números que ele recebe, e `obj.cor` pinta.
 
 ### Som
 
@@ -1023,7 +1090,7 @@ CHRONOS_SCREENSHOT=/tmp/x.png cargo run     # salva uma imagem e fecha
 
 Junto dele: `CHRONOS_CLICAR=Jogar,Pausar` (clica nesses elementos, um a cada
 25 quadros do Play; `CHRONOS_DADOS` troca a pasta de dados), `CHRONOS_SELECIONAR=Inimigo`, `CHRONOS_JOGAR=1`,
-`CHRONOS_ARQUIVO=materiais/metal.ron`, `CHRONOS_LIGAR=ao_iniciar` (janela
+`CHRONOS_ARQUIVO=materiais/metal.ron` (seleciona no Projeto), `CHRONOS_LIGAR=ao_iniciar` (janela
 "Ligar evento"), `CHRONOS_PAINEL=Eventos`,
 `CHRONOS_ABA=jogo`, `CHRONOS_CONTROLE=playstation,xbox` (controles de mentira),
 `CHRONOS_ANIMACAO=atacando:16` (prévia do selecionado nesse quadro),

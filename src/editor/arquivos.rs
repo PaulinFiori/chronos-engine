@@ -7,11 +7,14 @@ use std::{
 
 use bevy_egui::egui;
 
+use super::inspetor::escolher;
+use super::inspetor_visual::{barra, cor};
 use super::{arrastar, tema};
 use crate::{
     cena::{ArquivoDaCena, VersaoDosMateriais},
     console::Console,
     projeto::{Item, Material, Projeto},
+    visual::shader,
 };
 
 #[derive(Default)]
@@ -146,7 +149,13 @@ fn pasta_de_destino(painel: &Painel, projeto: &Projeto) -> PathBuf {
 }
 
 fn menu_criar(ui: &mut egui::Ui, painel: &mut Painel, pasta: &Path) {
-    for item in [Item::Pasta, Item::Cena, Item::Material, Item::Script] {
+    for item in [
+        Item::Pasta,
+        Item::Cena,
+        Item::Material,
+        Item::Script,
+        Item::Shader,
+    ] {
         if ui.button(item.nome()).clicked() {
             painel.criando = Some((pasta.to_path_buf(), item, String::new()));
             ui.close();
@@ -361,6 +370,7 @@ fn pintar_icone(pintor: &egui::Painter, c: egui::Pos2, item: Option<Item>, escal
     let cor = match item {
         Some(Item::Cena) => tema::paleta().destaque,
         Some(Item::Script) => tema::paleta().sucesso,
+        Some(Item::Shader) => tema::paleta().modelo,
         Some(Item::Prefab) => tema::paleta().prefab,
         Some(Item::Modelo) => tema::paleta().modelo,
         _ => tema::paleta().fraco,
@@ -474,6 +484,69 @@ pub fn janelas(
     (mostrar_console, criado)
 }
 
+/// Escolhe uma imagem do projeto para um mapa do material.
+fn mapa(ui: &mut egui::Ui, rotulo: &str, valor: &mut String, imagens: &[String]) {
+    ui.horizontal(|ui| {
+        ui.label(rotulo);
+        let atual = (!valor.is_empty()).then(|| valor.clone());
+        if let Some(novo) = escolher(ui, rotulo, atual, imagens.to_vec(), false) {
+            *valor = novo.unwrap_or_default();
+        }
+    });
+}
+
+fn editar_material(ui: &mut egui::Ui, m: &mut Material, projeto: &Projeto) {
+    let imagens = projeto.todos(Item::Imagem);
+    cor(ui, "Cor", &mut m.cor);
+    mapa(ui, "Textura", &mut m.textura, &imagens);
+    barra(ui, "Metálico", &mut m.metalico, 0.0..=1.0);
+    barra(ui, "Rugosidade", &mut m.rugosidade, 0.05..=1.0);
+    ui.collapsing("Relevo e outros mapas", |ui| {
+        mapa(ui, "Normal", &mut m.normal, &imagens);
+        mapa(ui, "Metal/rugosidade", &mut m.textura_de_metal, &imagens);
+        mapa(ui, "Oclusão", &mut m.oclusao, &imagens);
+        ui.weak("Com o mapa de metal/rugosidade, os números acima o multiplicam.");
+    });
+    ui.collapsing("Luz própria", |ui| {
+        cor(ui, "Cor", &mut m.cor_emissiva);
+        barra(ui, "Brilho", &mut m.brilho, 0.0..=20.0);
+        mapa(ui, "Textura", &mut m.textura_emissiva, &imagens);
+    });
+    ui.collapsing("Repetição e transparência", |ui| {
+        for (rotulo, par) in [
+            ("Repetir", &mut m.repeticao),
+            ("Deslocar", &mut m.deslocamento),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(rotulo);
+                ui.add(egui::DragValue::new(&mut par.0).speed(0.05));
+                ui.add(egui::DragValue::new(&mut par.1).speed(0.05));
+            });
+        }
+        barra(ui, "Opacidade", &mut m.opacidade, 0.0..=1.0);
+        barra(ui, "Recorte", &mut m.recorte, 0.0..=1.0);
+        ui.checkbox(&mut m.dupla_face, "Visível dos dois lados");
+        ui.checkbox(&mut m.sem_luz, "Sem luz (cor pura)");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Shader");
+        let atual = (!m.shader.is_empty()).then(|| m.shader.clone());
+        let opcoes = projeto.todos(Item::Shader);
+        if let Some(novo) = escolher(ui, "shader", atual, opcoes, false) {
+            m.shader = novo.unwrap_or_default();
+        }
+    });
+    if !m.shader.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label("Parâmetros");
+            let (a, b, c, d) = &mut m.parametros;
+            for v in [a, b, c, d] {
+                ui.add(egui::DragValue::new(v).speed(0.02));
+            }
+        });
+    }
+}
+
 /// Mostra o arquivo selecionado no Projeto. Scripts são só prévia: edita-se
 /// no painel Script.
 pub fn inspecionar(
@@ -492,22 +565,62 @@ pub fn inspecionar(
             let antes = material.clone();
             ui.weak("Material");
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Cor");
-                let mut rgb = [material.cor.0, material.cor.1, material.cor.2];
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
-                    material.cor = (rgb[0], rgb[1], rgb[2]);
-                }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                editar_material(ui, &mut material, projeto);
+                ui.weak("Salvo na hora. Escolha este material no inspetor de um objeto.");
             });
-            ui.add(egui::Slider::new(&mut material.metalico, 0.0..=1.0).text("Metálico"));
-            ui.add(egui::Slider::new(&mut material.rugosidade, 0.05..=1.0).text("Rugosidade"));
             if material != antes {
                 match material.gravar(&caminho) {
                     Ok(()) => versao.0 += 1,
                     Err(erro) => console.escrever(format!("Erro: {erro}")),
                 }
             }
-            ui.weak("Salvo na hora. Escolha este material no inspetor de um objeto.");
+        }
+        Some(Item::Shader) => {
+            let mudado = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok();
+            let atual = painel
+                .previa
+                .as_ref()
+                .is_some_and(|(c, m, _)| *c == caminho && *m == mudado);
+            if !atual {
+                let texto = std::fs::read_to_string(&caminho).unwrap_or_default();
+                painel.previa = Some((caminho.clone(), mudado, texto));
+            }
+            let (_, _, texto) = painel.previa.as_mut()?;
+            ui.weak("Shader (WGSL). Escolha-o num material.");
+            match shader::conferir(texto) {
+                Ok(()) => ui.colored_label(tema::paleta().sucesso, "Sem erros"),
+                Err(erro) => ui.colored_label(tema::paleta().parado, erro),
+            };
+            ui.horizontal(|ui| {
+                if ui.button("Salvar").clicked() {
+                    match std::fs::write(&caminho, texto.as_str()) {
+                        Ok(()) => {
+                            crate::vigia::anotar(&caminho);
+                            versao.0 += 1;
+                        }
+                        Err(erro) => console.escrever(format!("Erro: {erro}")),
+                    }
+                }
+                ui.menu_button("Usar um exemplo", |ui| {
+                    for (nome, codigo) in shader::EXEMPLOS {
+                        if ui.button(nome).clicked() {
+                            *texto = codigo.to_string();
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Troca o texto; só vale depois de salvar");
+            });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(texto)
+                        .code_editor()
+                        .desired_rows(20)
+                        .desired_width(f32::INFINITY),
+                );
+            });
         }
         Some(Item::Script) => {
             // Relê quando o arquivo muda, por exemplo ao salvar no editor externo.

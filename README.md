@@ -30,6 +30,8 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Editor** com painéis encaixáveis, hierarquia, inspetor, ferramentas de mover,
   girar e escalar, prefabs, materiais, modelos `.glb`/`.gltf`, desfazer e temas
   claro e escuro.
+- **Visual**: céu, neblina, sombras, pós-processamento, materiais com texturas e
+  shaders.
 - **Play dentro do editor**, com pausa, quadro a quadro e velocidade do tempo.
   Dá para ver e mudar os objetos durante o jogo; o Parar desfaz.
 - **Scripts em Rhai**, com eventos, timers, scripts globais e troca de cena.
@@ -51,7 +53,7 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Build do jogo** em um executável com os `assets/`.
 - **Chronos Hub** para organizar projetos e versões do editor.
 
-O que ainda falta (menus clicáveis, salvar o jogo, áudio 3D, 2D e mais) está no
+O que ainda falta (terreno, 2D, web, rede e mais) está no
 [roteiro](docs/novas_features.md).
 
 ## Demonstrações
@@ -67,6 +69,7 @@ cargo run -- --projeto testes/agentes
 | `testes/eventos` | um gatilho que abre uma porta, sem script |
 | `testes/animador` | mistura, camada, investida e escudo na mão |
 | `testes/brilho` | partículas e bloom |
+| `testes/visual` | céu, neblina, texturas e shaders, sem script |
 | `testes/colisor` | caixa de dano e corpo côncavo |
 | `testes/agentes` | patrulha, perseguição, salto e obstáculo |
 | `testes/controle` | dois jogadores (precisa de controles) |

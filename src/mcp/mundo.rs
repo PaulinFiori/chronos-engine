@@ -286,6 +286,7 @@ fn componentes(o: &Objeto) -> Vec<&'static str> {
         ("animacao", o.animacao.is_some()),
         ("particulas", o.particulas.is_some()),
         ("logica", o.logica.is_some()),
+        ("visual", o.visual.is_some()),
         ("prefab", o.prefab.is_some()),
     ]
     .into_iter()

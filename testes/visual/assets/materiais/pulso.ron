@@ -1,0 +1,1 @@
+(cor: (120, 255, 140), metalico: 0.0, rugosidade: 0.5, shader: "shaders/pulso.wgsl", parametros: (0.5, 0.0, 0.0, 0.0))

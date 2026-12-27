@@ -790,3 +790,46 @@ fn o_audio_e_o_mixer_se_ajustam_e_o_que_nao_toca_e_recusado() {
     assert_eq!(t.mundo.resource::<ConfigDoProjeto>().mixer.musica, 0.4);
     t.recusa("configurar_projeto", json!({ "mixer": { "voz": 2.0 } }));
 }
+
+#[test]
+fn a_ia_muda_o_visual_e_escreve_shaders() {
+    let mut t = editando();
+    let antes = cena_atual(&mut t);
+    let ids = t.dados("listar_objetos", json!({}));
+    let camera = ids["objetos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tipo"] == "Camera")
+        .unwrap()["id"]
+        .clone();
+    let visual = json!({
+        "ceu": { "fundo": { "Cor": [1, 2, 3] } },
+        "neblina": { "queda": { "Densidade": 0.1 } },
+        "pos": { "tom": "Aces", "vinheta": 0.5 },
+    });
+    t.dados("mudar_objeto", json!({ "id": camera, "visual": visual }));
+    let lido = objeto(&mut t, camera.as_u64().unwrap());
+    assert_eq!(lido["visual"]["pos"]["tom"], "Aces");
+    for ruim in [
+        json!({ "sombra": {} }),
+        json!({ "pos": { "saturacao": 99 } }),
+        json!({ "ceu": { "fundo": { "Imagem": "imagens/nada.png" } } }),
+        json!({ "nuvens": true }),
+    ] {
+        t.recusa("mudar_objeto", json!({ "id": camera, "visual": ruim }));
+    }
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+
+    let escrever =
+        |caminho: &str, conteudo: &str| json!({ "caminho": caminho, "conteudo": conteudo });
+    let bom = crate::projeto::SHADER_NOVO;
+    let saida = t.dados("escrever_arquivo", escrever("shaders/a.wgsl", bom));
+    assert!(saida["erro_de_sintaxe"].is_null(), "{saida}");
+    let saida = t.dados("escrever_arquivo", escrever("shaders/b.wgsl", "fn x() {}"));
+    assert!(saida["erro_de_sintaxe"]["mensagem"].is_string(), "{saida}");
+    let material = "(cor: (1, 1, 1), metalico: 0.0, rugosidade: 0.5, shader: \"shaders/c.wgsl\")";
+    let saida = t.dados("escrever_arquivo", escrever("materiais/c.ron", material));
+    assert!(saida["avisos"][0].is_string(), "{saida}");
+}

@@ -56,13 +56,15 @@ pub fn ler_texto(raiz: &Path, relativo: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("não é um arquivo de texto: {relativo}"))
 }
 
-/// Onde escrever: só `.ron` e `.rhai`, dentro de `raiz`, existindo ou não.
+/// Onde escrever: só `.ron`, `.rhai` e `.wgsl`, dentro de `raiz`, existindo ou não.
 /// O arquivo em si não pode ser um link.
 pub fn destino(raiz: &Path, relativo: &str) -> Result<PathBuf, String> {
     let relativo = normalizar(relativo)?;
     let extensao = Path::new(&relativo).extension().and_then(|e| e.to_str());
-    if !matches!(extensao, Some("ron" | "rhai")) {
-        return Err(format!("só dá para escrever .ron e .rhai: \"{relativo}\""));
+    if !matches!(extensao, Some("ron" | "rhai" | "wgsl")) {
+        return Err(format!(
+            "só dá para escrever .ron, .rhai e .wgsl: \"{relativo}\""
+        ));
     }
     let real = dunce::canonicalize(raiz).map_err(|e| e.to_string())?;
     let fora = || format!("o caminho leva para fora do projeto: {relativo}");

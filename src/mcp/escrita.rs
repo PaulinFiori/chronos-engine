@@ -37,6 +37,7 @@ use crate::{
     particulas::Particulas,
     projeto::{Item, Material, Projeto},
     scripts::Scripts,
+    visual::{Fundo, Visual, shader},
 };
 
 type Argumentos = Map<String, Value>;
@@ -551,6 +552,7 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
             "logica",
             "animacao",
             "particulas",
+            "visual",
             "tipo",
         ],
     )?;
@@ -614,6 +616,15 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
         return Err("só um Modelo 3D tem animações".into());
     }
     let particulas = componente::<Particulas>(argumentos, "particulas")?;
+    let visual = componente::<Visual>(argumentos, "visual")?;
+    if let Some(Some(visual)) = &visual {
+        visual.conferir(&objeto.tipo)?;
+        if let Some(Fundo::Imagem(arquivo)) = visual.ceu.as_ref().map(|c| &c.fundo)
+            && !arquivo.is_empty()
+        {
+            existente(&projeto, arquivo, Item::Imagem)?;
+        }
+    }
     let tipo = match argumentos.get("tipo") {
         None => None,
         Some(valor) => {
@@ -668,6 +679,7 @@ fn mudar_objeto(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     trocar_componente(world, entidade, audio);
     trocar_componente(world, entidade, animacao);
     trocar_componente(world, entidade, particulas);
+    trocar_componente(world, entidade, visual.map(|v| v.filter(|v| !v.vazio())));
     if let Some(tipo) = tipo {
         world.entity_mut(entidade).insert(tipo);
     }
@@ -768,6 +780,7 @@ enum Conteudo {
     Cena,
     Prefab,
     Script,
+    Shader,
 }
 
 /// O que é um `.ron`, se for válido.
@@ -827,6 +840,9 @@ fn conferir_prefab(caminho: &str, cena: &Cena) -> Result<(), String> {
 fn validar(caminho: &str, conteudo: &str, antigo: Option<&[u8]>) -> Result<Conteudo, String> {
     if caminho.ends_with(".rhai") {
         return Ok(Conteudo::Script);
+    }
+    if caminho.ends_with(".wgsl") {
+        return Ok(Conteudo::Shader);
     }
     let novo = classificar(caminho, conteudo).map_err(|e| format!("{caminho} inválido: {e}"))?;
     let da_pasta = match caminho.split('/').next() {
@@ -909,6 +925,23 @@ fn gravar_arquivo(
         depois: Some(conteudo.as_bytes().to_vec()),
     }];
     let mut avisos = Vec::new();
+    // Um material pode ser escrito antes do que ele aponta, mas é bom avisar.
+    if tipo == Conteudo::Material
+        && let Ok(m) = ron::from_str::<Material>(conteudo)
+    {
+        for arquivo in [
+            &m.textura,
+            &m.normal,
+            &m.textura_de_metal,
+            &m.oclusao,
+            &m.textura_emissiva,
+            &m.shader,
+        ] {
+            if !arquivo.is_empty() && !projeto.raiz.join(arquivo).is_file() {
+                avisos.push(format!("o material aponta para {arquivo}, que não existe"));
+            }
+        }
+    }
     let mut na_aberta = None;
     let mut cenas = Vec::new();
     // Um prefab que muda leva as cópias junto, como o "Alterar todas".
@@ -998,6 +1031,11 @@ fn gravar_arquivo(
             "linha": erro.position().line(),
             "mensagem": erro.to_string(),
         });
+    }
+    if tipo == Conteudo::Shader
+        && let Err(erro) = shader::conferir(conteudo)
+    {
+        saida["erro_de_sintaxe"] = json!({ "mensagem": erro });
     }
     Ok(saida)
 }
