@@ -47,8 +47,15 @@ jobs:
             target
           key: ${{ matrix.plataforma }}-rust-${{ steps.rust.outputs.versao }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ matrix.plataforma }}-rust-${{ steps.rust.outputs.versao }}-
+      # O erro vira anotação: dá para ler sem entrar no GitHub.
       - name: Testes
-        run: cargo test --workspace --release --locked
+        run: |
+          set -o pipefail
+          if ! cargo test --workspace --release --locked 2>&1 | tee testes.log; then
+            trecho=$(grep -A6 -E 'panicked at|^error(\[|:)' testes.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::$trecho"
+            exit 1
+          fi
       - name: Compilar
         run: cargo build --workspace --release --locked
       - name: Empacotar
