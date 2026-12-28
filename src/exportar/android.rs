@@ -27,9 +27,10 @@ pub(super) fn dica_modelo_android(pasta_padrao: Option<&Path>) -> String {
         |p| p.display().to_string(),
     );
     format!(
-        "coloque um modelo Android da versão {VERSAO} (com {ARQUIVO_DO_EDITOR} e \
-         libchronos_engine.so ARM64) em {onde} ou compile pelo código-fonte com \
-         `rustup target add {ALVO_ANDROID}`, `cargo install cargo-ndk` e o Android SDK/NDK em ~/Android/Sdk"
+        "use o botão \"Baixar modelo\" em Arquivo > Build do jogo, coloque um modelo Android da \
+         versão {VERSAO} (com {ARQUIVO_DO_EDITOR} e libchronos_engine.so ARM64) em {onde} ou \
+         compile pelo código-fonte com `rustup target add {ALVO_ANDROID}`, \
+         `cargo install cargo-ndk` e o Android SDK/NDK em ~/Android/Sdk"
     )
 }
 

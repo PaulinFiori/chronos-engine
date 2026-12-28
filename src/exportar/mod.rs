@@ -7,6 +7,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
     thread::JoinHandle,
 };
 
@@ -15,6 +16,7 @@ use serde::Deserialize;
 
 mod android;
 mod empacotar;
+mod modelos;
 #[cfg(test)]
 mod testes;
 mod web;
@@ -25,6 +27,7 @@ use crate::inicio::VERSAO;
 use android::exportar_android;
 pub use android::{conferir_modelo_android, modelo_android_padrao_valido};
 use empacotar::{empacotar, nome_sanitizado};
+use modelos::{ProgressoModelo, baixar_e_instalar_modelo, indice_url};
 use web::exportar_web;
 pub use web::{conferir_modelo_web, modelo_web_padrao_valido};
 use windows::{compilar, resolver_executavel};
@@ -124,12 +127,21 @@ pub struct RegistroDoBuild {
     pub situacao: SituacaoDoBuild,
 }
 
+struct DownloadModelo {
+    plataforma: Plataforma,
+    progresso: Arc<ProgressoModelo>,
+    tarefa: JoinHandle<Result<PathBuf, String>>,
+}
+
 /// Estado compartilhado entre o editor e o MCP; impede dois builds ao mesmo tempo.
 #[derive(Resource, Default)]
 pub struct EstadoDoBuild {
     tarefa: Option<Build>,
     ultimo: Option<RegistroDoBuild>,
     avisado: bool,
+    download: Option<DownloadModelo>,
+    ultimo_download: Option<Result<(Plataforma, PathBuf), (Plataforma, String)>>,
+    aviso_download_lido: bool,
     /// Sobrescreve a pasta de modelos (usado em testes sem tocar em `~/.config`).
     #[cfg(test)]
     pub modelos_raiz: Option<PathBuf>,
@@ -205,36 +217,123 @@ impl EstadoDoBuild {
         Ok(())
     }
 
-    /// Recolhe o resultado se a thread do build já terminou.
-    pub fn atualizar(&mut self) {
-        if !self.tarefa.as_ref().is_some_and(|b| b.is_finished()) {
-            return;
+    /// Inicia em segundo plano o download do modelo de exportação desta versão.
+    pub fn baixar_modelo(&mut self, plataforma: Plataforma) -> Result<(), String> {
+        self.atualizar();
+        if self.download.is_some() {
+            return Err("um download de modelo já está em andamento".into());
         }
-        let resultado = self.tarefa.take().map(|b| b.join());
-        let situacao = match resultado {
-            Some(Ok(Ok(jogo))) => SituacaoDoBuild::Concluido(jogo),
-            Some(Ok(Err(erro))) => SituacaoDoBuild::Erro(erro),
-            _ => SituacaoDoBuild::Erro("a tarefa do build parou inesperadamente".into()),
-        };
-        if let Some(ref mut reg) = self.ultimo {
-            reg.situacao = situacao;
+        if modelos::nome_pacote(plataforma).is_none() {
+            return Err("esta plataforma não usa modelo de exportação".into());
+        }
+        let indice = indice_url();
+        #[cfg(test)]
+        let modelos_raiz = self.modelos_raiz.clone();
+        #[cfg(not(test))]
+        let modelos_raiz: Option<PathBuf> = None;
+        let progresso = Arc::new(ProgressoModelo::default());
+        let dele = progresso.clone();
+        let tarefa = std::thread::spawn(move || {
+            baixar_e_instalar_modelo(plataforma, &indice, modelos_raiz.as_deref(), &dele)
+        });
+        self.ultimo_download = None;
+        self.aviso_download_lido = false;
+        self.download = Some(DownloadModelo {
+            plataforma,
+            progresso,
+            tarefa,
+        });
+        Ok(())
+    }
+
+    pub fn cancelar_download_modelo(&self) {
+        if let Some(d) = &self.download {
+            d.progresso.cancelar.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// `(plataforma, bytes_baixados, total_bytes)` enquanto um modelo está sendo baixado.
+    pub fn download_em_andamento(&self) -> Option<(Plataforma, u64, u64)> {
+        let d = self.download.as_ref()?;
+        Some((
+            d.plataforma,
+            d.progresso.baixado.load(Ordering::Relaxed),
+            d.progresso.total.load(Ordering::Relaxed),
+        ))
+    }
+
+    pub fn erro_download_modelo(&self, plataforma: Plataforma) -> Option<&str> {
+        match self.ultimo_download.as_ref()? {
+            Err((p, erro)) if *p == plataforma => Some(erro.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Recolhe o resultado se a thread do build ou download já terminou.
+    pub fn atualizar(&mut self) {
+        if self.tarefa.as_ref().is_some_and(|b| b.is_finished()) {
+            let resultado = self.tarefa.take().map(|b| b.join());
+            let situacao = match resultado {
+                Some(Ok(Ok(jogo))) => SituacaoDoBuild::Concluido(jogo),
+                Some(Ok(Err(erro))) => SituacaoDoBuild::Erro(erro),
+                _ => SituacaoDoBuild::Erro("a tarefa do build parou inesperadamente".into()),
+            };
+            if let Some(ref mut reg) = self.ultimo {
+                reg.situacao = situacao;
+            }
+        }
+        if self
+            .download
+            .as_ref()
+            .is_some_and(|d| d.tarefa.is_finished())
+            && let Some(download) = self.download.take()
+        {
+            let plataforma = download.plataforma;
+            let resultado = match download.tarefa.join() {
+                Ok(Ok(pasta)) => Ok((plataforma, pasta)),
+                Ok(Err(erro)) => Err((plataforma, erro)),
+                Err(_) => Err((
+                    plataforma,
+                    "a tarefa de download parou inesperadamente".into(),
+                )),
+            };
+            self.ultimo_download = Some(resultado);
+            self.aviso_download_lido = false;
         }
     }
 
     /// Para o editor: devolve a mensagem final uma única vez para o Console.
     pub fn recolher_aviso(&mut self) -> Option<String> {
         self.atualizar();
-        if self.avisado {
-            return None;
+        if !self.avisado
+            && let Some(reg) = self.ultimo.as_ref()
+        {
+            let mensagem = match &reg.situacao {
+                SituacaoDoBuild::EmAndamento => None,
+                SituacaoDoBuild::Concluido(jogo) => {
+                    Some(format!("Build pronto: {}", jogo.display()))
+                }
+                SituacaoDoBuild::Erro(erro) => Some(format!("Erro no build: {erro}")),
+            };
+            if let Some(msg) = mensagem {
+                self.avisado = true;
+                return Some(msg);
+            }
         }
-        let reg = self.ultimo.as_ref()?;
-        let mensagem = match &reg.situacao {
-            SituacaoDoBuild::EmAndamento => return None,
-            SituacaoDoBuild::Concluido(jogo) => format!("Build pronto: {}", jogo.display()),
-            SituacaoDoBuild::Erro(erro) => format!("Erro no build: {erro}"),
-        };
-        self.avisado = true;
-        Some(mensagem)
+        if !self.aviso_download_lido
+            && let Some(resultado) = self.ultimo_download.as_ref()
+        {
+            self.aviso_download_lido = true;
+            return Some(match resultado {
+                Ok((plat, pasta)) => format!(
+                    "Modelo {} (v{VERSAO}) instalado em {}",
+                    plat.rotulo(),
+                    pasta.display()
+                ),
+                Err((plat, erro)) => format!("Erro ao baixar modelo {}: {erro}", plat.rotulo()),
+            });
+        }
+        None
     }
 }
 

@@ -1213,10 +1213,13 @@ fn desenhar_editor(
         janelas::desenhar(
             ctx,
             &mut estado.janela,
-            &estado.projeto,
-            &mut estado.console,
-            &mut estado.mcp,
-            &estado.controles.entradas,
+            janelas::Contexto {
+                projeto: &estado.projeto,
+                console: &mut estado.console,
+                mcp: &mut estado.mcp,
+                entradas: &estado.controles.entradas,
+                build: &mut estado.build,
+            },
         )
     };
     if let Some(resposta) = resposta {

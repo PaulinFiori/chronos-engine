@@ -20,8 +20,9 @@ pub(super) fn dica_baixar_modelo(pasta_padrao: Option<&Path>) -> String {
         |p| p.display().to_string(),
     );
     format!(
-        "baixe {pacote} (listado no versoes.ron) em {URL_RELEASES} e extraia \
-         (com {ARQUIVO_DO_EDITOR} e chronos_engine.exe) em {onde}"
+        "use o botão \"Baixar modelo\" em Arquivo > Build do jogo ou baixe {pacote} \
+         (listado no versoes.ron) em {URL_RELEASES} e extraia (com {ARQUIVO_DO_EDITOR} \
+         e chronos_engine.exe) em {onde}"
     )
 }
 

@@ -92,8 +92,8 @@ fn versao_valida(versao: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
 }
 
-/// As versões do índice feitas para este sistema, a mais nova primeiro.
-pub fn ler_indice(endereco: &str) -> Result<Vec<Versao>, String> {
+/// Lê todas as entradas válidas do índice, com URLs resolvidas.
+pub fn ler_todas_do_indice(endereco: &str) -> Result<Vec<Versao>, String> {
     let endereco = endereco.trim();
     if endereco.is_empty() {
         return Err("diga o endereço do índice de versões".into());
@@ -104,15 +104,125 @@ pub fn ler_indice(endereco: &str) -> Result<Vec<Versao>, String> {
         .read_to_string(&mut texto)
         .map_err(|e| format!("não foi possível ler o índice: {e}"))?;
     let indice: Indice = ron::from_str(&texto).map_err(|e| format!("índice inválido: {e}"))?;
-    let aqui = plataforma();
-    let mut versoes: Vec<Versao> = indice
+    Ok(indice
         .versoes
         .into_iter()
-        .filter(|v| v.plataforma == aqui && versao_valida(&v.versao))
+        .filter(|v| versao_valida(&v.versao))
         .map(|mut v| {
             v.url = resolver(endereco, &v.url);
             v
         })
+        .collect())
+}
+
+/// Pasta raiz onde o editor procura modelos de exportação:
+/// `~/.config/chronos-engine/modelos` (ou `CHRONOS_MODELOS`).
+pub fn pasta_modelos() -> Option<PathBuf> {
+    if let Some(pasta) = std::env::var_os("CHRONOS_MODELOS") {
+        return Some(PathBuf::from(pasta));
+    }
+    Some(dados::Lista::caminho()?.parent()?.join("modelos"))
+}
+
+/// Verdadeiro se o modelo `<versao>/<plataforma>` já está instalado e íntegro.
+pub fn modelo_instalado(base_modelos: &Path, versao: &str, plataforma: &str) -> bool {
+    let pasta = base_modelos.join(versao).join(plataforma);
+    let Ok(editor) = dados::ler_editor(&pasta) else {
+        return false;
+    };
+    if editor.versao != versao || !editor.executavel.is_file() {
+        return false;
+    }
+    if plataforma == "web" {
+        pasta.join("chronos_jogo_bg.wasm").is_file()
+    } else {
+        true
+    }
+}
+
+/// Baixa, valida e instala um modelo de exportação em `<base_modelos>/<versao>/<plataforma>/`.
+pub fn instalar_modelo(
+    modelo: &Versao,
+    base_modelos: &Path,
+    progresso: &Progresso,
+) -> Result<PathBuf, String> {
+    if !versao_valida(&modelo.versao) {
+        return Err("versão inválida".into());
+    }
+    if modelo.plataforma.is_empty()
+        || modelo.plataforma.contains(['/', '\\'])
+        || modelo.plataforma.contains("..")
+    {
+        return Err("plataforma inválida".into());
+    }
+    if !base_modelos.is_absolute() {
+        return Err("caminho inválido para a pasta de modelos".into());
+    }
+    let erro = |e: std::io::Error| format!("não foi possível instalar o modelo: {e}");
+    let destino = base_modelos.join(&modelo.versao).join(&modelo.plataforma);
+    let temporaria = base_modelos
+        .join(TEMPORARIA)
+        .join(format!("{}-{}", modelo.versao, modelo.plataforma));
+    let _ = fs::remove_dir_all(&temporaria);
+    fs::create_dir_all(&temporaria).map_err(erro)?;
+    let _descartar = Descartar(temporaria.clone());
+
+    let pacote = temporaria.join("pacote.tar.gz");
+    baixar(modelo, &pacote, progresso)?;
+    let conteudo = temporaria.join("conteudo");
+    let arquivo = File::open(&pacote).map_err(erro)?;
+    tar::Archive::new(GzDecoder::new(arquivo))
+        .unpack(&conteudo)
+        .map_err(|e| format!("não foi possível abrir o pacote: {e}"))?;
+
+    let raiz = fs::read_dir(&conteudo)
+        .ok()
+        .and_then(|itens| {
+            let itens: Vec<PathBuf> = itens.flatten().map(|i| i.path()).collect();
+            match itens.as_slice() {
+                [unica] if unica.is_dir() => Some(unica.clone()),
+                _ => None,
+            }
+        })
+        .unwrap_or(conteudo);
+    let editor = dados::ler_editor(&raiz).map_err(|e| format!("o modelo não serve: {e}"))?;
+    if editor.versao != modelo.versao {
+        return Err(format!(
+            "o modelo é da versão {}, e não da {}",
+            editor.versao, modelo.versao
+        ));
+    }
+    let raiz = dunce::canonicalize(raiz).map_err(erro)?;
+    if !editor.executavel.starts_with(&raiz) {
+        return Err("o modelo não serve: o executável fica fora dele".into());
+    }
+    if modelo.plataforma == "web" && !raiz.join("chronos_jogo_bg.wasm").is_file() {
+        return Err("o modelo Web está incompleto (falta chronos_jogo_bg.wasm)".into());
+    }
+
+    if let Some(pai) = destino.parent() {
+        fs::create_dir_all(pai).map_err(erro)?;
+    }
+    if destino.exists() {
+        let antiga = temporaria.join("antiga");
+        fs::rename(&destino, &antiga).map_err(erro)?;
+        if let Err(e) = fs::rename(&raiz, &destino) {
+            let _ = fs::rename(&antiga, &destino);
+            return Err(erro(e));
+        }
+    } else {
+        fs::rename(&raiz, &destino).map_err(erro)?;
+    }
+    Ok(destino)
+}
+
+/// As versões do índice feitas para este sistema, a mais nova primeiro.
+#[cfg(test)]
+pub fn ler_indice(endereco: &str) -> Result<Vec<Versao>, String> {
+    let aqui = plataforma();
+    let mut versoes: Vec<Versao> = ler_todas_do_indice(endereco)?
+        .into_iter()
+        .filter(|v| v.plataforma == aqui)
         .collect();
     // 0.10.0 vem depois de 0.9.0.
     versoes.sort_by_cached_key(|v| {
@@ -400,6 +510,44 @@ mod testes {
             instalar(&versao, &editores, &progresso).unwrap().versao,
             "0.4.0"
         );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn instala_e_reconhece_modelo_de_exportacao() {
+        let base = pasta("modelo");
+        let modelos = base.join("modelos");
+        let caminho_tar = base.join("web.tar.gz");
+        let gz = GzEncoder::new(File::create(&caminho_tar).unwrap(), Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        let desc = "(versao: \"0.8.4\", executavel: \"chronos_jogo.js\")";
+        for (nome, dados) in [
+            ("editor.ron", desc.as_bytes()),
+            ("chronos_jogo.js", b"export default function() {}"),
+            ("chronos_jogo_bg.wasm", b"\0asm\x01\x00\x00\x00"),
+        ] {
+            let mut cab = tar::Header::new_gnu();
+            cab.set_size(dados.len() as u64);
+            cab.set_mode(0o644);
+            tar.append_data(&mut cab, nome, dados).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        let bytes = fs::read(&caminho_tar).unwrap();
+        let modelo = Versao {
+            versao: "0.8.4".into(),
+            plataforma: "web".into(),
+            url: caminho_tar.display().to_string(),
+            tamanho: bytes.len() as u64,
+            sha256: Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        };
+        assert!(!modelo_instalado(&modelos, "0.8.4", "web"));
+        let progresso = Progresso::default();
+        let instalado = instalar_modelo(&modelo, &modelos, &progresso).unwrap();
+        assert_eq!(instalado, modelos.join("0.8.4").join("web"));
+        assert!(modelo_instalado(&modelos, "0.8.4", "web"));
         fs::remove_dir_all(base).unwrap();
     }
 }

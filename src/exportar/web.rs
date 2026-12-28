@@ -24,9 +24,10 @@ pub(super) fn dica_modelo_web(pasta_padrao: Option<&Path>) -> String {
         |p| p.display().to_string(),
     );
     format!(
-        "coloque um modelo Web da versão {VERSAO} (com {ARQUIVO_DO_EDITOR}, \
-         chronos_jogo.js e chronos_jogo_bg.wasm) em {onde} ou compile pelo código-fonte \
-         com `rustup target add {ALVO_WEB}` e `cargo install wasm-bindgen-cli --version {WASM_BINDGEN_VERSAO} --locked`"
+        "use o botão \"Baixar modelo\" em Arquivo > Build do jogo, coloque um modelo Web da \
+         versão {VERSAO} (com {ARQUIVO_DO_EDITOR}, chronos_jogo.js e chronos_jogo_bg.wasm) em {onde} \
+         ou compile pelo código-fonte com `rustup target add {ALVO_WEB}` e \
+         `cargo install wasm-bindgen-cli --version {WASM_BINDGEN_VERSAO} --locked`"
     )
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "chronos_engine"
-version = "0.8.4"
+version = "0.8.5"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
@@ -30,8 +30,12 @@ bevy_egui = "0.43.2"
 chronos_ui = { path = "crates/chronos_ui" }
 egui_dock = { version = "0.21", features = ["serde"] }
 dunce = "1.0.5"
+flate2 = "1.1.11"
+sha2 = "0.11.3"
+tar = "0.4.47"
 # Servidor MCP do editor: HTTP.
 tiny_http = "0.12"
+ureq = "3.6.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { version = "0.20.1", features = ["android-native-activity"] }

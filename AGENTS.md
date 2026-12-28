@@ -91,6 +91,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/exportar/web.rs` | Exportação Web (`wasm32-unknown-unknown`, `wasm-bindgen`, `index.html` e `assets.pak`) |
 | `src/exportar/android.rs` | Exportação Android (APK ARM64 via `cargo-ndk` + Android SDK, sem Gradle) |
 | `src/exportar/empacotar.rs` | Cópia de assets e empacotamento genérico dos builds desktop |
+| `src/exportar/modelos.rs` | Download, conferência SHA-256 e instalação automática dos modelos Web, Android e Windows |
 | `src/acoes.rs` | Ações prontas dos eventos e a visibilidade dos objetos |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
 | `src/scripts/mod.rs` | Motor Rhai (`Scripts`), execução, hot-reload e ponto de entrada do depurador |
@@ -268,10 +269,14 @@ git push origin v0.2.0
 
 Saem os pacotes `chronos-hub-*` (só o Hub, para baixar à mão; sem editor nenhum,
 ele instala o mais novo do índice ao abrir),
-`chronos-editor-*` e o `versoes.ron` (`ferramentas/indice.py`). Enviar o `main`
-ou o ramo `ci-versao` só testa e empacota, sem publicar (mudanças só em
-documentação não rodam). A execução do `main` guarda as dependências compiladas
-em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela terminar.
+`chronos-editor-*`, `chronos-modelo-*` (modelos de exportação `web` e `android`,
+compilados no job paralelo `modelos`) e o `versoes.ron` (`ferramentas/indice.py`).
+O Editor (`Arquivo > Build do jogo`) e o Hub ("Baixar versões") baixam esses
+modelos sob demanda direto do índice (`CHRONOS_INDICE` sobrescreve a URL).
+Enviar o `main` ou o ramo `ci-versao` só testa e empacota, sem publicar (mudanças
+só em documentação não rodam). A execução do `main` guarda as dependências
+compiladas em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela
+terminar.
 
 ## Regras da arquitetura
 

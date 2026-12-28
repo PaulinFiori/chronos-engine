@@ -35,12 +35,23 @@ struct Instalacao {
     tarefa: JoinHandle<Result<Editor, String>>,
 }
 
+struct InstalacaoModelo {
+    versao: String,
+    plataforma: String,
+    total: u64,
+    progresso: Arc<Progresso>,
+    tarefa: JoinHandle<Result<std::path::PathBuf, String>>,
+}
+
 #[derive(Default)]
 pub struct Versoes {
     procura: Option<JoinHandle<Result<Vec<Versao>, String>>>,
     /// `None` antes da primeira busca no índice.
     oferecidas: Option<Vec<Versao>>,
+    /// Modelos de exportação disponíveis (`web`, `android`, `windows-x86_64`).
+    modelos: Vec<Versao>,
     instalacao: Option<Instalacao>,
+    instalacao_modelo: Option<InstalacaoModelo>,
     erro: String,
     /// `CHRONOS_HUB_INSTALAR=0.2.0`, para as capturas automáticas.
     instalar_ao_achar: Option<String>,
@@ -50,14 +61,17 @@ pub struct Versoes {
 
 impl Versoes {
     pub fn ocupado(&self) -> bool {
-        self.procura.is_some() || self.instalacao.is_some()
+        self.procura.is_some() || self.instalacao.is_some() || self.instalacao_modelo.is_some()
     }
 
     fn procurar(&mut self, indice: &str) {
         let indice = endereco(indice).to_string();
         self.erro.clear();
         self.oferecidas = None;
-        self.procura = Some(std::thread::spawn(move || baixar::ler_indice(&indice)));
+        self.modelos.clear();
+        self.procura = Some(std::thread::spawn(move || {
+            baixar::ler_todas_do_indice(&indice)
+        }));
     }
 
     fn instalar(&mut self, versao: Versao, pasta: &str) {
@@ -77,6 +91,41 @@ impl Versoes {
             tarefa: std::thread::spawn(move || baixar::instalar(&versao, &pasta, &dele)),
         });
     }
+
+    fn instalar_modelo(&mut self, modelo: Versao) {
+        let Some(base) = baixar::pasta_modelos() else {
+            self.erro = "Não foi possível determinar a pasta de modelos.".into();
+            return;
+        };
+        self.erro.clear();
+        let progresso = Arc::new(Progresso::default());
+        let (versao, plataforma, total) = (
+            modelo.versao.clone(),
+            modelo.plataforma.clone(),
+            modelo.tamanho,
+        );
+        let dele = progresso.clone();
+        self.instalacao_modelo = Some(InstalacaoModelo {
+            versao,
+            plataforma,
+            total,
+            progresso,
+            tarefa: std::thread::spawn(move || baixar::instalar_modelo(&modelo, &base, &dele)),
+        });
+    }
+}
+
+fn rotulo_modelo(plataforma: &str) -> &str {
+    match plataforma {
+        "web" => "Web",
+        "android" => "Android",
+        "windows-x86_64" => "Windows",
+        outra => outra,
+    }
+}
+
+fn e_modelo_exportacao(plataforma: &str) -> bool {
+    matches!(plataforma, "web" | "android") || (plataforma == "windows-x86_64" && !cfg!(windows))
 }
 
 /// O Hub não vem com editor: sem nenhum, busca e instala o mais novo.
@@ -106,7 +155,22 @@ pub fn acompanhar(hub: &mut Hub) {
             .join()
             .unwrap_or_else(|_| Err("a busca falhou".into()))
         {
-            Ok(oferecidas) => {
+            Ok(todas) => {
+                let aqui = baixar::plataforma();
+                let mut oferecidas: Vec<Versao> = todas
+                    .iter()
+                    .filter(|v| v.plataforma == aqui)
+                    .cloned()
+                    .collect();
+                oferecidas.sort_by_cached_key(|v| {
+                    let numeros = v.versao.split(['.', '-', '+']);
+                    let numeros: Vec<u64> = numeros.map(|n| n.parse().unwrap_or(0)).collect();
+                    std::cmp::Reverse(numeros)
+                });
+                let modelos: Vec<Versao> = todas
+                    .into_iter()
+                    .filter(|v| e_modelo_exportacao(&v.plataforma))
+                    .collect();
                 let pedida = hub.versoes.instalar_ao_achar.take();
                 let primeiro = std::mem::take(&mut hub.versoes.primeiro_uso);
                 if let Some(versao) = escolher(&oferecidas, pedida.as_deref(), primeiro) {
@@ -114,6 +178,7 @@ pub fn acompanhar(hub: &mut Hub) {
                     hub.versoes.instalar(versao.clone(), &pasta);
                 }
                 hub.versoes.oferecidas = Some(oferecidas);
+                hub.versoes.modelos = modelos;
             }
             Err(erro) => hub.versoes.erro = erro,
         }
@@ -133,6 +198,31 @@ pub fn acompanhar(hub: &mut Hub) {
                 hub.gravar();
             }
             Err(erro) => hub.versoes.erro = format!("Chronos {}: {erro}", instalacao.versao),
+        }
+    }
+    if hub
+        .versoes
+        .instalacao_modelo
+        .as_ref()
+        .is_some_and(|i| i.tarefa.is_finished())
+        && let Some(instalacao) = hub.versoes.instalacao_modelo.take()
+    {
+        let resultado = instalacao.tarefa.join();
+        match resultado.unwrap_or_else(|_| Err("a instalação do modelo falhou".into())) {
+            Ok(_) => {
+                hub.mensagem = format!(
+                    "Modelo {} (v{}) instalado.",
+                    rotulo_modelo(&instalacao.plataforma),
+                    instalacao.versao
+                );
+            }
+            Err(erro) => {
+                hub.versoes.erro = format!(
+                    "Modelo {} (v{}): {erro}",
+                    rotulo_modelo(&instalacao.plataforma),
+                    instalacao.versao
+                );
+            }
         }
     }
 }
@@ -166,7 +256,7 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
             .color(tema::paleta().titulo),
     );
     ui.add_space(8.0);
-    let (mut procurar, mut gravar, mut instalar) = (false, false, None);
+    let (mut procurar, mut gravar, mut instalar, mut instalar_modelo) = (false, false, None, None);
     tema::cartao()
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
@@ -214,6 +304,7 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
             ui.weak("Lendo o índice...");
         });
     }
+    let base_modelos = baixar::pasta_modelos();
     if let Some(oferecidas) = &hub.versoes.oferecidas {
         if oferecidas.is_empty() {
             ui.weak(format!(
@@ -228,6 +319,12 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
                 .is_some_and(|e| e.versao == versao.versao && e.executavel.is_file());
             let instalacao = hub.versoes.instalacao.as_ref();
             let desta = instalacao.filter(|i| i.versao == versao.versao);
+            let modelos_desta: Vec<&Versao> = hub
+                .versoes
+                .modelos
+                .iter()
+                .filter(|m| m.versao == versao.versao)
+                .collect();
             tema::cartao()
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
@@ -272,6 +369,62 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
                             }
                         });
                     });
+                    if !modelos_desta.is_empty() {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak("Modelos de exportação:");
+                            for modelo in modelos_desta {
+                                let rotulo = rotulo_modelo(&modelo.plataforma);
+                                let ja_tem = base_modelos.as_deref().is_some_and(|b| {
+                                    baixar::modelo_instalado(b, &modelo.versao, &modelo.plataforma)
+                                });
+                                let baixando_este =
+                                    hub.versoes.instalacao_modelo.as_ref().filter(|m| {
+                                        m.versao == modelo.versao
+                                            && m.plataforma == modelo.plataforma
+                                    });
+                                if let Some(m) = baixando_este {
+                                    let baixado = m.progresso.baixado.load(Ordering::Relaxed);
+                                    let parte = baixado as f32 / m.total.max(1) as f32;
+                                    let texto = if baixado >= m.total {
+                                        format!("{rotulo}: instalando...")
+                                    } else {
+                                        format!(
+                                            "{rotulo}: {} / {}",
+                                            tamanho(baixado),
+                                            tamanho(m.total)
+                                        )
+                                    };
+                                    ui.add(
+                                        egui::ProgressBar::new(parte)
+                                            .desired_width(170.0)
+                                            .text(texto),
+                                    );
+                                    if ui.small_button("Cancelar").clicked() {
+                                        m.progresso.cancelar.store(true, Ordering::Relaxed);
+                                    }
+                                } else if ja_tem {
+                                    tema::selo(
+                                        ui,
+                                        &format!("{rotulo} ✓"),
+                                        tema::paleta().selecao,
+                                        tema::paleta().sucesso,
+                                    );
+                                } else {
+                                    let livre = hub.versoes.instalacao_modelo.is_none();
+                                    let botao = egui::Button::new(format!(
+                                        "Baixar {rotulo} ({})",
+                                        tamanho(modelo.tamanho)
+                                    ))
+                                    .small()
+                                    .corner_radius(5);
+                                    if ui.add_enabled(livre, botao).clicked() {
+                                        instalar_modelo = Some(modelo.clone());
+                                    }
+                                }
+                            }
+                        });
+                    }
                 });
             ui.add_space(8.0);
         }
@@ -287,6 +440,9 @@ pub fn desenhar(ui: &mut egui::Ui, hub: &mut Hub) {
     if let Some(versao) = instalar {
         let pasta = hub.lista.pasta_dos_editores.clone();
         hub.versoes.instalar(versao, &pasta);
+    }
+    if let Some(modelo) = instalar_modelo {
+        hub.versoes.instalar_modelo(modelo);
     }
 }
 

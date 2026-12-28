@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.8.4 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.8.5 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -68,9 +68,11 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   WebAssembly e `assets.pak`) e **Android (APK ARM64)** (`NativeActivity` em
   tela cheia com orientação configurável, ícone do projeto em `Configurações do
   projeto`, `cargo-ndk` + Android SDK/NDK ou modelo `.so`, suporte a toque nos
-  menus e `jogo.toques`; todas acessíveis também pelo MCP `exportar_jogo`).
-- **Chronos Hub** para organizar projetos (com favoritos) e versões do editor,
-  em interface unificada com o tema da engine.
+  menus e `jogo.toques`; download automático dos modelos direto pela janela de
+  Build ou pelo Hub; todas acessíveis também pelo MCP `exportar_jogo`).
+- **Chronos Hub** para organizar projetos (com favoritos), versões do editor e
+  modelos de exportação (Web, Android e Windows), em interface unificada com o
+  tema da engine.
 
 O que ainda falta (versionamento com Git e Plastic SCM, rede/multiplayer e mais)
 está no [roteiro](docs/novas_features.md).

@@ -14,14 +14,15 @@ versao = etiqueta.removeprefix("v")
 
 # Uma entrada por linha, para as antigas poderem ser copiadas como estão.
 entradas = []
-for pacote in sorted(pasta.glob(f"chronos-editor-{versao}-*.tar.gz")):
-    plataforma = pacote.name.removeprefix(f"chronos-editor-{versao}-").removesuffix(".tar.gz")
-    dados = pacote.read_bytes()
-    url = f"https://github.com/{repositorio}/releases/download/{etiqueta}/{pacote.name}"
-    entradas.append(
-        f'(versao: "{versao}", plataforma: "{plataforma}", url: "{url}", '
-        f'tamanho: {len(dados)}, sha256: "{hashlib.sha256(dados).hexdigest()}"),'
-    )
+for prefixo in (f"chronos-editor-{versao}-", f"chronos-modelo-{versao}-"):
+    for pacote in sorted(pasta.glob(f"{prefixo}*.tar.gz")):
+        plataforma = pacote.name.removeprefix(prefixo).removesuffix(".tar.gz")
+        dados = pacote.read_bytes()
+        url = f"https://github.com/{repositorio}/releases/download/{etiqueta}/{pacote.name}"
+        entradas.append(
+            f'(versao: "{versao}", plataforma: "{plataforma}", url: "{url}", '
+            f'tamanho: {len(dados)}, sha256: "{hashlib.sha256(dados).hexdigest()}"),'
+        )
 if not entradas:
     sys.exit(f"nenhum pacote da versão {versao} em {pasta} (a etiqueta bate com o Cargo.toml?)")
 

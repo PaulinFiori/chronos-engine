@@ -517,6 +517,15 @@ Validado gerando um APK real assinado (`apksigner verify`, `zipalign -c -p 4` e
 arquiteturas 32-bit/`x86_64`, assinatura de produção/AAB para Play Store e
 teclado virtual nativo.
 
+Modelos de exportação no CI e download automático: o workflow
+`.github/workflows/versao.yml` passa a compilar e publicar em paralelo
+`chronos-modelo-<versão>-web.tar.gz` e `chronos-modelo-<versão>-android.tar.gz`,
+indexados junto aos editores no `versoes.ron` (`ferramentas/indice.py`). Tanto o
+modal `Arquivo > Build do jogo` (`src/exportar/modelos.rs`) quanto a aba
+"Baixar versões" do Chronos Hub (`hub/src/baixar.rs` e `hub/src/versoes.rs`)
+permitem baixar, validar por SHA-256 e instalar os modelos Web, Android e
+Windows em `~/.config/chronos-engine/modelos/<versão>/` com um clique.
+
 Consoles exigem contrato e kits dos fabricantes; ficam fora.
 
 ### Em paralelo: IA e usuário comum

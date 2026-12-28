@@ -140,14 +140,22 @@ pub(super) fn expandir(caminho: &str) -> PathBuf {
     }
 }
 
-pub fn desenhar(
-    ctx: &egui::Context,
-    janela: &mut Janela,
-    projeto: &Projeto,
-    console: &mut Console,
-    mcp: &mut Mcp,
-    entradas: &Entradas,
-) -> Option<Resposta> {
+pub struct Contexto<'a> {
+    pub projeto: &'a Projeto,
+    pub console: &'a mut Console,
+    pub mcp: &'a mut Mcp,
+    pub entradas: &'a Entradas,
+    pub build: &'a mut exportar::EstadoDoBuild,
+}
+
+pub fn desenhar(ctx: &egui::Context, janela: &mut Janela, dados: Contexto<'_>) -> Option<Resposta> {
+    let Contexto {
+        projeto,
+        console,
+        mcp,
+        entradas,
+        build,
+    } = dados;
     if !janela.aberta() {
         return None;
     }
@@ -221,6 +229,7 @@ pub fn desenhar(
                     },
                     projeto,
                     console,
+                    build,
                 );
                 fechar |= f;
                 resposta = r;
