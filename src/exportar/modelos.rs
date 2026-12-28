@@ -313,8 +313,9 @@ mod testes {
     fn escrever_indice(base: &Path, entradas: &[(&str, &str, &str, u64, &str)]) -> PathBuf {
         let mut texto = String::from("(versoes: [\n");
         for (versao, plataforma, url, tamanho, sha256) in entradas {
+            // `{url:?}` escapa as `\` dos caminhos do Windows.
             texto.push_str(&format!(
-                "    (versao: \"{versao}\", plataforma: \"{plataforma}\", url: \"{url}\", tamanho: {tamanho}, sha256: \"{sha256}\"),\n"
+                "    (versao: \"{versao}\", plataforma: \"{plataforma}\", url: {url:?}, tamanho: {tamanho}, sha256: \"{sha256}\"),\n"
             ));
         }
         texto.push_str("])\n");
