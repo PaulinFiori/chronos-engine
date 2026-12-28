@@ -230,6 +230,11 @@ impl Plugin for JogoPlugin {
                 ),
             )
             .insert_resource(Time::<Fixed>::from_hz(60.0))
+            // Limita o passo virtual acumulado a ~4 quadros de 60 Hz, evitando a espiral da morte
+            // do FixedUpdate caso um quadro pontual atrase.
+            .insert_resource(Time::<Virtual>::from_max_delta(
+                std::time::Duration::from_millis(67),
+            ))
             .configure_sets(FixedUpdate, FimDoPasso.after(PassoDoJogo))
             .add_systems(
                 PreUpdate,
@@ -267,9 +272,12 @@ pub fn chamar_nos_scripts(
     transform: &mut Mut<Transform>,
     estado: &mut DoObjeto,
 ) -> bool {
+    let Some(usados) = usados.filter(|u| !u.0.is_empty()) else {
+        return false;
+    };
     let entrada = scripts.entrada.clone();
     let mut tinha = false;
-    for arquivo in usados.iter().flat_map(|u| &u.0) {
+    for arquivo in &usados.0 {
         let mut novo = **transform;
         let chamada = Chamada {
             funcao,
@@ -397,6 +405,7 @@ fn simular(
     mut passo: ResMut<Passo>,
     mut mundo: ResMut<Mundo>,
     mut desempenho: Option<ResMut<crate::registro::Desempenho>>,
+    mut versao_traducoes: Local<Option<u64>>,
 ) {
     passo.0 = None;
     if !jogo.deve_avancar() {
@@ -525,13 +534,15 @@ fn simular(
     entrada.com_estado(parado, espaco, opcoes.unwrap_or_default());
     if let Some(traducoes) = controles.traducoes.as_deref() {
         entrada.com_idiomas(&traducoes.atual, &traducoes.codigos());
-        scripts.definir_traducoes(traducoes.mapa_efetivo());
+        if *versao_traducoes != Some(traducoes.versao) {
+            *versao_traducoes = Some(traducoes.versao);
+            scripts.definir_traducoes(traducoes.mapa_efetivo());
+        }
     } else {
         entrada.com_idiomas("", &[]);
     }
     entrada.com_fps(desempenho.as_deref().map_or(0.0, |d| d.fps));
     controles.entradas.consumir();
-    let quem_apertou = entrada.clone();
     // O jogador de cada objeto que emite, para o `ao_apertar` ser só do dele.
     let jogador_do_nome: HashMap<String, u8> = ordem
         .iter()
@@ -728,7 +739,7 @@ fn simular(
             let jogador = jogador_do_nome.get(de).copied().unwrap_or(0);
             l.evento
                 .strip_prefix("ao_apertar:")
-                .is_some_and(|a| quem_apertou.apertadas_de(jogador).iter().any(|x| x == a))
+                .is_some_and(|a| scripts.entrada.apertadas_de(jogador).iter().any(|x| x == a))
         })
         .map(|(origem, l)| (origem.clone(), l.evento.clone()))
         .filter(|par| avisados.insert(par.clone()))

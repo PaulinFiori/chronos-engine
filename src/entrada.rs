@@ -305,6 +305,16 @@ impl Entradas {
         self.soltas.contains(nome)
     }
 
+    /// Verdadeiro se alguma entrada está sendo segurada agora.
+    pub fn tem_segurada(&self) -> bool {
+        !self.valores.is_empty()
+    }
+
+    /// Verdadeiro se alguma entrada foi apertada neste passo.
+    pub fn tem_apertada(&self) -> bool {
+        !self.apertadas.is_empty()
+    }
+
     /// O primeiro nome apertado desde o último quadro, para capturar a entrada.
     pub fn apertada_agora(&self, menos_o_mouse: bool) -> Option<String> {
         let ordem = TECLAS

@@ -1,9 +1,12 @@
 //! Scripts Rhai, executados em cada quadro do Play.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, LazyLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use avian3d::prelude::Collider;
@@ -92,6 +95,81 @@ impl Comandos<'_> {
     }
 }
 
+/// Mapa somente-leitura compartilhado entre scripts (`jogo.tecla`, `jogo.objetos`, etc.).
+/// Clonar um `MapaLeitura` incrementa só o contador do `Arc`, evitando cópias profundas por objeto.
+#[derive(Clone, Default)]
+struct MapaLeitura(Arc<Map>);
+
+impl MapaLeitura {
+    fn de(mapa: Map) -> Self {
+        Self(Arc::new(mapa))
+    }
+}
+
+fn registrar_mapa_leitura(motor: &mut Engine) {
+    motor.register_type_with_name::<MapaLeitura>("MapaLeitura");
+    motor.register_indexer_get(|m: &mut MapaLeitura, chave: &str| {
+        m.0.get(chave).cloned().unwrap_or(Dynamic::UNIT)
+    });
+    motor.register_fn("contains", |m: &mut MapaLeitura, chave: &str| {
+        m.0.contains_key(chave)
+    });
+    motor.register_fn("len", |m: &mut MapaLeitura| m.0.len() as i64);
+    motor.register_fn("is_empty", |m: &mut MapaLeitura| m.0.is_empty());
+    motor.register_fn("keys", |m: &mut MapaLeitura| -> Array {
+        m.0.keys().map(|k| Dynamic::from(k.to_string())).collect()
+    });
+    motor.register_fn("values", |m: &mut MapaLeitura| -> Array {
+        m.0.values().cloned().collect()
+    });
+    motor.register_fn("get", |m: &mut MapaLeitura, chave: &str| {
+        m.0.get(chave).cloned().unwrap_or(Dynamic::UNIT)
+    });
+    motor.register_fn("to_string", |m: &mut MapaLeitura| format!("{:?}", m.0));
+    motor.register_fn("to_debug", |m: &mut MapaLeitura| format!("{:?}", m.0));
+}
+
+/// Mapa de teclas todas soltas, reutilizado sem alocação nos quadros sem tecla ativa.
+static TECLAS_SOLTAS: LazyLock<MapaLeitura> = LazyLock::new(|| {
+    let mut mapa = Map::new();
+    for &(nome, _) in TECLAS {
+        mapa.insert(nome.into(), false.into());
+    }
+    MapaLeitura::de(mapa)
+});
+
+/// Mapa de controle desconectado, reutilizado sem alocação quando não há gamepad ligado.
+static CONTROLE_DESCONECTADO: LazyLock<MapaLeitura> = LazyLock::new(|| {
+    let mut controle = Map::new();
+    controle.insert("conectado".into(), false.into());
+    controle.insert(
+        "tipo".into(),
+        crate::entrada::Marca::default().codigo().into(),
+    );
+    controle.insert("nome".into(), String::new().into());
+    for chave in ["lx", "ly", "rx", "ry", "lt", "rt"] {
+        controle.insert(chave.into(), Dynamic::from_float(0.0));
+    }
+    let (mut segurado, mut agora, mut depois, mut nomes) =
+        (Map::new(), Map::new(), Map::new(), Map::new());
+    let marca = crate::entrada::Marca::default();
+    for &(nome, ..) in CONTROLE {
+        let chave = nome.strip_prefix("controle_").unwrap_or(nome);
+        segurado.insert(chave.into(), false.into());
+        agora.insert(chave.into(), false.into());
+        depois.insert(chave.into(), false.into());
+        nomes.insert(chave.into(), marca.rotulo(nome).into());
+        if !matches!(chave, "lt" | "rt") && nome.starts_with("controle_") {
+            controle.insert(chave.into(), false.into());
+        }
+    }
+    controle.insert("segurado".into(), Dynamic::from(MapaLeitura::de(segurado)));
+    controle.insert("apertou".into(), Dynamic::from(MapaLeitura::de(agora)));
+    controle.insert("soltou".into(), Dynamic::from(MapaLeitura::de(depois)));
+    controle.insert("nomes".into(), Dynamic::from(MapaLeitura::de(nomes)));
+    MapaLeitura::de(controle)
+});
+
 /// As partes do `jogo` que mudam de jogador para jogador: ações e controle. E
 /// as ações que acabaram de ser apertadas.
 fn acoes_e_controle(comandos: &Comandos) -> (Map, Vec<String>) {
@@ -99,73 +177,85 @@ fn acoes_e_controle(comandos: &Comandos) -> (Map, Vec<String>) {
     let mut apertadas = Vec::new();
     let mut valores = Map::new();
     for definida in comandos.acoes {
-        let estados: Vec<_> = definida
-            .entradas
-            .iter()
-            .map(|e| comandos.estado(e))
-            .collect();
+        let mut seg = false;
+        let mut agora = false;
+        let mut sol = false;
+        let mut valor = 0.0f32;
+        for entrada in &definida.entradas {
+            let (s, a, so, v) = comandos.estado(entrada);
+            seg |= s;
+            agora |= a;
+            sol |= so;
+            valor = valor.max(v);
+        }
         let nome = definida.nome.as_str();
-        let agora = estados.iter().any(|e| e.1);
-        acao.insert(nome.into(), estados.iter().any(|e| e.0).into());
+        acao.insert(nome.into(), seg.into());
         apertou.insert(nome.into(), agora.into());
-        soltou.insert(nome.into(), estados.iter().any(|e| e.2).into());
-        let valor = estados.iter().map(|e| e.3).fold(0.0, f32::max);
+        soltou.insert(nome.into(), sol.into());
         valores.insert(nome.into(), Dynamic::from_float(valor as f64));
         if agora {
             apertadas.push(definida.nome.clone());
         }
     }
-    let numero = |v: f32| Dynamic::from_float(v as f64);
     let entradas = comandos.entradas;
-    let mut controle = Map::new();
-    controle.insert("conectado".into(), entradas.conectado.into());
-    controle.insert("tipo".into(), entradas.marca.codigo().into());
-    controle.insert("nome".into(), entradas.nome.clone().into());
-    for (chave, valor) in [
-        ("lx", entradas.esquerdo.x),
-        ("ly", entradas.esquerdo.y),
-        ("rx", entradas.direito.x),
-        ("ry", entradas.direito.y),
-        ("lt", entradas.valor("controle_lt")),
-        ("rt", entradas.valor("controle_rt")),
-    ] {
-        controle.insert(chave.into(), numero(valor));
-    }
-    let (mut segurado, mut agora, mut depois, mut nomes) =
-        (Map::new(), Map::new(), Map::new(), Map::new());
-    for &(nome, ..) in CONTROLE {
-        // `controle_a` é `a`; as direções dos analógicos ficam inteiras.
-        let chave = nome.strip_prefix("controle_").unwrap_or(nome);
-        segurado.insert(chave.into(), entradas.segurada(nome).into());
-        agora.insert(chave.into(), entradas.apertou(nome).into());
-        depois.insert(chave.into(), entradas.soltou(nome).into());
-        nomes.insert(chave.into(), entradas.marca.rotulo(nome).into());
-        // Os gatilhos ficam com o quanto foram apertados.
-        if !matches!(chave, "lt" | "rt") && nome.starts_with("controle_") {
-            controle.insert(chave.into(), entradas.segurada(nome).into());
+    let controle = if !entradas.conectado {
+        CONTROLE_DESCONECTADO.clone()
+    } else {
+        let numero = |v: f32| Dynamic::from_float(v as f64);
+        let mut controle = Map::new();
+        controle.insert("conectado".into(), true.into());
+        controle.insert("tipo".into(), entradas.marca.codigo().into());
+        controle.insert("nome".into(), entradas.nome.clone().into());
+        for (chave, valor) in [
+            ("lx", entradas.esquerdo.x),
+            ("ly", entradas.esquerdo.y),
+            ("rx", entradas.direito.x),
+            ("ry", entradas.direito.y),
+            ("lt", entradas.valor("controle_lt")),
+            ("rt", entradas.valor("controle_rt")),
+        ] {
+            controle.insert(chave.into(), numero(valor));
         }
-    }
-    controle.insert("segurado".into(), segurado.into());
-    controle.insert("apertou".into(), agora.into());
-    controle.insert("soltou".into(), depois.into());
-    controle.insert("nomes".into(), nomes.into());
+        let (mut segurado, mut agora, mut depois, mut nomes) =
+            (Map::new(), Map::new(), Map::new(), Map::new());
+        for &(nome, ..) in CONTROLE {
+            // `controle_a` é `a`; as direções dos analógicos ficam inteiras.
+            let chave = nome.strip_prefix("controle_").unwrap_or(nome);
+            segurado.insert(chave.into(), entradas.segurada(nome).into());
+            agora.insert(chave.into(), entradas.apertou(nome).into());
+            depois.insert(chave.into(), entradas.soltou(nome).into());
+            nomes.insert(chave.into(), entradas.marca.rotulo(nome).into());
+            // Os gatilhos ficam com o quanto foram apertados.
+            if !matches!(chave, "lt" | "rt") && nome.starts_with("controle_") {
+                controle.insert(chave.into(), entradas.segurada(nome).into());
+            }
+        }
+        controle.insert("segurado".into(), Dynamic::from(MapaLeitura::de(segurado)));
+        controle.insert("apertou".into(), Dynamic::from(MapaLeitura::de(agora)));
+        controle.insert("soltou".into(), Dynamic::from(MapaLeitura::de(depois)));
+        controle.insert("nomes".into(), Dynamic::from(MapaLeitura::de(nomes)));
+        MapaLeitura::de(controle)
+    };
     let mut mapa = Map::new();
-    mapa.insert("acao".into(), acao.into());
-    mapa.insert("apertou_acao".into(), apertou.into());
-    mapa.insert("soltou_acao".into(), soltou.into());
-    mapa.insert("valor".into(), valores.into());
-    mapa.insert("controle".into(), controle.into());
+    mapa.insert("acao".into(), Dynamic::from(MapaLeitura::de(acao)));
+    mapa.insert(
+        "apertou_acao".into(),
+        Dynamic::from(MapaLeitura::de(apertou)),
+    );
+    mapa.insert("soltou_acao".into(), Dynamic::from(MapaLeitura::de(soltou)));
+    mapa.insert("valor".into(), Dynamic::from(MapaLeitura::de(valores)));
+    mapa.insert("controle".into(), Dynamic::from(controle));
     (mapa, apertadas)
 }
 
 /// O argumento `jogo` de um quadro: tempo real, comandos e posições por nome.
 #[derive(Default, Clone)]
 pub struct Entrada {
-    mapa: Map,
+    mapa: Arc<Map>,
     /// Ações que acabaram de ser acionadas, para os eventos `ao_apertar`.
-    pub apertadas: Vec<String>,
+    pub apertadas: Arc<Vec<String>>,
     /// O que troca no `jogo` de um objeto preso a um jogador, e o que ele apertou.
-    jogadores: Vec<(Map, Vec<String>)>,
+    jogadores: Arc<Vec<(Map, Vec<String>)>>,
 }
 
 impl Entrada {
@@ -195,13 +285,24 @@ impl Entrada {
         comandos: &Comandos,
         objetos: &[(String, Vec3)],
     ) -> Self {
-        let mut teclas = Map::new();
-        let mut apertadas_agora = Map::new();
-        for &(nome, _) in TECLAS {
-            let (segurada, agora, ..) = comandos.estado(nome);
-            teclas.insert(nome.into(), segurada.into());
-            apertadas_agora.insert(nome.into(), agora.into());
-        }
+        let teclas = if !comandos.teclado || !comandos.entradas.tem_segurada() {
+            TECLAS_SOLTAS.clone()
+        } else {
+            let mut m = Map::new();
+            for &(nome, _) in TECLAS {
+                m.insert(nome.into(), comandos.entradas.segurada(nome).into());
+            }
+            MapaLeitura::de(m)
+        };
+        let apertadas_agora = if !comandos.teclado || !comandos.entradas.tem_apertada() {
+            TECLAS_SOLTAS.clone()
+        } else {
+            let mut m = Map::new();
+            for &(nome, _) in TECLAS {
+                m.insert(nome.into(), comandos.entradas.apertou(nome).into());
+            }
+            MapaLeitura::de(m)
+        };
         let numero = |v: f32| Dynamic::from_float(v as f64);
         let (posicao, movimento, rolagem) = comandos.mouse;
         let mut mouse = Map::new();
@@ -234,14 +335,14 @@ impl Entrada {
                 // `jogo.controles[1].acao.pular` e `jogo.controles[1].lx`.
                 let mut um = mapa
                     .get("controle")
-                    .and_then(|c| c.clone().try_cast::<Map>())
+                    .and_then(|c| c.read_lock::<MapaLeitura>().map(|m| (*m.0).clone()))
                     .unwrap_or_default();
                 for chave in ["acao", "apertou_acao", "soltou_acao", "valor"] {
                     if let Some(v) = mapa.get(chave) {
                         um.insert(chave.into(), v.clone());
                     }
                 }
-                Dynamic::from_map(um)
+                Dynamic::from(MapaLeitura::de(um))
             })
             .collect();
         let mut posicoes = Map::new();
@@ -250,7 +351,7 @@ impl Entrada {
             for (eixo, valor) in [("x", p.x), ("y", p.y), ("z", p.z)] {
                 ponto.insert(eixo.into(), numero(valor));
             }
-            posicoes.insert(nome.as_str().into(), ponto.into());
+            posicoes.insert(nome.as_str().into(), Dynamic::from(MapaLeitura::de(ponto)));
         }
         let toques: Array = comandos
             .toques
@@ -266,22 +367,22 @@ impl Entrada {
                 m.insert("dy".into(), numero(t.delta.y));
                 m.insert("comecou".into(), t.comecou.into());
                 m.insert("terminou".into(), t.terminou.into());
-                Dynamic::from_map(m)
+                Dynamic::from(MapaLeitura::de(m))
             })
             .collect();
         let mut jogo = dos_comandos;
         jogo.insert("dt_real".into(), numero(dt_real));
-        jogo.insert("tecla".into(), teclas.into());
-        jogo.insert("apertou".into(), apertadas_agora.into());
-        jogo.insert("mouse".into(), mouse.into());
+        jogo.insert("tecla".into(), Dynamic::from(teclas));
+        jogo.insert("apertou".into(), Dynamic::from(apertadas_agora));
+        jogo.insert("mouse".into(), Dynamic::from(MapaLeitura::de(mouse)));
         jogo.insert("toques".into(), toques.into());
         jogo.insert("controles".into(), controles.into());
         jogo.insert("escala".into(), numero(escala));
-        jogo.insert("objetos".into(), posicoes.into());
+        jogo.insert("objetos".into(), Dynamic::from(MapaLeitura::de(posicoes)));
         Self {
-            mapa: jogo,
-            apertadas,
-            jogadores,
+            mapa: Arc::new(jogo),
+            apertadas: Arc::new(apertadas),
+            jogadores: Arc::new(jogadores),
         }
     }
 
@@ -305,38 +406,50 @@ impl Entrada {
             .map(|d| &d.0);
         dele.unwrap_or(&self.mapa)
             .get("valor")
-            .and_then(|v| v.read_lock::<Map>().and_then(|m| m.get(acao).cloned()))
+            .and_then(|v| {
+                v.read_lock::<MapaLeitura>()
+                    .and_then(|m| m.0.get(acao).cloned())
+            })
             .and_then(|v| v.as_float().ok())
             .map_or(0.0, |v| v as f32)
     }
 
     /// `jogo.pausado`, `jogo.espaco`, `jogo.opcoes`, `jogo.idioma` e `jogo.idiomas`.
     pub fn com_estado(&mut self, pausado: bool, espaco: u32, opcoes: Map) {
-        self.mapa.insert("pausado".into(), pausado.into());
-        self.mapa.insert("espaco".into(), i64::from(espaco).into());
-        self.mapa.insert("opcoes".into(), opcoes.into());
+        let mapa = Arc::make_mut(&mut self.mapa);
+        mapa.insert("pausado".into(), pausado.into());
+        mapa.insert("espaco".into(), i64::from(espaco).into());
+        mapa.insert("opcoes".into(), Dynamic::from(MapaLeitura::de(opcoes)));
     }
 
     pub fn com_idiomas(&mut self, atual: &str, disponiveis: &[String]) {
-        self.mapa.insert("idioma".into(), atual.to_string().into());
+        let mapa = Arc::make_mut(&mut self.mapa);
+        mapa.insert("idioma".into(), atual.to_string().into());
         let lista: Array = disponiveis.iter().cloned().map(Dynamic::from).collect();
-        self.mapa.insert("idiomas".into(), lista.into());
+        mapa.insert("idiomas".into(), lista.into());
     }
 
     pub fn com_fps(&mut self, fps: f32) {
-        self.mapa
-            .insert("fps".into(), Dynamic::from_float(f64::from(fps)));
+        let mapa = Arc::make_mut(&mut self.mapa);
+        mapa.insert("fps".into(), Dynamic::from_float(f64::from(fps)));
     }
 
     pub fn com_variaveis(&mut self, nome: &str, variaveis: &Map) {
-        let Some(mut objetos) = self
-            .mapa
+        if variaveis.is_empty() {
+            return;
+        }
+        let mapa = Arc::make_mut(&mut self.mapa);
+        let Some(mut objetos) = mapa
             .get_mut("objetos")
-            .and_then(|o| o.write_lock::<Map>())
+            .and_then(|o| o.write_lock::<MapaLeitura>())
         else {
             return;
         };
-        if let Some(mut ponto) = objetos.get_mut(nome).and_then(|o| o.write_lock::<Map>()) {
+        if let Some(mut ponto) = Arc::make_mut(&mut objetos.0)
+            .get_mut(nome)
+            .and_then(|o| o.write_lock::<MapaLeitura>())
+        {
+            let ponto = Arc::make_mut(&mut ponto.0);
             for (chave, valor) in variaveis {
                 ponto.entry(chave.clone()).or_insert_with(|| valor.clone());
             }
@@ -603,6 +716,30 @@ struct Depuracao {
     parada: Option<Parada>,
 }
 
+/// AST compilado e índice de funções `(nome, aridade)` compartilhados por `Arc`.
+#[derive(Clone)]
+struct Programa {
+    ast: Arc<AST>,
+    funcoes: Arc<HashSet<(String, usize)>>,
+}
+
+impl Programa {
+    fn novo(ast: AST) -> Self {
+        let funcoes = ast
+            .iter_functions()
+            .map(|f| (f.name.to_string(), f.params.len()))
+            .collect();
+        Self {
+            ast: Arc::new(ast),
+            funcoes: Arc::new(funcoes),
+        }
+    }
+
+    fn tem(&self, nome: &str, params: usize) -> bool {
+        self.funcoes.iter().any(|(n, p)| *p == params && n == nome)
+    }
+}
+
 #[derive(Resource)]
 pub struct Scripts {
     alvos: Arc<RwLock<Vec<Alvo>>>,
@@ -610,9 +747,15 @@ pub struct Scripts {
     trava_pedida: Arc<RwLock<Option<bool>>>,
     anfitriao: Arc<RwLock<Anfitriao>>,
     depuracao: Arc<RwLock<Depuracao>>,
+    /// Verdadeiro só quando há ao menos um ponto de parada ativo no editor.
+    tem_pontos: Arc<AtomicBool>,
+    /// Motor rápido (otimizado e sem gancho de depuração), usado no jogo e sem breakpoints.
     motor: Engine,
+    /// Motor com depurador e sem otimização, usado apenas quando há pontos de parada.
+    motor_depurador: Engine,
     /// `None` marca um script com erro, para avisar uma vez só.
-    prontos: HashMap<String, Option<AST>>,
+    prontos: HashMap<String, Option<Programa>>,
+    prontos_depuracao: HashMap<String, Option<Programa>>,
     /// O `jogo` do quadro atual.
     pub entrada: Entrada,
     /// Ligações de eventos valendo neste Play: (nome de quem emite, ligação).
@@ -632,70 +775,100 @@ pub struct Scripts {
 /// Longe dos números da cena, para o Parar nunca confundir um com o outro.
 const PRIMEIRO_CRIADO: u32 = 1_000_000;
 
+fn montar_motor(
+    alvos: &Arc<RwLock<Vec<Alvo>>>,
+    escala_pedida: &Arc<RwLock<Option<f32>>>,
+    trava_pedida: &Arc<RwLock<Option<bool>>>,
+    anfitriao: &Arc<RwLock<Anfitriao>>,
+    progresso: &ProgressoPartilhado,
+) -> Engine {
+    let mut motor = Engine::new();
+    // Um laço infinito no script não pode travar o editor.
+    motor.set_max_operations(100_000);
+    motor.set_max_expr_depths(128, 128);
+    let lidos = alvos.clone();
+    motor.register_fn(
+        "raio",
+        move |x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, alcance: f64| {
+            let origem = Vec3::new(x as f32, y as f32, z as f32);
+            let direcao = Vec3::new(dx as f32, dy as f32, dz as f32);
+            lidos.read().map_or(Dynamic::UNIT, |alvos| {
+                lancar_raio(&alvos, origem, direcao, alcance as f32)
+            })
+        },
+    );
+    let lidos_2d = alvos.clone();
+    motor.register_fn(
+        "raio_2d",
+        move |x: Dynamic, y: Dynamic, dx: Dynamic, dy: Dynamic, alcance: Dynamic| {
+            let origem = Vec3::new(real(&x) as f32, real(&y) as f32, 0.0);
+            let direcao = Vec3::new(real(&dx) as f32, real(&dy) as f32, 0.0);
+            lidos_2d.read().map_or(Dynamic::UNIT, |alvos| {
+                lancar_raio(&alvos, origem, direcao, real(&alcance) as f32)
+            })
+        },
+    );
+    let pedida = escala_pedida.clone();
+    motor.register_fn("escala_do_tempo", move |escala: f64| {
+        // Nunca zero: parar o jogo é papel da pausa.
+        if let Ok(mut pedida) = pedida.write()
+            && escala.is_finite()
+        {
+            *pedida = Some((escala as f32).clamp(0.05, 5.0));
+        }
+    });
+    let pedida = trava_pedida.clone();
+    motor.register_fn("travar_mouse", move |travar: bool| {
+        if let Ok(mut pedida) = pedida.write() {
+            *pedida = Some(travar);
+        }
+    });
+    registrar_objetos(&mut motor, anfitriao);
+    registrar_jogo(&mut motor, anfitriao, progresso);
+    registrar_declaracoes(&mut motor);
+    registrar_globais(&mut motor);
+    registrar_mapa_leitura(&mut motor);
+    motor
+}
+
 impl Default for Scripts {
     fn default() -> Self {
-        let mut motor = Engine::new();
-        // Um laço infinito no script não pode travar o editor.
-        motor.set_max_operations(100_000);
         let alvos = Arc::new(RwLock::new(Vec::<Alvo>::new()));
-        let lidos = alvos.clone();
-        motor.register_fn(
-            "raio",
-            move |x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, alcance: f64| {
-                let origem = Vec3::new(x as f32, y as f32, z as f32);
-                let direcao = Vec3::new(dx as f32, dy as f32, dz as f32);
-                lidos.read().map_or(Dynamic::UNIT, |alvos| {
-                    lancar_raio(&alvos, origem, direcao, alcance as f32)
-                })
-            },
-        );
-        let lidos_2d = alvos.clone();
-        motor.register_fn(
-            "raio_2d",
-            move |x: Dynamic, y: Dynamic, dx: Dynamic, dy: Dynamic, alcance: Dynamic| {
-                let origem = Vec3::new(real(&x) as f32, real(&y) as f32, 0.0);
-                let direcao = Vec3::new(real(&dx) as f32, real(&dy) as f32, 0.0);
-                lidos_2d.read().map_or(Dynamic::UNIT, |alvos| {
-                    lancar_raio(&alvos, origem, direcao, real(&alcance) as f32)
-                })
-            },
-        );
         let escala_pedida = Arc::new(RwLock::new(None));
-        let pedida = escala_pedida.clone();
-        motor.register_fn("escala_do_tempo", move |escala: f64| {
-            // Nunca zero: parar o jogo é papel da pausa.
-            if let Ok(mut pedida) = pedida.write()
-                && escala.is_finite()
-            {
-                *pedida = Some((escala as f32).clamp(0.05, 5.0));
-            }
-        });
         let trava_pedida = Arc::new(RwLock::new(None));
-        let pedida = trava_pedida.clone();
-        motor.register_fn("travar_mouse", move |travar: bool| {
-            if let Ok(mut pedida) = pedida.write() {
-                *pedida = Some(travar);
-            }
-        });
         let progresso = ProgressoPartilhado::default();
         let anfitriao = Arc::new(RwLock::new(Anfitriao {
             progresso: progresso.clone(),
             ..Anfitriao::default()
         }));
-        registrar_objetos(&mut motor, &anfitriao);
-        registrar_jogo(&mut motor, &anfitriao, &progresso);
-        registrar_declaracoes(&mut motor);
-        registrar_globais(&mut motor);
         let depuracao = Arc::new(RwLock::new(Depuracao::default()));
-        registrar_depurador(&mut motor, &depuracao);
+        let mut motor = montar_motor(
+            &alvos,
+            &escala_pedida,
+            &trava_pedida,
+            &anfitriao,
+            &progresso,
+        );
+        motor.set_optimization_level(rhai::OptimizationLevel::Simple);
+        let mut motor_depurador = montar_motor(
+            &alvos,
+            &escala_pedida,
+            &trava_pedida,
+            &anfitriao,
+            &progresso,
+        );
+        registrar_depurador(&mut motor_depurador, &depuracao);
         Self {
             escala_pedida,
             trava_pedida,
             alvos,
             anfitriao,
             depuracao,
+            tem_pontos: Arc::new(AtomicBool::new(false)),
             motor,
+            motor_depurador,
             prontos: HashMap::new(),
+            prontos_depuracao: HashMap::new(),
             entrada: Entrada::default(),
             ligacoes: Vec::new(),
             proximo_numero: PRIMEIRO_CRIADO,
@@ -1557,6 +1730,7 @@ impl Scripts {
     /// Relê os arquivos na próxima execução.
     pub fn limpar(&mut self) {
         self.prontos.clear();
+        self.prontos_depuracao.clear();
     }
 
     /// Relê um arquivo mudado por fora. Com erro, fica a versão que já rodava.
@@ -1564,14 +1738,23 @@ impl Scripts {
         let caminho = raiz.join(arquivo);
         if !crate::arquivos::existe_arquivo(&caminho) {
             self.prontos.remove(arquivo);
+            self.prontos_depuracao.remove(arquivo);
             return Ok(());
         }
-        let mut programa = crate::arquivos::ler_texto(&caminho)
-            .map_err(|e| e.to_string())
-            .and_then(|texto| self.motor.compile(texto).map_err(|e| e.to_string()))?;
+        let texto = crate::arquivos::ler_texto(&caminho).map_err(|e| e.to_string())?;
+        let mut programa = self.motor.compile(&texto).map_err(|e| e.to_string())?;
         programa.set_source(arquivo);
+        let pronto_novo = Programa::novo(programa);
         if let Some(pronto) = self.prontos.get_mut(arquivo) {
-            *pronto = Some(programa);
+            *pronto = Some(pronto_novo);
+        }
+        if let Some(pronto) = self.prontos_depuracao.get_mut(arquivo) {
+            let mut dep = self
+                .motor_depurador
+                .compile(&texto)
+                .map_err(|e| e.to_string())?;
+            dep.set_source(arquivo);
+            *pronto = Some(Programa::novo(dep));
         }
         Ok(())
     }
@@ -1585,12 +1768,15 @@ impl Scripts {
         self.globais_iniciados.clear();
         self.pedido_de_trava();
         if let Ok(mut h) = self.anfitriao.write() {
-            // O mapa é do cenário, não do que os scripts fizeram.
+            // O mapa é do cenário, não do que os scripts fizeram. As traduções
+            // são do projeto, e só são reenviadas quando mudam.
             let mapa = h.mapa.take();
             let progresso = h.progresso.clone();
+            let traducoes = std::mem::take(&mut h.traducoes);
             *h = Anfitriao {
                 mapa,
                 progresso,
+                traducoes,
                 ..Anfitriao::default()
             };
         }
@@ -1620,33 +1806,34 @@ impl Scripts {
         funcao: &str,
         extras: &[Dynamic],
     ) -> Result<bool, String> {
-        let Some(programa) = self.programa(raiz, arquivo)? else {
+        let depurando = self.tem_pontos.load(Ordering::Relaxed);
+        let Some(programa) = self.programa(raiz, arquivo, depurando)? else {
             return Ok(false);
         };
+        let com_jogo = programa.tem(funcao, extras.len() + 2);
+        if !com_jogo && !programa.tem(funcao, extras.len() + 1) {
+            return Ok(false);
+        }
         let nome = Path::new(arquivo)
             .file_stem()
             .map_or_else(String::new, |n| format!("[{}]", n.to_string_lossy()));
         self.entrar(&nome, GLOBAL, arquivo);
-        let tem = |n: usize| {
-            programa
-                .iter_functions()
-                .any(|f| f.name == funcao && f.params.len() == n)
-        };
-        let com_jogo = tem(extras.len() + 2);
-        if !com_jogo && !tem(extras.len() + 1) {
-            return Ok(false);
-        }
-        let mut argumentos = vec![Dynamic::from(self.globais.clone())];
+        let mut argumentos = Vec::with_capacity(extras.len() + 2);
+        argumentos.push(Dynamic::from(self.globais.clone()));
         argumentos.extend_from_slice(extras);
         if com_jogo {
             argumentos.push(jogo_com_globais(&self.entrada, &self.globais, 0));
         }
-        let resultado = self
-            .motor
-            .call_fn::<Dynamic>(&mut Scope::new(), &programa, funcao, argumentos)
+        let motor = if depurando {
+            &self.motor_depurador
+        } else {
+            &self.motor
+        };
+        let resultado = motor
+            .call_fn::<Dynamic>(&mut Scope::new(), &programa.ast, funcao, argumentos)
             .map(|_| true)
             .map_err(|e| e.to_string());
-        self.sair(arquivo, &nome, resultado)
+        self.sair(arquivo, &nome, depurando, resultado)
     }
 
     /// O valor global como texto.
@@ -1683,9 +1870,11 @@ impl Scripts {
         &mut self,
         arquivo: &str,
         objeto: &str,
+        depurando: bool,
         resultado: Result<bool, String>,
     ) -> Result<bool, String> {
-        if let Ok(mut d) = self.depuracao.write()
+        if depurando
+            && let Ok(mut d) = self.depuracao.write()
             && !d.gravando.is_empty()
         {
             let passos = std::mem::take(&mut d.gravando);
@@ -1697,6 +1886,7 @@ impl Scripts {
         }
         resultado.map_err(|erro| {
             self.prontos.insert(arquivo.to_string(), None);
+            self.prontos_depuracao.insert(arquivo.to_string(), None);
             format!("{arquivo}: {erro}")
         })
     }
@@ -1880,6 +2070,8 @@ impl Scripts {
         if let Ok(mut d) = self.depuracao.write() {
             d.pontos = pontos;
             d.pontos.retain(|_, linhas| !linhas.is_empty());
+            self.tem_pontos
+                .store(!d.pontos.is_empty(), Ordering::Relaxed);
         }
     }
 
@@ -1920,16 +2112,28 @@ impl Scripts {
             .map(|_| ())
     }
 
-    fn programa(&mut self, raiz: &Path, arquivo: &str) -> Result<Option<AST>, String> {
-        let motor = &self.motor;
+    fn programa(
+        &mut self,
+        raiz: &Path,
+        arquivo: &str,
+        depurando: bool,
+    ) -> Result<Option<Programa>, String> {
+        let (motor, cache) = if depurando {
+            (&self.motor_depurador, &mut self.prontos_depuracao)
+        } else {
+            (&self.motor, &mut self.prontos)
+        };
+        if let Some(pronto) = cache.get(arquivo) {
+            return Ok(pronto.clone());
+        }
         let mut falha = None;
-        let pronto = self.prontos.entry(arquivo.to_string()).or_insert_with(|| {
+        let pronto = cache.entry(arquivo.to_string()).or_insert_with(|| {
             crate::arquivos::ler_texto(&raiz.join(arquivo))
                 .map_err(|e| e.to_string())
                 .and_then(|texto| motor.compile(texto).map_err(|e| e.to_string()))
                 .map(|mut programa| {
                     programa.set_source(arquivo);
-                    programa
+                    Programa::novo(programa)
                 })
                 .map_err(|e| falha = Some(e))
                 .ok()
@@ -1948,11 +2152,11 @@ impl Scripts {
         do_inspetor: &BTreeMap<String, Valor>,
         estado: &mut DoObjeto,
     ) -> Result<(), String> {
-        let Some(programa) = self.programa(raiz, arquivo)? else {
+        let Some(programa) = self.programa(raiz, arquivo, false)? else {
             return Ok(());
         };
         let declaradas =
-            declaracoes_de(&self.motor, &programa).map_err(|e| format!("{arquivo}: {e}"))?;
+            declaracoes_de(&self.motor, &programa.ast).map_err(|e| format!("{arquivo}: {e}"))?;
         for declarada in declaradas {
             let valor = do_inspetor
                 .get(&declarada.nome)
@@ -1977,27 +2181,31 @@ impl Scripts {
         fisica: &mut DoObjeto,
         entrada: &Entrada,
     ) -> Result<bool, String> {
-        let Some(programa) = self.programa(raiz, arquivo)? else {
+        let depurando = self.tem_pontos.load(Ordering::Relaxed);
+        let Some(programa) = self.programa(raiz, arquivo, depurando)? else {
             return Ok(false);
         };
+        let com_jogo = programa.tem(chamada.funcao, chamada.extras.len() + 2);
+        if !com_jogo && !programa.tem(chamada.funcao, chamada.extras.len() + 1) {
+            return Ok(false);
+        }
         self.entrar(dono.nome, dono.objeto, arquivo);
-        let jogador = self.jogador_de(dono.objeto);
-        let jogo = jogo_com_globais(entrada, &self.globais, jogador);
-        let resultado = rodar(
-            &self.motor,
-            &programa,
-            dono,
-            chamada,
-            transform,
-            fisica,
-            jogo,
-        );
-        self.sair(arquivo, dono.nome, resultado)
+        let jogo = com_jogo.then(|| {
+            let jogador = self.jogador_de(dono.objeto);
+            jogo_com_globais(entrada, &self.globais, jogador)
+        });
+        let motor = if depurando {
+            &self.motor_depurador
+        } else {
+            &self.motor
+        };
+        let resultado = rodar(motor, &programa.ast, dono, chamada, transform, fisica, jogo);
+        self.sair(arquivo, dono.nome, depurando, resultado)
     }
 }
 
 fn jogo_com_globais(entrada: &Entrada, globais: &Globais, jogador: u8) -> Dynamic {
-    let mut mapa = entrada.mapa.clone();
+    let mut mapa = (*entrada.mapa).clone();
     let dele = usize::from(jogador)
         .checked_sub(1)
         .and_then(|i| entrada.jogadores.get(i));
@@ -2015,18 +2223,9 @@ fn rodar(
     chamada: Chamada,
     transform: &mut Transform,
     fisica: &mut DoObjeto,
-    jogo: Dynamic,
+    jogo: Option<Dynamic>,
 ) -> Result<bool, String> {
     let funcao = chamada.funcao;
-    let parametros = |n: usize| {
-        programa
-            .iter_functions()
-            .any(|f| f.name == funcao && f.params.len() == n)
-    };
-    let com_jogo = parametros(chamada.extras.len() + 2);
-    if !com_jogo && !parametros(chamada.extras.len() + 1) {
-        return Ok(false);
-    }
 
     let (giro_y, giro_x, giro_z) = transform.rotation.to_euler(EulerRot::YXZ);
     let v = fisica.velocidade;
@@ -2065,9 +2264,10 @@ fn rodar(
         obj.insert(pedido.into(), false.into());
     }
 
-    let mut argumentos: Vec<Dynamic> = vec![obj.into()];
+    let mut argumentos: Vec<Dynamic> = Vec::with_capacity(chamada.extras.len() + 2);
+    argumentos.push(obj.into());
     argumentos.extend(chamada.extras);
-    if com_jogo {
+    if let Some(jogo) = jogo {
         argumentos.push(jogo);
     }
     let depois: Dynamic = motor
@@ -2112,7 +2312,9 @@ fn rodar(
     if marcado("tocar_som") {
         fisica.som = Some(true);
     }
-    depois.retain(|chave, _| !DA_ENGINE.contains(&chave.as_str()));
+    for chave in DA_ENGINE {
+        depois.remove(chave);
+    }
     fisica.variaveis = depois;
     Ok(true)
 }
@@ -2297,5 +2499,94 @@ mod testes {
         assert_eq!(scripts.pedido_de_trava(), Some(true));
         assert_eq!(scripts.pedido_de_trava(), None);
         std::fs::remove_file(pasta.join(nome)).unwrap();
+    }
+
+    #[test]
+    fn mapa_de_leitura_expoe_consulta_e_alterna_para_depurador() {
+        let pasta = std::env::temp_dir();
+        let nome = format!("chronos-leitura-{}.rhai", std::process::id());
+        std::fs::write(
+            pasta.join(&nome),
+            "fn atualizar(obj, dt, jogo) {\n\
+                let tem = jogo.objetos.contains(\"Alvo\");\n\
+                let qtd = jogo.objetos.len();\n\
+                if tem && qtd == 1 && !jogo.controle.conectado {\n\
+                    obj.x = jogo.objetos[\"Alvo\"].x + 1.0;\n\
+                }\n\
+                jogo.global.visto = true;\n\
+                obj\n\
+            }",
+        )
+        .unwrap();
+        let mut scripts = Scripts::default();
+        let mut transform = Transform::default();
+        let entrada = Entrada::nova(
+            1.0 / 60.0,
+            1.0,
+            None,
+            &[("Alvo".to_string(), Vec3::new(3.0, 0.0, 0.0))],
+        );
+        // Sem pontos de parada: usa o motor otimizado.
+        scripts
+            .executar(
+                &pasta,
+                &nome,
+                &mut transform,
+                &mut DoObjeto::default(),
+                1.0 / 60.0,
+                &entrada,
+            )
+            .unwrap();
+        assert_eq!(transform.translation.x, 4.0);
+        assert_eq!(scripts.global("visto"), "true");
+        assert!(!scripts.parou());
+
+        // Com ponto de parada: alterna para o motor depurador e grava a parada.
+        let mut pontos = HashMap::new();
+        pontos.insert(nome.clone(), BTreeSet::from([2]));
+        scripts.definir_pontos(pontos);
+        scripts
+            .executar(
+                &pasta,
+                &nome,
+                &mut transform,
+                &mut DoObjeto::default(),
+                1.0 / 60.0,
+                &entrada,
+            )
+            .unwrap();
+        assert!(scripts.parou());
+        assert_eq!(scripts.parada().unwrap().passos[0].linha, 2);
+
+        // Limpar pontos volta ao motor rápido.
+        scripts.continuar();
+        scripts.definir_pontos(HashMap::new());
+        scripts
+            .executar(
+                &pasta,
+                &nome,
+                &mut transform,
+                &mut DoObjeto::default(),
+                1.0 / 60.0,
+                &entrada,
+            )
+            .unwrap();
+        assert!(!scripts.parou());
+        std::fs::remove_file(pasta.join(nome)).unwrap();
+    }
+
+    #[test]
+    fn as_traducoes_continuam_num_play_novo() {
+        let mut scripts = Scripts::default();
+        scripts.definir_traducoes(BTreeMap::from([("oi".into(), "Olá".into())]));
+        scripts.reiniciar();
+        let texto = scripts
+            .anfitriao
+            .read()
+            .unwrap()
+            .traducoes
+            .get("oi")
+            .cloned();
+        assert_eq!(texto.as_deref(), Some("Olá"));
     }
 }

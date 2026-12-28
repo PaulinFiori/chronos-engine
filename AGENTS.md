@@ -862,6 +862,8 @@ fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
 
 - `obj`: `x`, `y`, `z`, `rot_x`, `rot_y`, `rot_z` (graus, ordem YXZ).
 - `dt`: tempo do mundo, já multiplicado pela escala do tempo.
+- Os mapas de `jogo` (`tecla`, `mouse`, `objetos`, `controle`, `acao`…) são só
+  de leitura; para guardar valores use `obj` ou `jogo.global`.
 - `obj.colisor_ligado = false`: tira os colisores do objeto da física (`true`
   devolve); dura até o Parar.
 - `obj.tocar_som = true` e `obj.parar_som = true`: a Fonte de áudio do objeto

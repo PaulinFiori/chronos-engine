@@ -20,7 +20,7 @@ use crate::{
     console::Console,
     fisica::Mundo,
     jogo::{FimDoPasso, Jogo, Passo},
-    scripts::{Entrada, Pedido, Scripts},
+    scripts::{Pedido, Scripts},
 };
 
 pub use maquina::{CamadaDeOsso, Condicao, DA_ENGINE, Mistura, Operador, Parametros, Transicao};
@@ -945,7 +945,7 @@ pub(crate) fn avancar(
         return;
     };
     let padrao = Animacao::default();
-    let entrada: Entrada = scripts.entrada.clone();
+    let entrada = &scripts.entrada;
     let mut ordem: Vec<_> = objetos.iter().collect();
     ordem.sort_unstable_by_key(|o| o.1.0);
     let Tocadores(tocadores, antes) = &mut *tocadores;
