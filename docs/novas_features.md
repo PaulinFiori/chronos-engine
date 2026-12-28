@@ -9,6 +9,7 @@ Planejamento. **Os itens sem marca ainda não existem.**
 5. [Tema claro e escuro](#5-tema-claro-e-escuro)
 6. [Jogos 2D](#6-jogos-2d) (depois do MCP)
 7. [Ferramentas para qualquer jogo](#7-ferramentas-para-qualquer-jogo)
+8. [Versionamento (Git e Plastic SCM)](#8-versionamento-git-e-plastic-scm)
 
 ---
 
@@ -529,6 +530,87 @@ Consoles exigem contrato e kits dos fabricantes; ficam fora.
 
 ---
 
+## 8. Versionamento (Git e Plastic SCM)
+
+### Objetivo
+
+Integrar controle de versão ao Editor e ao Chronos Hub, funcionando tanto com
+**Git** quanto com **Plastic SCM (Unity Version Control)** por meio de uma
+interface única de provedores.
+
+### Como é hoje
+
+- Cenas, prefabs, materiais, idiomas e `projeto.ron` já são texto puro (RON),
+  amigáveis a diff e histórico.
+- Projetos novos já nascem com `.gitignore` (`/build` e `/.lixeira`).
+- `src/vigia.rs` e `src/editor/recarregar.rs` já detectam e recarregam arquivos
+  alterados no disco (por exemplo, após uma troca de ramo ou atualização).
+
+### Provedores e arquitetura
+
+A abordagem recomendada é uma abstração comum (ex.: trait `Provedor` em
+`src/versionamento/`) executando as CLIs do sistema em segundo plano, sem travar
+a interface e reaproveitando SSH, credenciais e organizações já configurados:
+
+| Provedor | CLI | Detecção | Ignorados | Recursos principais |
+|---|---|---|---|---|
+| **Git** | `git` | `.git/` | `.gitignore` | Staging, commits, branches, diff, `push`/`pull`/`fetch` e aviso para binários grandes (sugestão de Git LFS). |
+| **Plastic SCM (Unity Version Control)** | `cm` | `.plastic/` | `ignore.conf` | Workspaces, pending changes, check-in (changesets), branches, update/switch e **travamento de arquivos (locks)** para binários e cenas compartilhadas (`.glb`, áudios, imagens, `.ron`). |
+
+### Interface no Editor e no Hub
+
+- **Painel encaixável `Versionamento` (`paineis::Painel::Versionamento`):**
+  provedor ativo, ramo/branch atual, lista de arquivos alterados/novos/excluídos,
+  visualizador simples de diff para texto (`.ron`, `.rhai`, `.wgsl`), campo de
+  mensagem + botão Commit/Check-in, reverter arquivo, histórico recente e
+  troca/criação de ramo.
+- **Barra de status do Editor:** selo discreto com o ramo atual e a contagem de
+  arquivos modificados (clicar abre o painel).
+- **Modal "Novo projeto" (Editor e Hub):** opção de inicializar o projeto com
+  **Nenhum**, **Git** ou **Plastic SCM** (criando `.gitignore` ou `ignore.conf`
+  conforme a escolha).
+- **Chronos Hub:** selo opcional nos cartões de projeto indicando o provedor e
+  o ramo atual.
+
+### Fases
+
+**Fase 1 — Base e Git local**
+- [ ] Criar a abstração de provedor (`src/versionamento/`) e detecção automática
+  por `.git/` ou `.plastic/`.
+- [ ] Adicionar o painel encaixável `Versionamento` com status dos arquivos,
+  diff de texto, commit, reverter arquivo e histórico local.
+- [ ] Exibir ramo e contagem de pendências na barra de status do Editor.
+- [ ] Permitir inicializar repositório Git pelo painel e no modal "Novo projeto".
+
+**Fase 2 — Ramos, remoto e Hub**
+- [ ] Listar, criar e trocar ramos com proteção para cena e scripts não salvos.
+- [ ] Configurar remoto (`origin`), `push`, `pull` e `fetch`, exibindo commits
+  à frente/atrás e aviso de conflitos.
+- [ ] Alertar antes do commit sobre binários grandes (sugerindo Git LFS).
+- [ ] Exibir selo de provedor/ramo nos cartões do Chronos Hub.
+
+**Fase 3 — Plastic SCM (`cm`)**
+- [ ] Implementar o provedor `cm`: status (pending changes), check-in
+  (changesets), histórico, branches e update/switch.
+- [ ] Gerar `ignore.conf` (`/build` e `/.lixeira`) e permitir inicializar ou
+  conectar um workspace Plastic.
+- [ ] Gerenciar **locks** (travar/destravar arquivos e indicar quem travou) no
+  painel Projeto e no painel Versionamento.
+
+### Pontos de atenção
+
+- Todos os comandos de CLI rodam em thread separada para nunca travar a
+  interface.
+- Bloquear troca de ramo, `pull`/`update` ou reversão durante o Play ou quando
+  houver cena/script com alterações não salvas (ou oferecer salvar antes).
+- Tratar ausência da CLI (`git` ou `cm`) com mensagem clara e instrução de
+  instalação.
+- Em conflitos de merge em arquivos `.ron`, sinalizar o arquivo para resolução
+  externa e nunca sobrescrever a cena aberta com arquivo inválido (o modal
+  `cena_mudou_fora` já protege contra isso).
+
+---
+
 ## Ordem sugerida
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
@@ -538,9 +620,12 @@ Consoles exigem contrato e kits dos fabricantes; ficam fora.
 5. **Áudio, visual e mundo** (fases 2 a 4).
 6. **Jogos 2D** (fase 5, seção 6).
 7. **Produção, plataformas e rede** (fases 6 e 7).
+8. **Versionamento (Git e Plastic SCM)** (seção 8).
 
 ## A decidir
 
 - Se o C# voltar: o Rhai continua junto ou sai? Eventos, variáveis no Inspetor
   e depurador teriam de ser refeitos em parte.
 - O `ChronosEdge` passa a ser o primeiro projeto criado pelo Hub?
+- Ao criar um projeto novo, gerar sempre `.gitignore` e `ignore.conf` juntos ou
+  apenas o arquivo do provedor escolhido?

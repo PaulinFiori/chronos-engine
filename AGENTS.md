@@ -4,6 +4,10 @@ Leia este arquivo antes de explorar o código. Ele diz onde cada coisa está, pa
 você abrir só o que a tarefa pede. **Atualize-o quando mudar a estrutura, um
 formato de arquivo ou a API dos scripts.**
 
+**Sempre que fizer uma atualização, nova feature, mudança visível ou publicar uma
+nova versão, atualize também o `README.md`** (número da versão, lista "O que tem",
+demonstrações e comandos quando mudarem).
+
 ## O projeto
 
 Engine própria em Rust sobre o Bevy 0.20, física com avian3d 0.8 e editor no estilo da Unity
@@ -13,8 +17,9 @@ O usuário fala português: código, comentários, interface e respostas em port
 O GDD do jogo fica fora deste repositório, no projeto Unreal:
 `~/Documentos/Unreal Projects/ChronosEdge/Docs/gdd_chronos_edge.md`.
 
-Features planejadas (C#, Hub, eventos, MCP para IAs e 2D) estão em
-`docs/novas_features.md`. Só implemente quando o usuário pedir.
+Features planejadas (C#, Hub, eventos, MCP para IAs, 2D e versionamento com
+Git/Plastic SCM) estão em `docs/novas_features.md`. Só implemente quando o
+usuário pedir.
 
 ## Comandos
 
@@ -253,7 +258,8 @@ público).
 ### Publicar uma versão
 
 `.github/workflows/versao.yml` testa e empacota para Linux e Windows. Mude a
-`version` em `Cargo.toml`, `hub/Cargo.toml` e `crates/chronos_ui/Cargo.toml`, faça o commit e envie a etiqueta:
+`version` em `Cargo.toml`, `hub/Cargo.toml` e `crates/chronos_ui/Cargo.toml`,
+atualize o `README.md` (versão e novidades), faça o commit e envie a etiqueta:
 
 ```sh
 git tag v0.2.0

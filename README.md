@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.7.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.8.4 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -27,11 +27,14 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 
 ## O que tem
 
-- **Editor** com painéis encaixáveis, hierarquia, inspetor, ferramentas de mover,
-  girar e escalar, prefabs (inclusive aninhados), materiais, modelos
-  `.glb`/`.gltf`/`.obj`, imagens (`.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.hdr`),
-  áudio (`.ogg`, `.wav`, `.mp3`, `.flac`), desfazer, temas claro e escuro,
-  medidor de desempenho (`Janela > Desempenho`) e extensões em Rhai (`assets/extensoes/`).
+- **Editor** com painéis encaixáveis, janela sem moldura com barra de status,
+  confirmação de saída ao fechar com alterações pendentes, modais unificados,
+  nova visualização da Documentação e API dos scripts, hierarquia, inspetor,
+  ferramentas de mover, girar e escalar, prefabs (inclusive aninhados), materiais,
+  modelos `.glb`/`.gltf`/`.obj`, imagens (`.png`, `.jpg`, `.webp`, `.bmp`, `.tga`,
+  `.hdr`), áudio (`.ogg`, `.wav`, `.mp3`, `.flac`), desfazer, temas claro e
+  escuro, medidor de desempenho (`Janela > Desempenho`) e extensões em Rhai
+  (`assets/extensoes/`).
 - **Tradução (idiomas)**: arquivos em `assets/idiomas/*.ron`, painel
   `Janela > Traduções` com prévia ao vivo, chaves `@chave` na interface, seletor
   de idioma para o jogador (`Opcao::Idioma`) e funções `traduzir()`/`idioma()` nos scripts.
@@ -66,10 +69,11 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   tela cheia com orientação configurável, ícone do projeto em `Configurações do
   projeto`, `cargo-ndk` + Android SDK/NDK ou modelo `.so`, suporte a toque nos
   menus e `jogo.toques`; todas acessíveis também pelo MCP `exportar_jogo`).
-- **Chronos Hub** para organizar projetos e versões do editor.
+- **Chronos Hub** para organizar projetos (com favoritos) e versões do editor,
+  em interface unificada com o tema da engine.
 
-O que ainda falta (rede/multiplayer e mais) está no
-[roteiro](docs/novas_features.md).
+O que ainda falta (versionamento com Git e Plastic SCM, rede/multiplayer e mais)
+está no [roteiro](docs/novas_features.md).
 
 ## Demonstrações
 
