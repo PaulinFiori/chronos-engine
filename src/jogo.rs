@@ -394,19 +394,33 @@ impl Controles<'_, '_> {
     }
 }
 
-fn simular(
-    mut jogo: ResMut<Jogo>,
-    tempo: Res<Time>,
-    mut controles: Controles,
-    projeto: Res<Projeto>,
-    mut scripts: ResMut<Scripts>,
-    mut console: ResMut<Console>,
-    mut atores: Atores,
-    mut passo: ResMut<Passo>,
-    mut mundo: ResMut<Mundo>,
-    mut desempenho: Option<ResMut<crate::registro::Desempenho>>,
-    mut versao_traducoes: Local<Option<u64>>,
-) {
+#[derive(bevy::ecs::system::SystemParam)]
+struct AmbienteSimulacao<'w, 's> {
+    jogo: ResMut<'w, Jogo>,
+    tempo: Res<'w, Time>,
+    controles: Controles<'w, 's>,
+    projeto: Res<'w, Projeto>,
+    scripts: ResMut<'w, Scripts>,
+    console: ResMut<'w, Console>,
+    atores: Atores<'w, 's>,
+    passo: ResMut<'w, Passo>,
+    mundo: ResMut<'w, Mundo>,
+    desempenho: Option<ResMut<'w, crate::registro::Desempenho>>,
+}
+
+fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
+    let AmbienteSimulacao {
+        mut jogo,
+        tempo,
+        mut controles,
+        projeto,
+        mut scripts,
+        mut console,
+        mut atores,
+        mut passo,
+        mut mundo,
+        mut desempenho,
+    } = env;
     passo.0 = None;
     if !jogo.deve_avancar() {
         return;
@@ -1494,15 +1508,15 @@ fn retratar(
             objeto.posicao = Some(ator.3.translation.into());
             objeto.rotacao = Some(ator.3.rotation.to_array().into());
         }
-        if let Some(estado) = estado {
-            if salva.variaveis {
-                objeto.variaveis = estado
-                    .variaveis
-                    .iter()
-                    .filter(|(k, _)| k.as_str() != "visivel")
-                    .map(|(k, v)| (k.to_string(), Dado::de(v)))
-                    .collect();
-            }
+        if let Some(estado) = estado
+            && salva.variaveis
+        {
+            objeto.variaveis = estado
+                .variaveis
+                .iter()
+                .filter(|(k, _)| k.as_str() != "visivel")
+                .map(|(k, v)| (k.to_string(), Dado::de(v)))
+                .collect();
         }
         if salva.visivel {
             let pedido = estado

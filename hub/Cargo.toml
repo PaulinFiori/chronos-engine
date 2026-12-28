@@ -1,6 +1,6 @@
 [package]
 name = "chronos_hub"
-version = "0.8.2"
+version = "0.8.4"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
@@ -8,9 +8,9 @@ license = "MIT OR Apache-2.0 OR MPL-2.0"
 [dependencies]
 bevy = "0.20.1"
 bevy_egui = "0.43.2"
+chronos_ui = { path = "../crates/chronos_ui" }
 dunce = "1.0.5"
 flate2 = "1.1.11"
-rfd = "0.18"
 ron = "0.12.3"
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"

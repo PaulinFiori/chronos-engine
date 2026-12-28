@@ -416,20 +416,33 @@ pub fn prender_raiz(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AlvosOssos<'w, 's> {
+    lugar: Query<'w, 's, (), With<NoLugar>>,
+    filhos: Query<'w, 's, &'static Children>,
+    acima: Query<'w, 's, &'static ChildOf>,
+    nomes: Query<'w, 's, &'static Name>,
+    modelos: Query<'w, 's, (Entity, &'static NaCena)>,
+    presos: Query<'w, 's, (Entity, &'static Pai, &'static NoOsso)>,
+    transforms: Query<'w, 's, &'static mut Transform>,
+}
+
 /// Leva quem está preso a um osso até ele. A pose é a do último quadro de tela.
-#[allow(clippy::type_complexity)]
 pub fn seguir_ossos(
     mut commands: Commands,
-    lugar: Query<(), With<NoLugar>>,
     jogo: Res<Jogo>,
     previa: Res<Previa>,
-    filhos: Query<&Children>,
-    acima: Query<&ChildOf>,
-    nomes: Query<&Name>,
-    modelos: Query<(Entity, &NaCena)>,
-    presos: Query<(Entity, &Pai, &NoOsso)>,
-    mut transforms: Query<&mut Transform>,
+    alvos: AlvosOssos,
 ) {
+    let AlvosOssos {
+        lugar,
+        filhos,
+        acima,
+        nomes,
+        modelos,
+        presos,
+        mut transforms,
+    } = alvos;
     // A prévia tocando mudaria a cena a cada quadro, e o desfazer com ela.
     if !jogo.rodando() && previa.tocando {
         return;

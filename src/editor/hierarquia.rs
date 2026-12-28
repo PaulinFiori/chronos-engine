@@ -94,16 +94,14 @@ pub fn desenhar(
     busca: &mut Busca,
     cena: &str,
     pendencias: &Pendencias,
+    modo_2d: bool,
 ) -> Option<Acao> {
     let mut acao = None;
 
     ui.horizontal(|ui| {
         ui.menu_button("+ Criar", |ui| {
-            for (nome, tipo) in modelos() {
-                if ui.button(nome).clicked() {
-                    acao = Some(Acao::Criar(nome, tipo));
-                    ui.close();
-                }
+            if let Some((nome, tipo)) = menu_criar(ui, modo_2d) {
+                acao = Some(Acao::Criar(nome, tipo));
             }
         });
         ui.add(
@@ -234,12 +232,15 @@ fn ramo(
     saida: &mut Saida,
 ) {
     let guia = ui.cursor().left() - 9.0;
+    let topo_ramo = ui.cursor().top();
+    let mut ultimo_y: Option<f32> = None;
     for item in filhos.get(&pai).into_iter().flatten() {
         let ramo_aberto = filhos.contains_key(&Some(item.numero));
         let mut desenhar_linha = |ui: &mut egui::Ui| {
             saida.visiveis.push(item.entidade);
             let marcado = selecionado.contem(item.entidade);
             let linha = linha(ui, item.nome, item.tipo, marcado, item.de_prefab);
+            ultimo_y = Some(linha.rect.center().y);
             if item.alterado {
                 let onde = linha.rect.right_center() - egui::vec2(10.0, 0.0);
                 ui.painter()
@@ -258,12 +259,12 @@ fn ramo(
             }
             // Arrastar uma linha para cima de outra põe o objeto dentro dela.
             linha.dnd_set_drag_payload(item.entidade);
-            if let Some(solto) = linha.dnd_hover_payload::<Entity>() {
-                if *solto != item.entidade {
-                    let borda = egui::Stroke::new(1.0, tema::paleta().destaque);
-                    ui.painter()
-                        .rect_stroke(linha.rect, 4.0, borda, egui::StrokeKind::Inside);
-                }
+            if let Some(solto) = linha.dnd_hover_payload::<Entity>()
+                && *solto != item.entidade
+            {
+                let borda = egui::Stroke::new(1.0, tema::paleta().destaque);
+                ui.painter()
+                    .rect_stroke(linha.rect, 4.0, borda, egui::StrokeKind::Inside);
             }
             if let Some(solto) = linha.dnd_release_payload::<Entity>() {
                 let alvos = junto(selecionado, *solto);
@@ -305,6 +306,12 @@ fn ramo(
         } else {
             desenhar_linha(ui);
         }
+    }
+    if pai.is_some()
+        && let Some(fim_y) = ultimo_y
+    {
+        let traco = egui::Stroke::new(1.0, tema::paleta().borda);
+        ui.painter().vline(guia, topo_ramo..=fim_y, traco);
     }
 }
 
@@ -703,6 +710,118 @@ pub fn modelos() -> [(&'static str, Tipo); 21] {
     ]
 }
 
+/// Itens agrupados do menu de criação: `(nome_base_em_modelos, rotulo_exibido)`.
+const OBJETOS_2D: &[(&str, &str)] = &[("Sprite", "Sprite"), ("Mapa de blocos", "Mapa de blocos")];
+const OBJETOS_3D: &[(&str, &str)] = &[
+    ("Caixa", "Caixa"),
+    ("Esfera", "Esfera"),
+    ("Capsula", "Cápsula"),
+    ("Plano", "Plano"),
+];
+const LUZES: &[(&str, &str)] = &[
+    ("Sol", "Sol (direcional)"),
+    ("Luz pontual", "Luz pontual"),
+    ("Holofote", "Holofote"),
+];
+const MUNDO: &[(&str, &str)] = &[
+    ("Terreno", "Terreno"),
+    ("Vegetacao", "Vegetação"),
+    ("Trecho", "Trecho (carregado aos poucos)"),
+];
+const UI_CONTAINERS: &[(&str, &str)] = &[("Canvas", "Canvas")];
+const UI_BASICOS: &[(&str, &str)] = &[
+    ("Imagem", "Imagem"),
+    ("Texto", "Texto"),
+    ("Grupo", "Grupo (layout)"),
+];
+const UI_CONTROLES: &[(&str, &str)] = &[
+    ("Botão", "Botão"),
+    ("Barra", "Barra"),
+    ("Caixa de marcar", "Caixa de marcar"),
+    ("Lista", "Lista"),
+];
+
+/// Linha de item clicável com ícone vetorial dentro do menu de criação.
+fn item_criar(ui: &mut egui::Ui, rotulo: &str, tipo: &Tipo) -> bool {
+    let cores = tema::paleta();
+    let altura = 24.0;
+    let largura = ui.available_width().max(170.0);
+    let (area, resp) = ui.allocate_exact_size(egui::vec2(largura, altura), egui::Sense::click());
+    let sobre = resp.hovered() || resp.has_focus();
+    if sobre {
+        ui.painter().rect_filled(area, 4.0, cores.botao_sobre);
+    }
+    let cor_icone = if sobre { cores.destaque } else { cores.fraco };
+    let cor_texto = if sobre { cores.titulo } else { cores.texto };
+    let centro_icone = egui::pos2(area.left() + 13.0, area.center().y);
+    icone(ui.painter(), centro_icone, tipo, cor_icone);
+    let fonte = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().text(
+        egui::pos2(area.left() + 28.0, area.center().y),
+        egui::Align2::LEFT_CENTER,
+        rotulo,
+        fonte,
+        cor_texto,
+    );
+    resp.clicked()
+}
+
+/// Menu categorizado com submenus e ícones usado tanto em `+ Criar` (Hierarquia)
+/// quanto no menu superior `Objeto`. Prioriza `Objeto 2D` quando `modo_2d` está ativo.
+pub fn menu_criar(ui: &mut egui::Ui, modo_2d: bool) -> Option<(&'static str, Tipo)> {
+    ui.set_min_width(185.0);
+    let lista = modelos();
+    let mut escolhido = None;
+
+    let mut por_chave = |ui: &mut egui::Ui, chave: &str, rotulo: &str| {
+        if let Some((nome, tipo)) = lista.iter().find(|m| m.0 == chave)
+            && item_criar(ui, rotulo, tipo)
+        {
+            escolhido = Some((*nome, tipo.clone()));
+            ui.close();
+        }
+    };
+
+    por_chave(ui, "Vazio", "Objeto vazio");
+    ui.separator();
+
+    let grupos_principais: [(&str, &[(&str, &str)]); 2] = if modo_2d {
+        [("Objeto 2D", OBJETOS_2D), ("Objeto 3D", OBJETOS_3D)]
+    } else {
+        [("Objeto 3D", OBJETOS_3D), ("Objeto 2D", OBJETOS_2D)]
+    };
+
+    for (titulo, itens) in grupos_principais
+        .into_iter()
+        .chain([("Luz", LUZES), ("Mundo", MUNDO)])
+    {
+        ui.menu_button(titulo, |ui| {
+            ui.set_min_width(195.0);
+            for &(chave, rotulo) in itens {
+                por_chave(ui, chave, rotulo);
+            }
+        });
+    }
+
+    ui.separator();
+    ui.menu_button("Interface (UI)", |ui| {
+        ui.set_min_width(195.0);
+        for &(chave, rotulo) in UI_CONTAINERS {
+            por_chave(ui, chave, rotulo);
+        }
+        ui.separator();
+        for &(chave, rotulo) in UI_BASICOS {
+            por_chave(ui, chave, rotulo);
+        }
+        ui.separator();
+        for &(chave, rotulo) in UI_CONTROLES {
+            por_chave(ui, chave, rotulo);
+        }
+    });
+
+    escolhido
+}
+
 pub fn executar(
     acao: Acao,
     commands: &mut Commands,
@@ -937,31 +1056,30 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
             particulas,
             (no_osso, nav, visual),
         )) = objetos.get(ramo[i])
+            && *tipo != Tipo::Camera
         {
-            if *tipo != Tipo::Camera {
-                let dentro = objetos
-                    .iter()
-                    .filter(|o| o.8.is_some_and(|p| p.numero == numero.0));
-                ramo.extend(dentro.map(|o| o.0));
-                copiados.push(Copiado {
-                    numero: numero.0,
-                    nome: nome.to_string(),
-                    transform: *transform,
-                    tipo: tipo.clone(),
-                    material: material.cloned(),
-                    scripts: scripts.cloned(),
-                    fisica: fisica.cloned(),
-                    pai: pai.map(|p| p.numero),
-                    audio: audio.cloned(),
-                    prefab: prefab.cloned(),
-                    logica: logica.cloned(),
-                    animacao: animacao.cloned(),
-                    particulas: particulas.cloned(),
-                    no_osso: no_osso.cloned(),
-                    navegacao: nav.cloned(),
-                    visual: visual.cloned(),
-                });
-            }
+            let dentro = objetos
+                .iter()
+                .filter(|o| o.8.is_some_and(|p| p.numero == numero.0));
+            ramo.extend(dentro.map(|o| o.0));
+            copiados.push(Copiado {
+                numero: numero.0,
+                nome: nome.to_string(),
+                transform: *transform,
+                tipo: tipo.clone(),
+                material: material.cloned(),
+                scripts: scripts.cloned(),
+                fisica: fisica.cloned(),
+                pai: pai.map(|p| p.numero),
+                audio: audio.cloned(),
+                prefab: prefab.cloned(),
+                logica: logica.cloned(),
+                animacao: animacao.cloned(),
+                particulas: particulas.cloned(),
+                no_osso: no_osso.cloned(),
+                navegacao: nav.cloned(),
+                visual: visual.cloned(),
+            });
         }
         i += 1;
     }
@@ -1018,7 +1136,7 @@ pub fn do_prefab(caminho: &Path) -> Result<Vec<Copiado>, String> {
             nome: o.nome,
             tipo: o.tipo,
             material: o.material.map(UsaMaterial),
-            scripts: (!o.scripts.is_empty()).then(|| UsaScripts(o.scripts)),
+            scripts: (!o.scripts.is_empty()).then_some(UsaScripts(o.scripts)),
             fisica: o.fisica,
             pai: o.pai,
             audio: o.audio,
@@ -1328,5 +1446,28 @@ mod testes {
 
         rodar(&mut mundo, Acao::Excluir(vec![pai, filho, solta]));
         assert_eq!(total(&mut mundo), 3);
+    }
+
+    #[test]
+    fn menu_criar_cobre_todos_os_modelos() {
+        let mut cobertos: HashSet<&str> = HashSet::new();
+        cobertos.insert("Vazio");
+        for lista in [
+            OBJETOS_2D,
+            OBJETOS_3D,
+            LUZES,
+            MUNDO,
+            UI_CONTAINERS,
+            UI_BASICOS,
+            UI_CONTROLES,
+        ] {
+            for &(chave, _) in lista {
+                assert!(cobertos.insert(chave), "modelo duplicado no menu: {chave}");
+            }
+        }
+        for (nome, _) in modelos() {
+            assert!(cobertos.contains(nome), "modelo fora do menu criar: {nome}");
+        }
+        assert_eq!(cobertos.len(), modelos().len());
     }
 }

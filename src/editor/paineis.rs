@@ -143,11 +143,11 @@ impl Layout {
             Painel::Console | Painel::Desempenho => Some(Painel::Projeto),
             _ => None,
         };
-        if let Some(onde) = par.and_then(|p| self.dock.find_tab(&p)) {
-            if let Ok(folha) = self.dock.leaf_mut(onde.node_path()) {
-                folha.append_tab(painel);
-                return;
-            }
+        if let Some(onde) = par.and_then(|p| self.dock.find_tab(&p))
+            && let Ok(folha) = self.dock.leaf_mut(onde.node_path())
+        {
+            folha.append_tab(painel);
+            return;
         }
         let arvore = self.dock.main_surface_mut();
         match painel {
@@ -192,33 +192,49 @@ pub fn estilo(ui: &egui::Ui) -> Style {
     estilo.separator.color_idle = tema::paleta().janela;
     estilo.separator.color_hovered = tema::paleta().borda;
     estilo.separator.color_dragged = tema::paleta().destaque;
-    estilo.tab_bar.bg_fill = tema::paleta().barra;
+    let p = tema::paleta();
+    estilo.tab_bar.bg_fill = p.barra;
     estilo.tab_bar.height = 30.0;
-    estilo.tab_bar.hline_color = tema::paleta().borda;
-    estilo.tab.tab_body.bg_fill = tema::paleta().fundo;
+    estilo.tab_bar.hline_color = p.borda;
+    estilo.tab.spacing = 4.0;
+    estilo.tab.tab_body.bg_fill = p.fundo;
     estilo.tab.tab_body.inner_margin = egui::Margin::same(8);
-    estilo.tab.tab_body.stroke = egui::Stroke::new(1.0, tema::paleta().borda);
+    estilo.tab.tab_body.stroke = egui::Stroke::new(1.0, p.borda);
+    let canto_aba = egui::CornerRadius {
+        nw: 6,
+        ne: 6,
+        sw: 0,
+        se: 0,
+    };
+    for aba in [&mut estilo.tab.active, &mut estilo.tab.active_with_kb_focus] {
+        aba.bg_fill = p.fundo;
+        aba.outline_color = p.borda;
+        aba.text_color = p.titulo;
+        aba.corner_radius = canto_aba;
+    }
     for aba in [
-        &mut estilo.tab.active,
         &mut estilo.tab.focused,
-        &mut estilo.tab.active_with_kb_focus,
         &mut estilo.tab.focused_with_kb_focus,
     ] {
-        aba.bg_fill = tema::paleta().fundo;
-        aba.outline_color = tema::paleta().borda;
-        aba.text_color = tema::paleta().forte;
+        aba.bg_fill = p.fundo;
+        aba.outline_color = p.destaque.gamma_multiply(0.75);
+        aba.text_color = p.destaque;
+        aba.corner_radius = canto_aba;
     }
     for aba in [
         &mut estilo.tab.inactive,
         &mut estilo.tab.inactive_with_kb_focus,
-        &mut estilo.tab.hovered,
     ] {
-        aba.bg_fill = tema::paleta().barra;
-        aba.outline_color = tema::paleta().barra;
-        aba.text_color = tema::paleta().fraco;
+        aba.bg_fill = p.barra;
+        aba.outline_color = egui::Color32::TRANSPARENT;
+        aba.text_color = p.fraco;
+        aba.corner_radius = canto_aba;
     }
-    estilo.tab.hovered.text_color = tema::paleta().forte;
-    estilo.overlay.selection_color = tema::paleta().destaque.gamma_multiply(0.35);
+    estilo.tab.hovered.bg_fill = p.botao;
+    estilo.tab.hovered.outline_color = p.borda;
+    estilo.tab.hovered.text_color = p.titulo;
+    estilo.tab.hovered.corner_radius = canto_aba;
+    estilo.overlay.selection_color = p.destaque.gamma_multiply(0.35);
     estilo
 }
 
@@ -252,7 +268,9 @@ impl TabViewer for Visor<'_> {
     }
 
     fn title(&mut self, painel: &mut Painel) -> egui::WidgetText {
-        painel.nome().into()
+        egui::RichText::new(painel.nome())
+            .font(tema::fonte_forte(12.5))
+            .into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, painel: &mut Painel) {

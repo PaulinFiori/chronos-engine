@@ -97,9 +97,15 @@ mod testes {
     #[test]
     fn acha_os_blocos_e_o_que_eles_escondem() {
         assert_eq!(blocos(CODIGO), [(1, 8), (4, 6)]);
-        assert_eq!(escondidas(CODIGO, &BTreeSet::from([4])), [5..6]);
+        assert_eq!(
+            escondidas(CODIGO, &BTreeSet::from([4])),
+            std::slice::from_ref(&(5..6))
+        );
         // O de dentro some junto com o de fora.
-        assert_eq!(escondidas(CODIGO, &BTreeSet::from([1, 4])), [2..8]);
+        assert_eq!(
+            escondidas(CODIGO, &BTreeSet::from([1, 4])),
+            std::slice::from_ref(&(2..8))
+        );
     }
 
     #[test]

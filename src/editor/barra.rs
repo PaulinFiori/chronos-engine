@@ -60,7 +60,14 @@ pub struct Ligados {
     pub refazer: bool,
 }
 
-pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados, cena: &str) -> Option<Comando> {
+pub fn desenhar(
+    ui: &mut egui::Ui,
+    modo: Modo,
+    ligados: Ligados,
+    projeto: &str,
+    cena: &str,
+    alterada: bool,
+) -> Option<Comando> {
     let mut comando = None;
     let editando = modo == Modo::Editando;
     let pausado = modo == Modo::Pausado;
@@ -76,8 +83,19 @@ pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados, cena: &str) -> 
         // A altura dos grupos, para o texto solto ficar no meio deles.
         ui.set_min_height(28.0);
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("CHRONOS").font(tema::fonte_forte(15.0)));
-        ui.add_space(16.0);
+        ui.label(
+            egui::RichText::new("CHRONOS")
+                .font(tema::fonte_forte(15.0))
+                .color(tema::paleta().titulo),
+        );
+        if !projeto.is_empty() && ui.available_width() > 640.0 {
+            ui.label(
+                egui::RichText::new(format!("· {projeto}"))
+                    .size(12.0)
+                    .color(tema::paleta().fraco),
+            );
+        }
+        ui.add_space(14.0);
         grupo(ui, |ui| {
             botao(
                 ui,
@@ -120,40 +138,46 @@ pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados, cena: &str) -> 
             );
         });
 
-        // Controles de execução no meio da barra.
+        // Controles de execução no meio da barra, dentro de cápsula destacada.
         let meio = ui.max_rect().center().x - 130.0;
         ui.add_space((meio - ui.cursor().left()).max(12.0));
-        grupo(ui, |ui| {
-            let (icone, texto, fundo) = if editando {
-                (Icone::Play, "Play", None)
-            } else {
-                (Icone::Parar, "Parar", Some(VERMELHO))
-            };
-            botao(ui, icone, texto, "Ctrl+P", true, fundo, Comando::Jogar);
-            let (icone, texto, fundo) = if pausado {
-                (Icone::Play, "Continuar", Some(AMARELO))
-            } else {
-                (Icone::Pausa, "Pausar", None)
-            };
-            botao(
-                ui,
-                icone,
-                texto,
-                "Congela o jogo",
-                !editando,
-                fundo,
-                Comando::Pausar,
-            );
-            botao(
-                ui,
-                Icone::Quadro,
-                "Quadro",
-                "Avança 1/60 s",
-                pausado,
-                None,
-                Comando::Passo,
-            );
-        });
+        egui::Frame::new()
+            .fill(tema::paleta().campo)
+            .stroke(Stroke::new(1.0, tema::paleta().borda))
+            .corner_radius(7)
+            .inner_margin(2)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let (icone, texto, fundo) = if editando {
+                    (Icone::Play, "Play", None)
+                } else {
+                    (Icone::Parar, "Parar", Some(VERMELHO))
+                };
+                botao(ui, icone, texto, "Ctrl+P", true, fundo, Comando::Jogar);
+                let (icone, texto, fundo) = if pausado {
+                    (Icone::Play, "Continuar", Some(AMARELO))
+                } else {
+                    (Icone::Pausa, "Pausar", None)
+                };
+                botao(
+                    ui,
+                    icone,
+                    texto,
+                    "Congela o jogo",
+                    !editando,
+                    fundo,
+                    Comando::Pausar,
+                );
+                botao(
+                    ui,
+                    Icone::Quadro,
+                    "Quadro",
+                    "Avança 1/60 s",
+                    pausado,
+                    None,
+                    Comando::Passo,
+                );
+            });
         if let Some(cor) = cor_do_modo(modo) {
             ui.add_space(12.0);
             selo(ui, pausado, cor);
@@ -162,11 +186,33 @@ pub fn desenhar(ui: &mut egui::Ui, modo: Modo, ligados: Ligados, cena: &str) -> 
         // Nome do arquivo da cena no canto, se couber.
         if ui.available_width() > 140.0 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::Frame::new()
+                let dica = if alterada {
+                    "Alterações não salvas (Ctrl+S)"
+                } else {
+                    "Cena salva"
+                };
+                let resp = egui::Frame::new()
                     .fill(tema::paleta().cartao)
+                    .stroke(Stroke::new(1.0, tema::paleta().borda))
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(10, 3))
-                    .show(ui, |ui| ui.label(cena));
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if alterada {
+                                let (ponto, _) =
+                                    ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
+                                ui.painter().circle_filled(
+                                    ponto.center(),
+                                    3.5,
+                                    tema::paleta().destaque,
+                                );
+                            }
+                            ui.label(cena);
+                        });
+                    })
+                    .response;
+                resp.on_hover_text(dica);
             });
         }
     });

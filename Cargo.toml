@@ -1,12 +1,12 @@
 [package]
 name = "chronos_engine"
-version = "0.8.2"
+version = "0.8.4"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
 # O Chronos Hub é um programa separado. `cargo run` continua abrindo o editor.
 [workspace]
-members = ["hub"]
+members = ["crates/chronos_ui", "hub"]
 
 [dependencies]
 avian3d = "0.8"
@@ -27,9 +27,8 @@ naga = { version = "30", features = ["wgsl-in"] }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 bevy_egui = "0.43.2"
+chronos_ui = { path = "crates/chronos_ui" }
 egui_dock = { version = "0.21", features = ["serde"] }
-# Seletor de arquivos do sistema (portal no Linux).
-rfd = "0.18"
 dunce = "1.0.5"
 # Servidor MCP do editor: HTTP.
 tiny_http = "0.12"

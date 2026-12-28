@@ -643,11 +643,9 @@ pub fn criar(projeto: &Projeto, lista: &Lista, raiz: u32) -> Result<Criado, Stri
 type Criado = (String, Vec<(u32, DoPrefab)>);
 
 /// Como `criar`, sem gravar: quem chama escreve a cena no arquivo devolvido.
-pub fn preparar(
-    projeto: &Projeto,
-    lista: &Lista,
-    raiz: u32,
-) -> Result<(String, Vec<(u32, DoPrefab)>, Cena), String> {
+pub type Preparado = (String, Vec<(u32, DoPrefab)>, Cena);
+
+pub fn preparar(projeto: &Projeto, lista: &Lista, raiz: u32) -> Result<Preparado, String> {
     let objeto = objeto_de(lista, raiz).ok_or("objeto não encontrado")?;
     if objeto.tipo == Tipo::Camera {
         return Err("a câmera não vira prefab".into());

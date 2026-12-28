@@ -264,8 +264,8 @@ fn montar_glb(
         alinhar4(&mut bin);
         let nor_off = bin.len();
         for n in &prim.normais {
-            for k in 0..3 {
-                bin.extend_from_slice(&n[k].to_le_bytes());
+            for componente in n {
+                bin.extend_from_slice(&componente.to_le_bytes());
             }
         }
         let nor_view = buffer_views.len();

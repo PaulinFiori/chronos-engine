@@ -510,21 +510,38 @@ pub fn projecao_ortografica(altura: f32) -> Projection {
     })
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct EstadoCameras<'w, 's> {
+    da_cena: Query<'w, 's, (&'static Tipo, Option<&'static Visual>), With<NaCena>>,
+    cameras: Query<'w, 's, (Entity, Has<NaCena>), With<Camera3d>>,
+    novas: Query<'w, 's, (), Added<Camera3d>>,
+    todas: Query<'w, 's, &'static mut Camera, With<Camera3d>>,
+    jogo: Option<Res<'w, Jogo>>,
+    no_play: ResMut<'w, VisualNoPlay>,
+    projeto: Res<'w, Projeto>,
+    imagens: ResMut<'w, Assets<Image>>,
+    mapa_de_sombra: ResMut<'w, DirectionalLightShadowMap>,
+    arquivos: Res<'w, crate::cena::VersaoDosMateriais>,
+}
+
 /// Leva o `visual` da câmera da cena para todas as câmeras 3D.
 fn aplicar_nas_cameras(
     mut commands: Commands,
-    da_cena: Query<(&Tipo, Option<&Visual>), With<NaCena>>,
-    cameras: Query<(Entity, Has<NaCena>), With<Camera3d>>,
-    novas: Query<(), Added<Camera3d>>,
-    mut todas: Query<&mut Camera, With<Camera3d>>,
-    jogo: Option<Res<Jogo>>,
-    mut no_play: ResMut<VisualNoPlay>,
-    projeto: Res<Projeto>,
-    mut imagens: ResMut<Assets<Image>>,
-    mut mapa_de_sombra: ResMut<DirectionalLightShadowMap>,
+    estado: EstadoCameras,
     mut aplicado: Local<Aplicado>,
-    arquivos: Res<crate::cena::VersaoDosMateriais>,
 ) {
+    let EstadoCameras {
+        da_cena,
+        cameras,
+        novas,
+        mut todas,
+        jogo,
+        mut no_play,
+        projeto,
+        mut imagens,
+        mut mapa_de_sombra,
+        arquivos,
+    } = estado;
     if !jogo.is_some_and(|j| j.rodando()) && !no_play.ajustes.is_empty() {
         no_play.ajustes.clear();
     }

@@ -35,6 +35,9 @@ pub trait Dados: Serialize + DeserializeOwned + Send + Sync + 'static {
     }
 }
 
+/// Conteúdo anterior (se existia) e novo de um arquivo gravado pelo editor.
+pub type DiffDeArquivo = (Option<Vec<u8>>, Vec<u8>);
+
 struct Guardado<T> {
     dados: Arc<T>,
     versao: u64,
@@ -118,11 +121,7 @@ impl<T: Dados> Guardados<T> {
     /// Grava o que mudou e devolve o conteúdo de antes e de depois, para o
     /// desfazer. `None` se não havia o que gravar.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pub fn gravar(
-        &self,
-        raiz: &Path,
-        arquivo: &str,
-    ) -> Result<Option<(Option<Vec<u8>>, Vec<u8>)>, String> {
+    pub fn gravar(&self, raiz: &Path, arquivo: &str) -> Result<Option<DiffDeArquivo>, String> {
         let Ok(mut lidos) = self.lidos.write() else {
             return Ok(None);
         };

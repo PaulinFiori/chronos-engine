@@ -68,14 +68,14 @@ pub fn usar_mouse(
     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
     let primario = egui::PointerButton::Primary;
 
-    if resposta.clicked() {
-        if let Some(p) = resposta.interact_pointer_pos().map(na_vista) {
-            match em(p) {
-                Some(c) if ctrl || shift => selecionado.alternar(c.entidade),
-                Some(c) => selecionado.so(c.entidade),
-                None if !ctrl && !shift => selecionado.limpar(),
-                None => {}
-            }
+    if resposta.clicked()
+        && let Some(p) = resposta.interact_pointer_pos().map(na_vista)
+    {
+        match em(p) {
+            Some(c) if ctrl || shift => selecionado.alternar(c.entidade),
+            Some(c) => selecionado.so(c.entidade),
+            None if !ctrl && !shift => selecionado.limpar(),
+            None => {}
         }
     }
 
@@ -189,10 +189,10 @@ pub fn usar_mouse(
         pintor.add(egui::Shape::closed_line(pontos, traco));
     };
     let sobre = resposta.hover_pos().map(na_vista);
-    if let Some(caixa) = sobre.and_then(em) {
-        if !selecionado.contem(caixa.entidade) {
-            contorno(&caixa, egui::Stroke::new(1.0, cor.gamma_multiply(0.6)));
-        }
+    if let Some(caixa) = sobre.and_then(em)
+        && !selecionado.contem(caixa.entidade)
+    {
+        contorno(&caixa, egui::Stroke::new(1.0, cor.gamma_multiply(0.6)));
     }
     for caixa in caixas {
         if selecionado.contem(caixa.entidade) {

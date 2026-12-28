@@ -384,117 +384,137 @@ impl Painel {
             return (None, None);
         };
         let (mut ligar, mut fechar, mut declarar) = (false, false, None);
-        let modal = egui::Modal::new("ligar_evento".into())
-            .frame(tema::cartao().inner_margin(12))
-            .show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.label(tema::titulo("Ligar evento"));
-                egui::Grid::new("ligacao").num_columns(2).show(ui, |ui| {
-                    ui.label("Evento");
-                    if r.proprio {
-                        lista(ui, "evento", &mut r.evento, &listas.eventos);
-                        ui.end_row();
-                        ui.label("Declarar outro");
-                        ui.horizontal(|ui| {
+        let modal = tema::modal("ligar_evento").show(ctx, |ui| {
+            ui.set_width(tema::largura_modal(ctx, 460.0));
+            let titulo = if r.indice.is_some() {
+                "Editar ligação"
+            } else {
+                "Ligar evento"
+            };
+            let subtitulo = format!("Objeto: {nome}");
+            fechar |= tema::cabecalho_modal(ui, titulo, Some(&subtitulo), true);
+            let altura = tema::altura_corpo_modal(ctx, 420.0, 190.0);
+            egui::ScrollArea::vertical()
+                .id_salt("ligar_evento_scroll")
+                .min_scrolled_height(0.0)
+                .max_height(altura)
+                .show(ui, |ui| {
+                    egui::Grid::new("ligacao")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Evento");
+                            if r.proprio {
+                                lista(ui, "evento", &mut r.evento, &listas.eventos);
+                                ui.end_row();
+                                ui.label("Declarar outro");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut r.novo)
+                                            .hint_text("abriu")
+                                            .desired_width(160.0),
+                                    );
+                                    let limpo = r.novo.trim().to_string();
+                                    if ui
+                                        .add_enabled(
+                                            !limpo.is_empty(),
+                                            egui::Button::new("Declarar"),
+                                        )
+                                        .clicked()
+                                    {
+                                        declarar = Some(limpo.clone());
+                                        r.evento = limpo;
+                                        r.novo.clear();
+                                    }
+                                });
+                            } else {
+                                ui.monospace(&r.evento);
+                            }
+                            ui.end_row();
+
+                            ui.label("Quem recebe");
+                            let mostrado = if r.alvo.is_empty() {
+                                format!("{nome} (o próprio)")
+                            } else {
+                                r.alvo.clone()
+                            };
+                            egui::ComboBox::from_id_salt("alvo_do_evento")
+                                .selected_text(mostrado)
+                                .show_ui(ui, |ui| {
+                                    for outro in &listas.objetos {
+                                        let valor = if outro == nome {
+                                            String::new()
+                                        } else {
+                                            outro.clone()
+                                        };
+                                        ui.selectable_value(&mut r.alvo, valor, outro);
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("O que fazer");
+                            let mostrado =
+                                r.acao.as_ref().map_or("Chamar função", AcaoPronta::nome);
+                            egui::ComboBox::from_id_salt("acao_do_evento")
+                                .selected_text(mostrado)
+                                .height(360.0)
+                                .show_ui(ui, |ui| {
+                                    for modelo in acoes::modelos() {
+                                        let escolhida = r
+                                            .acao
+                                            .as_ref()
+                                            .is_some_and(|a| a.nome() == modelo.nome());
+                                        if ui.selectable_label(escolhida, modelo.nome()).clicked()
+                                            && !escolhida
+                                        {
+                                            r.acao = Some(modelo);
+                                        }
+                                    }
+                                    // Desligar a emissão é o outro valor de "Ligar".
+                                    let desligar = AcaoPronta::Emissao(false);
+                                    let escolhida = r.acao.as_ref() == Some(&desligar);
+                                    if ui.selectable_label(escolhida, desligar.nome()).clicked() {
+                                        r.acao = Some(desligar);
+                                    }
+                                    if ui
+                                        .selectable_label(r.acao.is_none(), "Chamar função")
+                                        .clicked()
+                                    {
+                                        r.acao = None;
+                                    }
+                                });
+                            ui.end_row();
+
+                            parametros(ui, &mut r, listas);
+
+                            ui.label("Atraso (s)");
                             ui.add(
-                                egui::TextEdit::singleline(&mut r.novo)
-                                    .hint_text("abriu")
-                                    .desired_width(160.0),
+                                egui::DragValue::new(&mut r.atraso)
+                                    .speed(0.05)
+                                    .range(0.0..=3600.0),
                             );
-                            let limpo = r.novo.trim().to_string();
-                            if ui
-                                .add_enabled(!limpo.is_empty(), egui::Button::new("Declarar"))
-                                .clicked()
-                            {
-                                declarar = Some(limpo.clone());
-                                r.evento = limpo;
-                                r.novo.clear();
-                            }
+                            ui.end_row();
                         });
-                    } else {
-                        ui.monospace(&r.evento);
+                });
+            let valida = !r.evento.trim().is_empty()
+                && match &r.acao {
+                    Some(acao) => !acao.incompleta(),
+                    None => {
+                        r.funcao
+                            .starts_with(|c: char| c.is_alphabetic() || c == '_')
+                            && r.funcao.chars().all(|c| c.is_alphanumeric() || c == '_')
                     }
-                    ui.end_row();
-
-                    ui.label("Quem recebe");
-                    let mostrado = if r.alvo.is_empty() {
-                        format!("{nome} (o próprio)")
-                    } else {
-                        r.alvo.clone()
-                    };
-                    egui::ComboBox::from_id_salt("alvo_do_evento")
-                        .selected_text(mostrado)
-                        .show_ui(ui, |ui| {
-                            for outro in &listas.objetos {
-                                let valor = if outro == nome {
-                                    String::new()
-                                } else {
-                                    outro.clone()
-                                };
-                                ui.selectable_value(&mut r.alvo, valor, outro);
-                            }
-                        });
-                    ui.end_row();
-
-                    ui.label("O que fazer");
-                    let mostrado = r.acao.as_ref().map_or("Chamar função", AcaoPronta::nome);
-                    egui::ComboBox::from_id_salt("acao_do_evento")
-                        .selected_text(mostrado)
-                        .height(360.0)
-                        .show_ui(ui, |ui| {
-                            for modelo in acoes::modelos() {
-                                let escolhida =
-                                    r.acao.as_ref().is_some_and(|a| a.nome() == modelo.nome());
-                                if ui.selectable_label(escolhida, modelo.nome()).clicked()
-                                    && !escolhida
-                                {
-                                    r.acao = Some(modelo);
-                                }
-                            }
-                            // Desligar a emissão é o outro valor de "Ligar".
-                            let desligar = AcaoPronta::Emissao(false);
-                            let escolhida = r.acao.as_ref() == Some(&desligar);
-                            if ui.selectable_label(escolhida, desligar.nome()).clicked() {
-                                r.acao = Some(desligar);
-                            }
-                            if ui
-                                .selectable_label(r.acao.is_none(), "Chamar função")
-                                .clicked()
-                            {
-                                r.acao = None;
-                            }
-                        });
-                    ui.end_row();
-
-                    parametros(ui, &mut r, listas);
-
-                    ui.label("Atraso (s)");
-                    ui.add(
-                        egui::DragValue::new(&mut r.atraso)
-                            .speed(0.05)
-                            .range(0.0..=3600.0),
-                    );
-                    ui.end_row();
-                });
-                let valida = !r.evento.trim().is_empty()
-                    && match &r.acao {
-                        Some(acao) => !acao.incompleta(),
-                        None => {
-                            r.funcao
-                                .starts_with(|c: char| c.is_alphabetic() || c == '_')
-                                && r.funcao.chars().all(|c| c.is_alphanumeric() || c == '_')
-                        }
-                    };
-                ui.horizontal(|ui| {
-                    let texto = if r.indice.is_some() {
-                        "Salvar"
-                    } else {
-                        "Ligar"
-                    };
-                    ligar = ui.add_enabled(valida, egui::Button::new(texto)).clicked();
-                    fechar = ui.button("Cancelar").clicked();
-                });
+                };
+            tema::rodape_modal(ui, |ui| {
+                let texto = if r.indice.is_some() {
+                    "Salvar"
+                } else {
+                    "Ligar"
+                };
+                ligar = tema::botao_destaque(ui, texto, valida).clicked();
+                fechar |= tema::botao_secundario(ui, "Cancelar").clicked();
             });
+        });
         if ligar {
             let args = r
                 .args

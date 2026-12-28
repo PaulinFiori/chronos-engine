@@ -138,7 +138,11 @@ pub fn desenhar(
         (no_osso, nav, visual),
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
-        ui.weak("Selecione um objeto na hierarquia.");
+        tema::estado_vazio(
+            ui,
+            "Nenhum objeto selecionado",
+            "Clique em um objeto na Hierarquia ou na vista para editar suas propriedades.",
+        );
         ui.allocate_space(ui.available_size());
         return None;
     };
@@ -239,7 +243,16 @@ pub fn desenhar(
             }
             let jogando = play.is_some();
             super::inspetor_logica::desenhar(
-                ui, commands, entidade, logica, &atuais, projeto, &nomes, jogando,
+                ui,
+                commands,
+                projeto,
+                super::inspetor_logica::Contexto {
+                    entidade,
+                    atual: logica,
+                    scripts: &atuais,
+                    nomes: &nomes,
+                    jogando,
+                },
             );
 
             let modelo = match &*tipo {
@@ -251,18 +264,17 @@ pub fn desenhar(
                 Tipo::Sprite { folha, .. } => Some(folha),
                 _ => None,
             };
-            if modelo.is_some()
+            if (modelo.is_some()
                 || animacao.is_some()
-                || folha_sprite.is_some_and(|(c, l)| c > 1 || l > 1)
-            {
-                if let Some(nova) = super::inspetor_animacao::desenhar(
+                || folha_sprite.is_some_and(|(c, l)| c > 1 || l > 1))
+                && let Some(nova) = super::inspetor_animacao::desenhar(
                     ui, entidade, animacao, modelo, previa, jogando, e_sprite,
-                ) {
-                    if nova == Animacao::default() {
-                        commands.entity(entidade).remove::<Animacao>();
-                    } else {
-                        commands.entity(entidade).insert(nova);
-                    }
+                )
+            {
+                if nova == Animacao::default() {
+                    commands.entity(entidade).remove::<Animacao>();
+                } else {
+                    commands.entity(entidade).insert(nova);
                 }
             }
             let caixa_de_dano = if matches!(*tipo, Tipo::Modelo { .. }) && !jogando {
@@ -788,14 +800,22 @@ pub fn linha_vetor(
                     ui.close();
                 }
             });
-        let largura = ((ui.available_width() - 48.0) / 3.0).max(36.0);
+        let largura = ((ui.available_width() - 60.0) / 3.0).max(34.0);
         let eixos = [
             ("X", &mut vetor.x, tema::paleta().eixo_x),
             ("Y", &mut vetor.y, tema::paleta().eixo_y),
             ("Z", &mut vetor.z, tema::paleta().eixo_z),
         ];
         for (i, (eixo, valor, cor)) in eixos.into_iter().enumerate() {
-            ui.colored_label(cor, eixo);
+            let (tag, _) = ui.allocate_exact_size(egui::vec2(16.0, 22.0), egui::Sense::hover());
+            ui.painter().rect_filled(tag, 3.0, cor.gamma_multiply(0.20));
+            ui.painter().text(
+                tag.center(),
+                egui::Align2::CENTER_CENTER,
+                eixo,
+                tema::fonte_forte(11.5),
+                cor,
+            );
             let mut campo = egui::DragValue::new(valor).speed(passo).max_decimals(2);
             if misto[i] {
                 campo = campo.custom_formatter(|_, _| "—".to_string());
@@ -1221,7 +1241,7 @@ fn editar_opcao(ui: &mut egui::Ui, opcao: &mut Option<Opcao>, controle: Controle
         Controle::Marcacao => vec![Opcao::TelaCheia, Opcao::Sincronizacao],
         Controle::Lista => vec![Opcao::Resolucao, Opcao::Idioma],
     };
-    let nome = |o: &Option<Opcao>| o.as_ref().map_or_else(|| "Nenhuma".into(), Opcao::nome);
+    let nome = |o: &Option<Opcao>| o.as_ref().map_or("Nenhuma", Opcao::nome);
     ui.horizontal(|ui| {
         ui.label("Opção");
         egui::ComboBox::from_id_salt("opcao")

@@ -120,7 +120,7 @@ fn abrir(alvo: Alvo, inicio: Option<PathBuf>) -> Arc<OnceLock<Option<PathBuf>>> 
     let escolha = Arc::new(OnceLock::new());
     let resposta = escolha.clone();
     std::thread::spawn(move || {
-        let caminho = bevy::tasks::block_on(futuro).map(|a| a.path().to_path_buf());
+        let caminho = bevy_tasks::block_on(futuro).map(|a| a.path().to_path_buf());
         let _ = resposta.set(caminho);
     });
     escolha

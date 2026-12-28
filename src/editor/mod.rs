@@ -6,6 +6,7 @@ mod animador;
 mod arquivos;
 mod arrastar;
 mod barra;
+mod comandos;
 mod completar;
 mod controle;
 mod desempenho;
@@ -35,8 +36,8 @@ mod realce;
 mod recarregar;
 mod script;
 pub(crate) mod selecao;
-mod seletor;
-pub mod tema;
+pub(crate) use chronos_ui::seletor;
+pub use chronos_ui::tema;
 mod traducoes;
 pub(crate) mod vista;
 
@@ -56,8 +57,8 @@ use crate::{
     animacao::{Animacao, Clipes, NoOsso, Previa, ossos_de},
     audio::Audio,
     cena::{
-        ArquivoDaCena, Cena, DadosDaCena, DoPrefab, Instantaneo, Limites, NaCena, PedidoDeCena,
-        Tipo, UsaMaterial, UsaScripts, VersaoDosMateriais, capturar,
+        ArquivoDaCena, DadosDaCena, DoPrefab, Instantaneo, Limites, NaCena, PedidoDeCena, Tipo,
+        UsaMaterial, UsaScripts, VersaoDosMateriais, capturar,
     },
     config::{ConfigDoProjeto, Preferencias},
     console::Console,
@@ -252,22 +253,20 @@ struct Estado<'w, 's> {
     traducoes: ResMut<'w, crate::idioma::Traducoes>,
     desempenho: ResMut<'w, crate::registro::Desempenho>,
     extensoes: Local<'s, extensoes::Gerenciador>,
+    arquivo: ResMut<'w, ArquivoDaCena>,
+    teclado: Res<'w, ButtonInput<KeyCode>>,
+    pedidos: MessageWriter<'w, PedidoDeCena>,
+    sair: MessageWriter<'w, AppExit>,
+    fechamentos: MessageReader<'w, 's, bevy::window::WindowCloseRequested>,
     filhos: Query<'w, 's, &'static Children>,
     nomes_de_ossos:
         Query<'w, 's, &'static Name, (With<AnimationTargetId>, Without<crate::cena::NaCena>)>,
 }
 
-/// O que a barra de cima e os atalhos podem pedir.
-#[derive(Clone, Copy)]
-enum Comando {
-    Salvar,
-    Recarregar,
-    Desfazer,
-    Refazer,
-    Jogar,
-    Pausar,
-    Passo,
-}
+use comandos::{
+    Comando, abrir_funcao, abrir_script, atender_o_mcp, executar_comando, executar_pedido_do_menu,
+    executar_resposta_da_janela, funcoes_ligadas, salvar_scripts, salve_antes,
+};
 
 fn desenhar_editor(
     mut contexts: EguiContexts,
@@ -284,10 +283,7 @@ fn desenhar_editor(
         ),
         Without<NaCena>,
     >,
-    mut arquivo: ResMut<ArquivoDaCena>,
-    teclado: Res<ButtonInput<KeyCode>>,
-    mut pedidos: MessageWriter<PedidoDeCena>,
-    mut sair: MessageWriter<AppExit>,
+    mut janela_app: Single<&mut Window>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     if !*estado.preparado {
@@ -371,11 +367,35 @@ fn desenhar_editor(
             estado.codigo.marcar_ponto(linha);
         }
         // `CHRONOS_JANELA=configuracoes` abre uma janela de menu.
-        if std::env::var("CHRONOS_JANELA").is_ok_and(|n| n == "configuracoes") {
-            *estado.janela = janelas::Janela::Configuracoes(estado.config.clone());
-        }
-        if std::env::var("CHRONOS_JANELA").is_ok_and(|n| n == "mcp") {
-            *estado.janela = janelas::Janela::Mcp;
+        if let Ok(nome) = std::env::var("CHRONOS_JANELA") {
+            match nome.as_str() {
+                "configuracoes" => {
+                    *estado.janela =
+                        janelas::Janela::Configuracoes(Box::new(estado.config.clone()));
+                }
+                "mcp" => *estado.janela = janelas::Janela::Mcp,
+                "documentacao" => *estado.janela = janelas::Janela::Documentacao,
+                "api" => *estado.janela = janelas::Janela::ApiDosScripts,
+                "preferencias" => {
+                    *estado.janela = janelas::Janela::Preferencias(estado.preferencias.clone());
+                }
+                "build" => {
+                    let nome_projeto = estado.config.nome.clone();
+                    let plataforma = exportar::Plataforma::EsteSistema;
+                    let pasta =
+                        exportar::pasta_sugerida(&estado.projeto.raiz, &nome_projeto, plataforma)
+                            .to_string_lossy()
+                            .into_owned();
+                    *estado.janela = janelas::Janela::Build {
+                        pasta,
+                        plataforma,
+                        nome: nome_projeto,
+                        modelo: String::new(),
+                    };
+                }
+                "sobre" => *estado.janela = janelas::Janela::Sobre,
+                _ => {}
+            }
         }
         // `CHRONOS_MARCADOR=3`, `CHRONOS_BUSCAR=obj` e `CHRONOS_AJUDA=raio`, no
         // painel Script.
@@ -414,15 +434,16 @@ fn desenhar_editor(
         }
     }
 
-    if !arquivo.aviso.is_empty() {
-        estado.console.escrever(std::mem::take(&mut arquivo.aviso));
+    if !estado.arquivo.aviso.is_empty() {
+        let aviso = std::mem::take(&mut estado.arquivo.aviso);
+        estado.console.escrever(aviso);
     }
 
     // Uma cena lida há pouco: o salvo é como ela ficou na tela, para um número
     // escrito de outro jeito por fora não contar como mudança da pessoa.
-    if arquivo.assentar && !retrato.0.is_empty() && !estado.jogo.rodando() {
-        arquivo.assentar = false;
-        arquivo.salvo = Some(retrato.cena());
+    if estado.arquivo.assentar && !retrato.0.is_empty() && !estado.jogo.rodando() {
+        estado.arquivo.assentar = false;
+        estado.arquivo.salvo = Some(retrato.cena());
         for nome in std::mem::take(&mut *estado.reselecionar) {
             if let Some(item) = cena.p1().iter().find(|o| o.2.as_str() == nome) {
                 estado.selecionado.somar(item.0);
@@ -459,11 +480,11 @@ fn desenhar_editor(
             &mut estado.console,
         );
     }
-    let alterada = editando && arquivo.salvo.as_ref() != Some(&retrato.cena());
+    let alterada = editando && estado.arquivo.salvo.as_ref() != Some(&retrato.cena());
     let pendencias = hierarquia::Pendencias {
         cena: alterada,
         objetos: if alterada {
-            hierarquia::alterados(&retrato, arquivo.salvo.as_ref())
+            hierarquia::alterados(&retrato, estado.arquivo.salvo.as_ref())
         } else {
             Default::default()
         },
@@ -476,11 +497,11 @@ fn desenhar_editor(
         && !alterada
         && !estado.codigo.alterado()
     {
-        sair.write(AppExit::Success);
+        estado.sair.write(AppExit::Success);
     }
     // As outras cópias já mudaram na cena: grava o resultado.
     if std::mem::take(&mut *estado.salvar_de_novo) {
-        pedidos.write(PedidoDeCena::Salvar);
+        estado.pedidos.write(PedidoDeCena::Salvar);
     }
     let mut abrir = None;
     let mut editar = None;
@@ -494,22 +515,28 @@ fn desenhar_editor(
     let acoes: Vec<String> = estado.config.acoes.iter().map(|a| a.nome.clone()).collect();
     let mut solto = None;
     let mut virar_prefab = Vec::new();
-    let ctrl = teclado.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = teclado.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let apertou = |tecla| teclado.just_pressed(tecla);
+    let ctrl = estado
+        .teclado
+        .any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let shift = estado
+        .teclado
+        .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let mut acao = None;
-    if ctrl && apertou(KeyCode::KeyP) {
+    let apertou_p = estado.teclado.just_pressed(KeyCode::KeyP);
+    let apertou_s = estado.teclado.just_pressed(KeyCode::KeyS);
+    if ctrl && apertou_p {
         comando = Some(Comando::Jogar);
     }
     // Salvar vale mesmo com o cursor em um campo do inspetor.
-    if editando && ctrl && apertou(KeyCode::KeyS) && estado.perguntas.is_empty() {
+    if editando && ctrl && apertou_s && estado.perguntas.is_empty() {
         comando = Some(Comando::Salvar);
     }
     // Os scripts salvam também durante o Play, e valem na hora.
-    if ctrl && apertou(KeyCode::KeyS) {
+    if ctrl && apertou_s {
         salvar_scripts(&mut estado);
     }
-    let livre = !estado.janela.aberta() && estado.perguntas.is_empty() && !arquivo.recusou;
+    let apertou = |tecla| estado.teclado.just_pressed(tecla);
+    let livre = !estado.janela.aberta() && estado.perguntas.is_empty() && !estado.arquivo.recusou;
     if editando && !digitando && livre {
         if ctrl && (apertou(KeyCode::KeyY) || shift && apertou(KeyCode::KeyZ)) {
             comando = Some(Comando::Refazer);
@@ -568,22 +595,24 @@ fn desenhar_editor(
     );
 
     let modo = estado.jogo.modo;
-    let nome_da_cena = arquivo
+    let nome_da_cena = estado
+        .arquivo
         .caminho
         .file_stem()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
         + if alterada { " *" } else { "" };
-    let arquivo_na_barra = arquivo
+    let arquivo_na_barra = estado
+        .arquivo
         .caminho
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-        + if alterada { " *" } else { "" };
+        .unwrap_or_default();
 
-    // Os selecionados, para o menu saber o que ligar.
-    let (objeto, tem_audio, tem_particulas, fisica) = {
+    // Os selecionados e contagem total, para o menu e a barra de status.
+    let (objeto, tem_audio, tem_particulas, fisica, total_objetos) = {
         let objetos = cena.p1();
+        let total = objetos.iter().count();
         let todos: Vec<_> = objetos
             .iter_many(estado.selecionado.todos())
             .flatten()
@@ -597,6 +626,7 @@ fn desenhar_editor(
             !todos.is_empty() && todos.iter().all(|o| o.9.is_some()),
             !todos.is_empty() && todos.iter().all(|o| o.13.is_some()),
             fisica,
+            total,
         )
     };
     estado
@@ -604,7 +634,7 @@ fn desenhar_editor(
         .atualizar_se_preciso(&estado.projeto.raiz, estado.versao.0);
     let contexto = menu::Contexto {
         editando,
-        pode_salvar: arquivo.pode_salvar,
+        pode_salvar: estado.arquivo.pode_salvar,
         desfazer: editando && estado.historico.pode_desfazer(),
         refazer: editando && estado.historico.pode_refazer(),
         colar: !estado.copiados.is_empty(),
@@ -620,6 +650,7 @@ fn desenhar_editor(
         mcp_ativo: estado.mcp.ativo(),
         mcp_altera: estado.mcp.permitir_alteracoes,
         modo_2d: estado.config.modo_2d,
+        tela_cheia: !matches!(janela_app.mode, bevy::window::WindowMode::Windowed),
         extensoes: &estado.extensoes.lista,
     };
     let mut do_menu = None;
@@ -637,12 +668,21 @@ fn desenhar_editor(
         .frame(barra::moldura(modo))
         .show(&mut tela, |ui| {
             let ligados = barra::Ligados {
-                salvar: editando && arquivo.pode_salvar,
+                salvar: editando && estado.arquivo.pode_salvar,
                 desfazer: editando && estado.historico.pode_desfazer(),
                 refazer: editando && estado.historico.pode_refazer(),
             };
-            comando = comando.or(barra::desenhar(ui, modo, ligados, &arquivo_na_barra));
+            comando = comando.or(barra::desenhar(
+                ui,
+                modo,
+                ligados,
+                &estado.config.nome,
+                &arquivo_na_barra,
+                alterada,
+            ));
         });
+
+    desenhar_barra_de_status(&mut tela, &mut estado, total_objetos, alterada);
 
     // A vista só liga a câmera se o painel dela estiver à mostra.
     estado.area.0 = None;
@@ -658,6 +698,7 @@ fn desenhar_editor(
                 &mut estado.busca,
                 &nome_da_cena,
                 &pendencias,
+                estado.config.modo_2d,
             );
             if editando {
                 acao = acao.take().or(pedida);
@@ -680,7 +721,7 @@ fn desenhar_editor(
                 ui,
                 &mut estado.painel,
                 &estado.projeto,
-                &arquivo,
+                &estado.arquivo,
                 editando,
                 &mut grade,
             );
@@ -976,7 +1017,7 @@ fn desenhar_editor(
             // Uma cena se solta em qualquer ponto da vista.
             if let Some((Item::Cena, caminho)) = arrastar::arrastado(ui.ctx())
                 && editando
-                && caminho != arquivo.caminho
+                && caminho != estado.arquivo.caminho
                 && arrastar::zona(ui, area)
             {
                 abrir = Some(caminho);
@@ -1043,15 +1084,13 @@ fn desenhar_editor(
             &funcao,
             parametros.as_deref(),
         ),
-        Some(eventos::Pedido::Declarar(evento)) => {
-            if !estado.config.eventos.contains(&evento) {
-                estado.config.eventos.push(evento);
-                if let Err(erro) = estado.config.gravar(&estado.projeto) {
-                    estado.console.escrever(format!("Erro: {erro}"));
-                }
+        Some(eventos::Pedido::Declarar(evento)) if !estado.config.eventos.contains(&evento) => {
+            estado.config.eventos.push(evento);
+            if let Err(erro) = estado.config.gravar(&estado.projeto) {
+                estado.console.escrever(format!("Erro: {erro}"));
             }
         }
-        None => {}
+        Some(eventos::Pedido::Declarar(_)) | None => {}
     }
     // O nome de um script no Inspetor também abre o editor.
     if let Some(arquivo) = inspetor::script_pedido(ctx) {
@@ -1125,7 +1164,7 @@ fn desenhar_editor(
         ctx,
         &mut estado.painel,
         &estado.projeto,
-        &arquivo,
+        &estado.arquivo,
         &mut estado.console,
         &mut estado.versao,
     );
@@ -1139,198 +1178,27 @@ fn desenhar_editor(
     }
 
     let selecionados = estado.selecionado.todos().to_vec();
+    if estado.fechamentos.read().count() > 0 {
+        do_menu = Some(menu::Pedido::Sair);
+    }
     if let Some(pedido) = do_menu {
-        use menu::Pedido;
-        match pedido {
-            Pedido::NovoProjeto => {
-                *estado.janela = janelas::Janela::NovoProjeto {
-                    nome: String::new(),
-                    onde: "~/Jogos".into(),
-                    modo_2d: estado.config.modo_2d,
-                };
-            }
-            Pedido::NovaCena if alterada => salve_antes(&mut estado),
-            Pedido::NovaCena => *estado.janela = janelas::Janela::NovaCena(String::new()),
-            Pedido::AbrirCena => *estado.janela = janelas::Janela::AbrirCena,
-            Pedido::Salvar => comando = Some(Comando::Salvar),
-            Pedido::SalvarComo => {
-                *estado.janela = janelas::Janela::SalvarComo(String::new());
-            }
-            Pedido::Sair if alterada || estado.codigo.alterado() => {
-                *estado.janela = janelas::Janela::ConfirmarSaida
-            }
-            Pedido::Sair => {
-                sair.write(AppExit::Success);
-            }
-            Pedido::Desfazer => comando = Some(Comando::Desfazer),
-            Pedido::Refazer => comando = Some(Comando::Refazer),
-            Pedido::Jogar => comando = Some(Comando::Jogar),
-            Pedido::Copiar | Pedido::Recortar => {
-                *estado.copiados = hierarquia::copiar(&cena.p1(), &selecionados);
-                if matches!(pedido, Pedido::Recortar) {
-                    acao = Some(hierarquia::Acao::Excluir(selecionados));
-                }
-            }
-            Pedido::Colar => {
-                acao = Some(hierarquia::Acao::Colar(estado.copiados.clone()));
-            }
-            Pedido::Duplicar => acao = Some(hierarquia::Acao::Duplicar(selecionados)),
-            Pedido::Excluir => acao = Some(hierarquia::Acao::Excluir(selecionados)),
-            Pedido::NovoObjeto(nome, tipo) => {
-                acao = Some(hierarquia::Acao::Criar(nome, tipo));
-            }
-            Pedido::Criar(item) => {
-                let estado = &mut estado;
-                estado.painel.criar(item, &estado.projeto);
-            }
-            Pedido::Importar => *estado.janela = janelas::Janela::Importar(String::new()),
-            Pedido::Atualizar => {
-                estado.versao.0 += 1;
-                estado.scripts.limpar();
-                estado.console.escrever("Arquivos relidos");
-            }
-            Pedido::Fisica(fisica) => {
-                for &alvo in &selecionados {
-                    if fisica.vazia() {
-                        commands.entity(alvo).remove::<Fisica>();
-                    } else {
-                        commands.entity(alvo).insert(fisica.clone());
-                    }
-                }
-            }
-            Pedido::Script(arquivo) => {
-                for item in cena.p1().iter_many(&selecionados).flatten() {
-                    let mut scripts = item.6.map_or_else(Vec::new, |s| s.0.clone());
-                    if !scripts.contains(&arquivo) {
-                        scripts.push(arquivo.clone());
-                        commands.entity(item.0).insert(UsaScripts(scripts));
-                    }
-                }
-            }
-            Pedido::MostrarProjeto => {
-                estado.layout.mostrar(Painel::Projeto);
-            }
-            Pedido::MostrarConsole => {
-                estado.layout.mostrar(Painel::Console);
-            }
-            Pedido::RestaurarLayout => estado.layout.restaurar(),
-            Pedido::Documentacao => *estado.janela = janelas::Janela::Documentacao,
-            Pedido::ApiDosScripts => *estado.janela = janelas::Janela::ApiDosScripts,
-            Pedido::Sobre => *estado.janela = janelas::Janela::Sobre,
-            Pedido::Mcp => *estado.janela = janelas::Janela::Mcp,
-            Pedido::Preferencias => {
-                let mut rascunho = estado.preferencias.clone();
-                rascunho.tema = tema::atual();
-                *estado.janela = janelas::Janela::Preferencias(rascunho);
-            }
-            Pedido::Tema(novo) => {
-                *estado.tema = novo;
-                estado.preferencias.tema = novo;
-                if let Err(erro) = estado.preferencias.gravar() {
-                    estado.console.escrever(format!("Erro: {erro}"));
-                }
-            }
-            Pedido::AreaNavegavel(mostrar) => {
-                estado.preferencias.area_navegavel = mostrar;
-                if let Err(erro) = estado.preferencias.gravar() {
-                    estado.console.escrever(format!("Erro: {erro}"));
-                }
-            }
-            Pedido::ExecutarExtensao(arq, id_acao) => {
-                let mut lista = retrato.0.clone();
-                let ids: Vec<u32> = {
-                    let objs = cena.p1();
-                    selecionados
-                        .iter()
-                        .filter_map(|&e| objs.get(e).ok().map(|o| o.1.0))
-                        .collect()
-                };
-                match extensoes::executar(&estado.projeto.raiz, &arq, &id_acao, &mut lista, &ids) {
-                    Ok(res) => {
-                        for msg in res.mensagens {
-                            estado.console.escrever(msg);
-                        }
-                        if res.mudou {
-                            pedidos.write(PedidoDeCena::Restaurar(Instantaneo(lista)));
-                        }
-                    }
-                    Err(erro) => {
-                        estado
-                            .console
-                            .escrever(format!("Erro na extensão {arq}: {erro}"));
-                        estado.layout.mostrar(Painel::Console);
-                    }
-                }
-            }
-            Pedido::NovaExtensao => match extensoes::criar_exemplo(&estado.projeto.raiz) {
-                Ok(caminho) => {
-                    estado.versao.0 += 1;
-                    estado.console.escrever(format!(
-                        "Extensão criada: {}",
-                        estado.projeto.relativo(&caminho)
-                    ));
-                    abrir_script(&mut estado, &caminho);
-                }
-                Err(erro) => {
-                    estado
-                        .console
-                        .escrever(format!("Erro ao criar extensão: {erro}"));
-                    estado.layout.mostrar(Painel::Console);
-                }
+        let res = executar_pedido_do_menu(
+            pedido,
+            &mut estado,
+            &mut commands,
+            &mut cena,
+            &mut janela_app,
+            comandos::ContextoMenu {
+                retrato: &retrato,
+                alterada,
+                selecionados,
             },
-            Pedido::RecarregarExtensoes => {
-                estado.versao.0 += 1;
-                estado
-                    .extensoes
-                    .recarregar(&estado.projeto.raiz, estado.versao.0);
-                estado.console.escrever(format!(
-                    "{} extensão(ões) carregada(s)",
-                    estado.extensoes.lista.len()
-                ));
-            }
-            Pedido::ColisoresNoPlay(mostrar) => {
-                estado.preferencias.colisores_no_play = mostrar;
-                if let Err(erro) = estado.preferencias.gravar() {
-                    estado.console.escrever(format!("Erro: {erro}"));
-                }
-            }
-            Pedido::Configuracoes => {
-                *estado.base_da_config = Some(estado.config.clone());
-                let rascunho = estado.config.clone();
-                *estado.janela = janelas::Janela::Configuracoes(rascunho);
-            }
-            Pedido::Build if alterada => {
-                estado
-                    .console
-                    .escrever("Salve a cena antes de fazer o build.");
-                estado.layout.mostrar(Painel::Console);
-            }
-            Pedido::Build => {
-                // Ao lado de `assets/`, na pasta do projeto.
-                let plataforma = exportar::Plataforma::EsteSistema;
-                let pasta =
-                    exportar::pasta_sugerida(&estado.projeto.raiz, &estado.config.nome, plataforma);
-                *estado.janela = janelas::Janela::Build {
-                    pasta: pasta.to_string_lossy().into_owned(),
-                    plataforma,
-                    nome: estado.config.nome.clone(),
-                    modelo: String::new(),
-                };
-            }
-            Pedido::Particulas(particulas) => {
-                for item in cena.p1().iter_many(&selecionados).flatten() {
-                    if item.13.is_none() {
-                        commands.entity(item.0).insert(particulas.clone());
-                    }
-                }
-            }
-            Pedido::FonteDeAudio => {
-                for item in cena.p1().iter_many(&selecionados).flatten() {
-                    if item.9.is_none() {
-                        commands.entity(item.0).insert(Audio::default());
-                    }
-                }
-            }
+        );
+        if res.comando.is_some() {
+            comando = res.comando;
+        }
+        if res.acao.is_some() {
+            acao = res.acao;
         }
     }
 
@@ -1351,92 +1219,8 @@ fn desenhar_editor(
             &estado.controles.entradas,
         )
     };
-    match resposta {
-        Some(janelas::Resposta::Abrir(caminho)) => abrir = Some(caminho),
-        Some(janelas::Resposta::SalvarComo(caminho)) => {
-            perguntar(&mut estado, &retrato, arquivo.salvo.as_ref());
-            pedidos.write(PedidoDeCena::SalvarComo(caminho));
-        }
-        Some(janelas::Resposta::SalvarESair) => {
-            *estado.sair_depois = true;
-            comando = Some(Comando::Salvar);
-        }
-        Some(janelas::Resposta::ImportouModelo(modelo, colisor)) => {
-            let antes = estado.config.colisores_de_modelos.clone();
-            match colisor {
-                Some(c) => estado.config.colisores_de_modelos.insert(modelo, c),
-                None => estado.config.colisores_de_modelos.remove(&modelo),
-            };
-            if antes != estado.config.colisores_de_modelos
-                && let Err(erro) = estado.config.gravar(&estado.projeto)
-            {
-                estado.console.escrever(format!("Erro: {erro}"));
-            }
-        }
-        Some(janelas::Resposta::Sair) => {
-            sair.write(AppExit::Success);
-        }
-        Some(janelas::Resposta::Preferencias(novas)) => {
-            if let Err(erro) = novas.gravar() {
-                estado.console.escrever(format!("Erro: {erro}"));
-            }
-            *estado.tema = novas.tema;
-            *estado.preferencias = novas;
-        }
-        // Outro programa mexeu enquanto a janela estava aberta: a pessoa decide.
-        Some(janelas::Resposta::Configuracoes(nova))
-            if ConfigDoProjeto::tentar_ler(&estado.projeto)
-                .ok()
-                .is_some_and(|no_disco| Some(&no_disco) != estado.base_da_config.as_ref()) =>
-        {
-            estado.console.escrever(
-                "O projeto.ron mudou no disco: Salvar de novo grava o seu; Cancelar fica com o de fora.",
-            );
-            estado.layout.mostrar(Painel::Console);
-            *estado.base_da_config = ConfigDoProjeto::tentar_ler(&estado.projeto).ok();
-            *estado.janela = janelas::Janela::Configuracoes(nova);
-        }
-        Some(janelas::Resposta::Configuracoes(nova)) => {
-            match nova.gravar(&estado.projeto) {
-                Ok(()) => estado.console.escrever("Configurações do projeto salvas"),
-                Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
-            }
-            *estado.config = nova;
-        }
-        Some(janelas::Resposta::Build {
-            destino,
-            plataforma,
-            modelo,
-        }) => {
-            let inicial = estado.projeto.raiz.join(&estado.config.cena_inicial);
-            if inicial.is_file() {
-                let exibicao = destino.display().to_string();
-                match estado.build.iniciar(
-                    estado.projeto.raiz.clone(),
-                    destino,
-                    exibicao,
-                    estado.config.nome.clone(),
-                    estado.config.icone.clone(),
-                    estado.config.orientacao_android,
-                    plataforma,
-                    modelo,
-                ) {
-                    Ok(()) => {
-                        estado.console.escrever(format!(
-                            "Build ({}) iniciado. A primeira vez pode demorar alguns minutos.",
-                            plataforma.rotulo()
-                        ));
-                    }
-                    Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
-                }
-            } else {
-                estado
-                    .console
-                    .escrever("Erro: a cena inicial não existe. Veja as configurações do projeto.");
-            }
-            estado.layout.mostrar(Painel::Console);
-        }
-        None => {}
+    if let Some(resposta) = resposta {
+        executar_resposta_da_janela(resposta, &mut estado, &retrato, &mut abrir, &mut comando);
     }
     if let Some(caminho) = abrir.filter(|_| editando) {
         if alterada {
@@ -1446,7 +1230,7 @@ fn desenhar_editor(
             // O desfazer da cena anterior não vale na nova.
             estado.historico.trocar_de_cena();
             hierarquia::soltar_da_cena(&mut estado.copiados);
-            pedidos.write(PedidoDeCena::Abrir(caminho));
+            estado.pedidos.write(PedidoDeCena::Abrir(caminho));
         }
     }
 
@@ -1471,45 +1255,7 @@ fn desenhar_editor(
             Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
         }
     }
-    if matches!(comando, Some(Comando::Salvar)) {
-        salvar_scripts(&mut estado);
-    }
-    match comando {
-        Some(Comando::Salvar) if editando && estado.perguntas.is_empty() => {
-            if arquivo.pode_salvar && !arquivo.mudou_no_disco() {
-                perguntar(&mut estado, &retrato, arquivo.salvo.as_ref());
-            }
-            pedidos.write(PedidoDeCena::Salvar);
-        }
-        Some(Comando::Recarregar) if editando => {
-            pedidos.write(PedidoDeCena::Carregar);
-        }
-        Some(Comando::Desfazer) if editando => {
-            if let Some(volta) = estado.historico.desfazer() {
-                voltar(&mut estado, volta, true, &arquivo, alterada, &mut pedidos);
-            }
-        }
-        Some(Comando::Refazer) if editando => {
-            if let Some(volta) = estado.historico.refazer() {
-                voltar(&mut estado, volta, false, &arquivo, alterada, &mut pedidos);
-            }
-        }
-        Some(Comando::Jogar) => {
-            if editando {
-                salvar_scripts(&mut estado);
-                estado.layout.mostrar(Painel::Vista);
-                estado.scripts.limpar();
-                estado.jogo.iniciar(retrato.clone());
-                *estado.aba = Aba::Jogo;
-            } else {
-                estado.jogo.parar(&mut pedidos);
-                *estado.aba = Aba::Cena;
-            }
-        }
-        Some(Comando::Pausar) => estado.jogo.alternar_pausa(),
-        Some(Comando::Passo) => estado.jogo.avancar_um_quadro(),
-        _ => {}
-    }
+    executar_comando(comando, &mut estado, &retrato, editando, alterada);
     if editando && let Some((raiz, arquivo_do_prefab)) = estado.perguntas.first().cloned() {
         let mut lista = retrato.0.clone();
         let outras = prefab::contar(&lista, &arquivo_do_prefab).saturating_sub(1);
@@ -1529,13 +1275,15 @@ fn desenhar_editor(
                         estado.perguntas.remove(0);
                         match prefab::propagar(
                             &estado.projeto,
-                            &arquivo.caminho,
+                            &estado.arquivo.caminho,
                             &mut lista,
                             raiz,
                             &arquivo_do_prefab,
                         ) {
                             Ok(()) => {
-                                pedidos.write(PedidoDeCena::Restaurar(Instantaneo(lista)));
+                                estado
+                                    .pedidos
+                                    .write(PedidoDeCena::Restaurar(Instantaneo(lista)));
                                 // No quadro seguinte, com os objetos já atualizados.
                                 *estado.salvar_de_novo = true;
                                 estado
@@ -1565,11 +1313,11 @@ fn desenhar_editor(
         || !estado.perguntas.is_empty()
         || *estado.salvar_de_novo;
     let mut perguntando = false;
-    if arquivo.mudou_fora && !ocupado {
+    if estado.arquivo.mudou_fora && !ocupado {
         let jogando = estado.jogo.rodando() || matches!(comando, Some(Comando::Jogar));
         let de_fora = recarregar::cena(
             |nome, valida| janelas::cena_mudou_fora(ctx, nome, valida),
-            &mut arquivo,
+            &mut estado.arquivo,
             &retrato,
             jogando,
             &mut estado.console,
@@ -1589,7 +1337,7 @@ fn desenhar_editor(
                 .collect();
             estado.selecionado.limpar();
             hierarquia::soltar_da_cena(&mut estado.copiados);
-            pedidos.write(PedidoDeCena::Substituir(nova, texto));
+            estado.pedidos.write(PedidoDeCena::Substituir(nova, texto));
         }
     }
     let pontos = estado.codigo.pontos(&estado.projeto);
@@ -1607,10 +1355,8 @@ fn desenhar_editor(
         .filter(|_| *estado.aba == Aba::Jogo && sem_nada_por_cima)
         .map(|a| Rect::new(a.min.x, a.min.y, a.max.x, a.max.y));
     // Grava só com o mouse solto, para não escrever durante um arrasto.
-    if mouse_solto {
-        if let Err(erro) = estado.layout.gravar_se_mudou() {
-            estado.console.escrever(format!("Erro no layout: {erro}"));
-        }
+    if mouse_solto && let Err(erro) = estado.layout.gravar_se_mudou() {
+        estado.console.escrever(format!("Erro no layout: {erro}"));
     }
     let projeto = &estado.projeto;
     let textos = estado
@@ -1634,170 +1380,103 @@ fn desenhar_editor(
     } else {
         None
     };
+    if let Some(borda) = tema::bordas_de_redimensionamento(
+        ctx,
+        matches!(janela_app.mode, bevy::window::WindowMode::Windowed) && !estado.jogo.rodando(),
+    ) {
+        janela_app.start_drag_resize(borda.octante());
+    }
+    tema::contorno_da_janela(
+        ctx,
+        !matches!(janela_app.mode, bevy::window::WindowMode::Windowed),
+    );
     Ok(())
 }
 
-/// O que uma ferramenta do MCP deixou para o editor terminar.
-fn atender_o_mcp(estado: &mut Estado) {
-    let pedido = std::mem::take(&mut estado.mcp.para_o_editor);
-    if pedido.cena_trocada {
-        estado.selecionado.limpar();
-        hierarquia::soltar_da_cena(&mut estado.copiados);
-    }
-    if pedido.salvar_scripts {
-        salvar_scripts(estado);
-    }
-    // Como o botão de Play, menos salvar os scripts.
-    match pedido.play {
-        Some(true) => {
-            estado.layout.mostrar(Painel::Vista);
-            *estado.aba = Aba::Jogo;
-        }
-        Some(false) => *estado.aba = Aba::Cena,
-        None => {}
-    }
-    if let Some(perguntas) = pedido.perguntas {
-        *estado.perguntas = perguntas;
-    }
-}
-
-/// Aplica um Ctrl+Z ou Ctrl+Y: a cena e os arquivos que a IA mudou.
-fn voltar(
+/// Barra inferior de status com a última mensagem do Console e indicadores técnicos.
+fn desenhar_barra_de_status(
+    tela: &mut egui::Ui,
     estado: &mut Estado,
-    volta: historico::Volta,
-    desfazendo: bool,
-    arquivo: &ArquivoDaCena,
+    total_objetos: usize,
     alterada: bool,
-    pedidos: &mut MessageWriter<PedidoDeCena>,
 ) {
-    if let Some(cena) = volta.cena {
-        pedidos.write(PedidoDeCena::Restaurar(cena));
-    }
-    if volta.arquivos.is_empty() {
-        return;
-    }
-    let aberta = estado.projeto.relativo(&arquivo.caminho);
-    let (mudados, avisos) =
-        historico::trocar_arquivos(&estado.projeto, &volta.arquivos, desfazendo, |nome| {
-            (alterada && nome == aberta)
-                .then(|| "é a cena aberta, com mudanças não salvas".to_string())
-        });
-    for aviso in avisos {
-        estado.console.escrever(format!("Aviso: {aviso}"));
-        estado.layout.mostrar(Painel::Console);
-    }
-    if mudados.is_empty() {
-        return;
-    }
-    estado.scripts.limpar();
-    estado.versao.0 += 1;
-    if mudados
-        .iter()
-        .any(|c| c == crate::config::ARQUIVO_DO_PROJETO)
-    {
-        *estado.config = ConfigDoProjeto::carregar(&estado.projeto);
-    }
-    if mudados.contains(&aberta) {
-        pedidos.write(PedidoDeCena::Carregar);
-        estado.historico.reler();
-    }
-}
-
-/// (script, função) que recebem algum evento da cena.
-fn funcoes_ligadas(
-    objetos: &Objetos,
-    projeto: &Projeto,
-) -> std::collections::HashSet<(std::path::PathBuf, String)> {
-    let mut ligadas = std::collections::HashSet::new();
-    for origem in objetos.iter() {
-        for ligacao in origem.11.iter().flat_map(|l| &l.eventos) {
-            let alvo = if ligacao.alvo.is_empty() {
-                Some(origem)
-            } else {
-                objetos.iter().find(|o| o.2.as_str() == ligacao.alvo)
-            };
-            for script in alvo.iter().filter_map(|a| a.6).flat_map(|s| &s.0) {
-                ligadas.insert((projeto.raiz.join(script), ligacao.funcao.clone()));
-            }
-        }
-    }
-    ligadas
-}
-
-/// Abre a função no script do alvo. Ligando um evento, cria o que faltar:
-/// a função e, se o objeto não tem script, o arquivo.
-fn abrir_funcao(
-    estado: &mut Estado,
-    commands: &mut Commands,
-    objetos: &Objetos,
-    alvo: &str,
-    funcao: &str,
-    parametros: Option<&[String]>,
-) {
-    let Some(objeto) = objetos.iter().find(|o| o.2.as_str() == alvo) else {
-        estado.console.escrever(format!("Não há objeto \"{alvo}\""));
-        return;
-    };
-    let scripts = objeto.6.map_or_else(Vec::new, |s| s.0.clone());
-    let tem = |arquivo: &&String| {
-        std::fs::read_to_string(estado.projeto.raiz.join(arquivo))
-            .is_ok_and(|t| t.contains(&format!("fn {funcao}(")))
-    };
-    let arquivo = match scripts.iter().find(tem).or(scripts.first()) {
-        Some(arquivo) => arquivo.clone(),
-        None if parametros.is_none() => return,
-        None => {
-            let nome = format!(
-                "scripts/{}.rhai",
-                alvo.to_lowercase().replace(['/', '\\', ' '], "_")
-            );
-            let caminho = estado.projeto.raiz.join(&nome);
-            // Um arquivo que já existe é aproveitado, nunca apagado.
-            if !caminho.exists() {
-                let pasta = estado.projeto.raiz.join("scripts");
-                if let Err(erro) = std::fs::create_dir_all(pasta)
-                    .and_then(|()| std::fs::write(&caminho, ""))
-                    .inspect(|()| crate::vigia::anotar(&caminho))
+    egui::Panel::bottom("status")
+        .frame(
+            egui::Frame::new()
+                .fill(tema::paleta().janela)
+                .inner_margin(egui::Margin::symmetric(10, 3)),
+        )
+        .show_separator_line(true)
+        .show(tela, |ui| {
+            let cores = tema::paleta();
+            let qtd_sel = estado.selecionado.todos().len();
+            let ultima = estado.console.0.last().map(String::as_str);
+            ui.horizontal(|ui| {
+                ui.set_min_height(18.0);
+                // Última mensagem do Console à esquerda (clique abre o Console).
+                let (cor_ponto, texto_msg) = match ultima {
+                    Some(msg) if msg.starts_with("Erro") => (cores.erro, msg),
+                    Some(msg) if msg.starts_with("Aviso") || msg.starts_with("MCP") => {
+                        (cores.destaque, msg)
+                    }
+                    Some(msg) => (cores.sucesso, msg),
+                    None => (cores.fraco, "Pronto"),
+                };
+                let (ponto, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                ui.painter().circle_filled(ponto.center(), 3.0, cor_ponto);
+                let lim_chars = 90;
+                let resumo = if texto_msg.chars().count() > lim_chars {
+                    let corte: String = texto_msg.chars().take(lim_chars).collect();
+                    format!("{corte}…")
+                } else {
+                    texto_msg.to_string()
+                };
+                let resp = ui.add(
+                    egui::Label::new(egui::RichText::new(resumo).size(11.5).color(cores.fraco))
+                        .sense(egui::Sense::click()),
+                );
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Clique para abrir o Console")
+                    .clicked()
                 {
-                    estado.console.escrever(format!("Erro: {erro}"));
-                    return;
+                    estado.layout.mostrar(Painel::Console);
                 }
-            }
-            commands
-                .entity(objeto.0)
-                .insert(UsaScripts(vec![nome.clone()]));
-            nome
-        }
-    };
-    let caminho = estado.projeto.raiz.join(arquivo);
-    match estado.codigo.ir_para_funcao(&caminho, funcao, parametros) {
-        Ok(()) => estado.layout.mostrar(Painel::Script),
-        Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
-    }
-}
 
-fn abrir_script(estado: &mut Estado, caminho: &std::path::Path) {
-    match estado.codigo.abrir(caminho) {
-        Ok(()) => estado.layout.mostrar(Painel::Script),
-        Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
-    }
-}
-
-fn salvar_scripts(estado: &mut Estado) {
-    if estado.codigo.salvar_tudo(&mut estado.console) {
-        estado.scripts.limpar();
-    }
-}
-
-/// Guarda as cópias de prefab que este salvamento alterou.
-fn perguntar(estado: &mut Estado, retrato: &Instantaneo, salvo: Option<&Cena>) {
-    let propagadas = &estado.mcp.propagadas;
-    *estado.perguntas = prefab::alteradas(&estado.projeto, &retrato.0, salvo, propagadas);
-}
-
-fn salve_antes(estado: &mut Estado) {
-    estado
-        .console
-        .escrever("Salve a cena atual antes de abrir outra.");
-    estado.layout.mostrar(Painel::Console);
+                // Indicadores técnicos à direita.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let modo_txt = if estado.config.modo_2d { "2D" } else { "3D" };
+                    tema::selo(ui, modo_txt, cores.selecao, cores.destaque);
+                    if estado.jogo.rodando() {
+                        ui.label(
+                            egui::RichText::new(format!("{:.0} FPS", estado.desempenho.fps))
+                                .monospace()
+                                .size(11.0)
+                                .color(cores.fraco),
+                        );
+                    }
+                    let contagem = match qtd_sel {
+                        0 => format!(
+                            "{total_objetos} {}",
+                            if total_objetos == 1 {
+                                "objeto"
+                            } else {
+                                "objetos"
+                            }
+                        ),
+                        1 => format!("{total_objetos} objetos · 1 selecionado"),
+                        n => format!("{total_objetos} objetos · {n} selecionados"),
+                    };
+                    ui.label(egui::RichText::new(contagem).size(11.5).color(cores.fraco));
+                    if alterada {
+                        ui.label(
+                            egui::RichText::new("● Não salvo")
+                                .size(11.5)
+                                .color(cores.destaque),
+                        );
+                    }
+                });
+            });
+        });
 }

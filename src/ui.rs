@@ -399,10 +399,10 @@ pub fn ancora_de(tipo: &Tipo) -> Option<Ancora> {
     }
 }
 
-fn controle_de<'a>(
+fn controle_de(
     elemento: &Elemento,
     tamanho: (f32, f32),
-    aparencia: &'a Aparencia,
+    aparencia: &Aparencia,
     fator: f32,
     contexto: &Contexto,
     peca: impl FnOnce(&Estado, Option<String>) -> Peca,

@@ -781,24 +781,42 @@ const AZUL_DA_AREA: Color = Color::srgba(0.25, 0.65, 1.0, 0.55);
 /// O cenário de que a área desenhada foi calculada.
 type Cenario = Vec<(Entity, Transform, Tipo, Fisica)>;
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct EstadoNavegacao<'w, 's> {
+    aba: Res<'w, Aba>,
+    jogo: Res<'w, Jogo>,
+    preferencias: Res<'w, Preferencias>,
+    selecionado: Res<'w, Selecionado>,
+    scripts: Res<'w, Scripts>,
+    config: Res<'w, ConfigDoProjeto>,
+    objetos: navegacao::Objetos<'w, 's>,
+    malhas: Malhas<'w, 's>,
+    agentes: Res<'w, Agentes>,
+    relevos: Res<'w, Relevos>,
+    plantios: Res<'w, Plantios>,
+}
+
 /// A área navegável na aba Cena (Janela > Área navegável) e, no Play, o
 /// caminho que o selecionado pediu.
 pub fn desenhar_navegacao(
     mut gizmos: Gizmos,
-    aba: Res<Aba>,
-    jogo: Res<Jogo>,
-    preferencias: Res<Preferencias>,
-    selecionado: Res<Selecionado>,
-    scripts: Res<Scripts>,
-    config: Res<ConfigDoProjeto>,
-    objetos: navegacao::Objetos,
-    malhas: Malhas,
-    agentes: Res<Agentes>,
-    relevos: Res<Relevos>,
-    plantios: Res<Plantios>,
+    nav: EstadoNavegacao,
     mut feita: Local<Option<(Cenario, Mapa)>>,
     mut versoes: Local<(u64, u64)>,
 ) {
+    let EstadoNavegacao {
+        aba,
+        jogo,
+        preferencias,
+        selecionado,
+        scripts,
+        config,
+        objetos,
+        malhas,
+        agentes,
+        relevos,
+        plantios,
+    } = nav;
     // Um relevo ou uma vegetação pintados mudam a área sem mudar a cena.
     let agora = (relevos.ultima_versao(), plantios.ultima_versao());
     if std::mem::replace(&mut *versoes, agora) != agora {
@@ -842,12 +860,25 @@ pub fn desenhar_navegacao(
     }
 }
 
+type ObjetoDaLigacao<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Name,
+        &'static Transform,
+        &'static Tipo,
+        Option<&'static Nav>,
+    ),
+    With<NaCena>,
+>;
+
 /// Área com custo, salto, patrulha e alcance do som 3D do que está selecionado.
 pub fn desenhar_ligacoes(
     mut gizmos: Gizmos<Frente>,
     aba: Res<Aba>,
     selecionado: Res<Selecionado>,
-    objetos: Query<(Entity, &Name, &Transform, &Tipo, Option<&Nav>), With<NaCena>>,
+    objetos: ObjetoDaLigacao,
     sons: Query<(Entity, &Transform, &Audio), With<NaCena>>,
 ) {
     if *aba != Aba::Cena {

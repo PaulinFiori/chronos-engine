@@ -166,7 +166,7 @@ mod testes {
     use super::*;
 
     struct Fixa {
-        amostras: std::vec::IntoIter<Sample>,
+        amostras: std::iter::Copied<std::slice::Iter<'static, Sample>>,
         canais: u16,
     }
 
@@ -199,7 +199,7 @@ mod testes {
         espacial: bool,
     ) -> Leitor<Fixa> {
         let abrir = move || Fixa {
-            amostras: amostras.to_vec().into_iter(),
+            amostras: amostras.iter().copied(),
             canais,
         };
         Leitor::novo(abrir, controles.clone(), espacial)

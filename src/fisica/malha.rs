@@ -143,5 +143,5 @@ pub fn juntar(tudo: &mut Triangulos, malha: &Mesh, onde: Affine3A) {
         None => (base..base + posicoes.len() as u32).collect(),
     };
     tudo.indices
-        .extend(indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+        .extend(indices.as_chunks::<3>().0.iter().copied());
 }

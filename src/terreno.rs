@@ -111,7 +111,12 @@ impl Relevo {
         if !self.pesos.is_empty() && self.pesos.len() != total {
             return Err(format!("são {total} pesos, ou nenhum"));
         }
-        if self.camadas.len() > CAMADAS || self.camadas.iter().any(|c| !(c.metros > 0.0)) {
+        if self.camadas.len() > CAMADAS
+            || self
+                .camadas
+                .iter()
+                .any(|c| c.metros.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater))
+        {
             return Err("são até 4 camadas, com `metros` maior que zero".into());
         }
         Ok(())
@@ -338,11 +343,7 @@ impl Relevo {
     pub fn triangulos(&self) -> Triangulos {
         Triangulos {
             vertices: self.vertices().map(|(x, z)| self.ponto(x, z)).collect(),
-            indices: self
-                .indices()
-                .chunks_exact(3)
-                .map(|t| [t[0], t[1], t[2]])
-                .collect(),
+            indices: self.indices().as_chunks::<3>().0.to_vec(),
         }
     }
 

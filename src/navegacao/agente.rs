@@ -317,10 +317,10 @@ pub fn mover(
         if nav.obstaculo && ligado {
             extras
                 .obstaculos
-                .extend(obstaculos(tipo, &transform, fisica));
+                .extend(obstaculos(tipo, transform, fisica));
         }
         if let Some(custo) = nav.area {
-            extras.areas.push((area_de(tipo, &transform), custo));
+            extras.areas.push((area_de(tipo, transform), custo));
         }
     }
     for (_, _, nome, _, _, _, nav) in &objetos {

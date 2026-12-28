@@ -74,13 +74,13 @@ pub fn seguir_pais(mut objetos: Query<(Entity, &NaCena, &mut Transform, Option<&
         else {
             continue;
         };
-        if let Some(antes) = ligacao.visto {
-            if antes.translation != pai.translation || antes.rotation != pai.rotation {
-                let giro = pai.rotation * antes.rotation.inverse();
-                transform.translation =
-                    pai.translation + giro * (transform.translation - antes.translation);
-                transform.rotation = (giro * transform.rotation).normalize();
-            }
+        if let Some(antes) = ligacao.visto
+            && (antes.translation != pai.translation || antes.rotation != pai.rotation)
+        {
+            let giro = pai.rotation * antes.rotation.inverse();
+            transform.translation =
+                pai.translation + giro * (transform.translation - antes.translation);
+            transform.rotation = (giro * transform.rotation).normalize();
         }
         ligacao.visto = Some(pai);
     }

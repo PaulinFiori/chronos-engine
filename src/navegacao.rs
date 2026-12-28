@@ -248,17 +248,28 @@ fn da_forma(parte: &mut Triangulos, colisor: &Colisor, escala: Vec3, tipo: &Tipo
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct DadosPreparacao<'w, 's> {
+    jogo: Res<'w, Jogo>,
+    scripts: ResMut<'w, Scripts>,
+    objetos: Objetos<'w, 's>,
+    malhas: Malhas<'w, 's>,
+    config: Option<Res<'w, ConfigDoProjeto>>,
+    atual: ResMut<'w, MapaAtual>,
+    trechos: Option<Res<'w, Trechos>>,
+}
+
 /// Entrega o cenário aos scripts no começo do Play e a cada troca de cena.
-fn preparar(
-    jogo: Res<Jogo>,
-    mut scripts: ResMut<Scripts>,
-    objetos: Objetos,
-    malhas: Malhas,
-    config: Option<Res<ConfigDoProjeto>>,
-    mut atual: ResMut<MapaAtual>,
-    trechos: Option<Res<Trechos>>,
-    mut feito: Local<Option<(u32, u32)>>,
-) {
+fn preparar(dados: DadosPreparacao, mut feito: Local<Option<(u32, u32)>>) {
+    let DadosPreparacao {
+        jogo,
+        mut scripts,
+        objetos,
+        malhas,
+        config,
+        mut atual,
+        trechos,
+    } = dados;
     if !jogo.rodando() {
         *feito = None;
         return;

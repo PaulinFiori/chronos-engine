@@ -37,11 +37,15 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/main.rs` | Executável desktop e ponto de entrada Web (`iniciar_jogo`) |
 | `src/lib.rs` | Monta o app (desktop, Web e Android `#[bevy_main]`) e captura de tela automática |
 | `src/inicio.rs` | Argumentos da linha de comando e instalação do editor |
-| `hub/src/main.rs` | Chronos Hub: telas Projetos e Editores (usa o `tema.rs` do editor) |
+| `crates/chronos_ui/src/tema.rs` | Temas claro e escuro (`Paleta`), fontes, cartões, modais, barra sem moldura e `BordaDaJanela::octante()` (compartilhado entre Editor e Hub) |
+| `crates/chronos_ui/src/seletor.rs` | Campo de caminho com o seletor de arquivos do sistema (compartilhado entre Editor e Hub) |
+| `hub/src/main.rs` | Chronos Hub: telas Projetos e Editores (usa `chronos_ui`) |
 | `hub/src/dados.rs` | Listas do Hub e chamadas ao editor, sem interface |
 | `hub/src/baixar.rs` | Índice de versões, download, SHA-256 e instalação, sem interface |
 | `hub/src/versoes.rs` | Tela "Baixar versões", na aba Editores |
-| `src/cena.rs` | Formato da cena (`Objeto`, `Tipo`), ler, gravar, restaurar; cria malha, material e modelo a partir dos componentes |
+| `src/cena/mod.rs` | `CenaPlugin`, carregamento/gravação, criação/restauração e captura da cena |
+| `src/cena/formato.rs` | Formato RON da cena (`Cena`, `Objeto`, `Tipo`), leitura, validação e serialização |
+| `src/cena/montar.rs` | Criação de malhas, materiais PBR, shaders, luzes e modelos glTF a partir da cena |
 | `src/ui.rs` | Interface do jogo (Canvas e elementos) montada em `bevy_ui` |
 | `src/ui/elementos.rs` | `Aparencia`, `Opcao`, `Direcao` e `Alinhamento` dos elementos |
 | `src/ui/interacao.rs` | `Menus`: foco, mouse, teclado, controle e captura de tecla |
@@ -77,10 +81,16 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/animacao/raiz.rs` | Movimento da raiz, lido do glTF |
 | `src/config.rs` | Configurações do projeto e preferências do editor |
 | `src/arquivos.rs` | Leitura unificada de `assets/` (disco no desktop, `assets.pak` `CPAK` na Web e Android) |
-| `src/exportar.rs` | Build do jogo (nativo, Windows via `cargo-xwin`/modelo `.exe`, Web via `wasm32`/`wasm-bindgen`/modelo Web, Android APK via `cargo-ndk` + Android SDK/modelo `.so`) e `EstadoDoBuild` |
+| `src/exportar/mod.rs` | Build do jogo (`Plataforma`, `EstadoDoBuild`, despacho e validação) |
+| `src/exportar/windows.rs` | Validação de modelo `.exe`, resolução de executável e build nativo ou cruzado (`cargo-xwin`) |
+| `src/exportar/web.rs` | Exportação Web (`wasm32-unknown-unknown`, `wasm-bindgen`, `index.html` e `assets.pak`) |
+| `src/exportar/android.rs` | Exportação Android (APK ARM64 via `cargo-ndk` + Android SDK, sem Gradle) |
+| `src/exportar/empacotar.rs` | Cópia de assets e empacotamento genérico dos builds desktop |
 | `src/acoes.rs` | Ações prontas dos eventos e a visibilidade dos objetos |
 | `src/jogo.rs` | Play, pausa, velocidade do tempo e scripts em 60 Hz |
-| `src/scripts.rs` | Motor Rhai, o que os scripts enxergam, timers e gravação do depurador |
+| `src/scripts/mod.rs` | Motor Rhai (`Scripts`), execução, hot-reload e ponto de entrada do depurador |
+| `src/scripts/entrada.rs` | Entrada (`Comandos`, `Entrada`), estado do objeto (`DoObjeto`), pedidos (`Pedido`) e globais |
+| `src/scripts/api.rs` | Registro da API Rhai (`obj`, `jogo`, declarações de variáveis e depurador) |
 | `src/logica.rs` | `Logica`: variáveis do Inspetor, grupos e ligações de eventos |
 | `src/entrada.rs` | Teclas, mouse, controle, zona morta e o mapa de entrada |
 | `src/vibracao.rs` | Vibração pedida pelos scripts; para na pausa e no Parar |
@@ -107,11 +117,16 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/mcp/escrita.rs` | Ferramentas que alteram: permissão, recusas, validação e desfazer |
 | `src/mcp/play.rs` | `jogar`, `pausar`, `avancar` e `parar` |
 | `src/mcp/arquivos.rs` | Leitura e escrita presas à pasta `assets/` |
-| `src/editor/mod.rs` | Conteúdo dos painéis, atalhos e comandos |
+| `src/editor/mod.rs` | Painéis encaixáveis, atalhos, barra de status e integração do editor |
+| `src/editor/comandos.rs` | Despacho de menus, janelas, comandos, MCP, abertura/salvamento de scripts e saída |
 | `src/editor/paineis.rs` | Painéis encaixáveis: arranjo inicial, abrir, fechar e gravar |
 | `src/editor/menu.rs` | Barra de menus: desenha e devolve um `Pedido` |
-| `src/editor/janelas.rs` | Janelas dos menus (abrir, salvar como, importar, ajuda) |
-| `src/editor/seletor.rs` | Campo de caminho com o seletor do sistema (Editor e Hub) |
+| `src/editor/janelas/mod.rs` | Despacho e tipos dos modais (`Janela`, `Resposta`) e helpers compartilhados |
+| `src/editor/janelas/dialogos.rs` | Modais de projeto, cena, importar, confirmação de saída, sobre e conflito de disco/prefab |
+| `src/editor/janelas/config.rs` | Modais de Preferências do editor e Configurações do projeto (mixer, entrada, eventos) |
+| `src/editor/janelas/build.rs` | Modal de Build do jogo (plataformas e modelos opcionais) |
+| `src/editor/janelas/mcp.rs` | Modal de configuração do servidor MCP (Acesso para IAs) |
+| `src/editor/janelas/doc.rs` | Modais de Documentação rápida e API dos scripts |
 | `src/editor/barra.rs` | Barra de cima, ícones e destaque do Play |
 | `src/editor/hierarquia.rs` | Lista de objetos; criar, duplicar, excluir |
 | `src/editor/inspetor.rs` | Propriedades do objeto selecionado |
@@ -131,9 +146,11 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/selecao.rs` | `Selecionado` (vários; o último é o principal) |
 | `src/editor/inspetor_logica.rs` | Variáveis dos scripts e grupos, no Inspetor |
 | `src/editor/eventos.rs` | Aba Eventos: ligar eventos a ações ou funções |
-| `src/editor/script.rs` | Painel Script: editor de código, busca, substituir e depurador |
+| `src/editor/script/mod.rs` | Painel Script: abas, edição, autocompletar, dobras, marcadores e depurador |
+| `src/editor/script/busca.rs` | Busca e substituição em todos os arquivos de script do projeto |
+| `src/editor/script/texto.rs` | Funções puras de texto, cursor, seleção, atalhos e operações por linha |
 | `src/editor/completar.rs` | Sugestões do autocompletar |
-| `src/editor/ajuda.rs` | F1: trechos da API sobre a função sob o cursor |
+| `src/editor/ajuda.rs` | F1 e visualização formatada da API dos scripts (seções, Markdown e Rhai) |
 | `src/editor/dobras.rs` | Blocos entre chaves e o texto diagramado com eles dobrados |
 | `src/editor/realce.rs` | Cores do código Rhai |
 | `src/editor/externo.rs` | Abre scripts no editor externo, como alternativa |
@@ -143,8 +160,7 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/desempenho.rs` | Painel Desempenho: gráfico de quadros, FPS, scripts, contagens, memória e CSV |
 | `src/editor/extensoes.rs` | Extensões do editor em `assets/extensoes/*.rhai`, menu e execução com desfazer |
 | `src/editor/historico.rs` | Desfazer e refazer, da cena e dos arquivos mudados pela IA |
-| `src/editor/tema.rs` | Temas claro e escuro (`Paleta`), fontes, cartões e botões segmentados |
-| `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas no editor |
+| `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas em `chronos_ui` |
 
 ## Dados
 
@@ -237,7 +253,7 @@ público).
 ### Publicar uma versão
 
 `.github/workflows/versao.yml` testa e empacota para Linux e Windows. Mude a
-`version` em `Cargo.toml` e `hub/Cargo.toml`, faça o commit e envie a etiqueta:
+`version` em `Cargo.toml`, `hub/Cargo.toml` e `crates/chronos_ui/Cargo.toml`, faça o commit e envie a etiqueta:
 
 ```sh
 git tag v0.2.0
@@ -854,380 +870,310 @@ Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
 
 ## API dos scripts
 
+### Ciclo de vida e objeto
+
+Os scripts usam **Rhai**. Cada objeto pode ter vários scripts, executados na ordem da lista do Inspetor.
+
 ```rhai
-fn atualizar(obj, dt, jogo) {   // `atualizar(obj, dt)` também vale
-    obj                          // sempre devolva o obj
+fn ao_iniciar(obj) { obj }         // roda uma vez, antes do primeiro atualizar
+fn atualizar(obj, dt, jogo) {      // atualizar(obj, dt) também vale
+    obj                            // sempre devolva o obj
 }
+fn ao_destruir(obj) { obj }        // roda quando o objeto é destruído
 ```
 
-- `obj`: `x`, `y`, `z`, `rot_x`, `rot_y`, `rot_z` (graus, ordem YXZ).
-- `dt`: tempo do mundo, já multiplicado pela escala do tempo.
-- Os mapas de `jogo` (`tecla`, `mouse`, `objetos`, `controle`, `acao`…) são só
-  de leitura; para guardar valores use `obj` ou `jogo.global`.
-- `obj.colisor_ligado = false`: tira os colisores do objeto da física (`true`
-  devolve); dura até o Parar.
-- `obj.tocar_som = true` e `obj.parar_som = true`: a Fonte de áudio do objeto
-  (não precisa ter física). O som não muda com a escala do tempo. Mais em "Som",
-  abaixo.
-- `travar_mouse(true)`: prende e esconde o cursor, como na Unity, para
-  `jogo.mouse.dx/dy` girar a câmera sem sair da janela; `travar_mouse(false)`
-  solta. No editor só vale no Play, na aba Jogo. **Esc** solta, e um clique no
-  jogo prende de novo (esse clique não chega ao script). Também solta ao pausar,
-  parar, num ponto de parada ou quando a janela perde o foco. Preso, os painéis
-  não recebem cliques e `jogo.mouse.x/y` é o centro da vista. No build é igual.
-  Pode ser chamado a cada quadro: não desfaz o Esc da pessoa.
-- `escala_do_tempo(0.3)`: câmera lenta (0.05 a 5; volta a 1 a cada Play).
-  `jogo.escala` lê o valor atual.
-- `jogo.dt_real`: tempo real (use no que não deve desacelerar, como o jogador).
-- `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto):
-  as letras, `0` a `9`, `espaco shift ctrl alt enter tab esc cima baixo
-  esquerda direita` (os números em `jogo.tecla["1"]`).
-- `jogo.mouse`: `x`, `y` (na vista do jogo), `dx`, `dy`, `rolagem`, `esquerdo`,
-  `direito`, `meio`.
-- `jogo.toques`: lista dos toques ativos ou recém-soltos na tela (celular /
-  touchscreen), cada um com `id`, `x`, `y` (em pixels na vista), `nx`, `ny`
-  (normalizados de 0 a 1 na tela), `dx`, `dy`, `comecou` e `terminou`. Toques
-  também acionam botões, barras e listas dos menus.
-- `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` e
-  `jogo.soltou_acao.pular`: ações do mapa de entrada (Arquivo > Configurações do
-  projeto). Valem no teclado, no mouse e no controle.
-- `jogo.valor.frente`: de 0 a 1, o quanto a ação está acionada (tecla ou botão
-  vale 1; gatilho e analógico, o quanto foram). Para andar nos dois:
-  `let x = jogo.valor.direita - jogo.valor.esquerda;`
-- `jogo.controle`: `conectado`; `lx ly rx ry` (-1 a 1, Y para cima, já sem a
-  zona morta); `lt rt` (0 a 1); e, segurados, `a b x y lb rb ls rs start select
-  cima baixo esquerda direita`. A câmera soma `jogo.controle.rx * jogo.dt_real`
-  ao que o mouse moveu.
-- O que se põe em `obj` dura até o Parar: `obj.vida = 100`. Vale para todos os
-  scripts do objeto. Variáveis soltas (`let`) somem no fim da função.
-- `jogo.objetos["Nome"].x` (também `y`, `z`): posições no início do quadro.
-- Um objeto pode ter vários scripts; rodam na ordem da lista.
+- **Transform de `obj`**: `x`, `y`, `z` (posição) e `rot_x`, `rot_y`, `rot_z` (rotação em graus, ordem YXZ).
+- **Estado do objeto**: campos atribuídos em `obj` (ex.: `obj.vida = 100`) persistem até o **Parar** e são compartilhados entre os scripts do mesmo objeto. Variáveis locais (`let`) somem ao fim da função.
+- **Tempo**: `dt` é o delta do mundo já multiplicado pela escala do tempo; `jogo.dt_real` é o tempo real (ideal para câmera e controles que não devem desacelerar).
+- **Câmera lenta e desempenho**: `escala_do_tempo(0.3)` ajusta a velocidade do mundo (0.05 a 5; volta a 1 em cada Play); `jogo.escala` lê o valor atual; `jogo.fps` informa os quadros por segundo.
+- **Mapas somente leitura**: `jogo.tecla`, `jogo.mouse`, `jogo.objetos`, `jogo.controle`, `jogo.acao` e outros mapas de `jogo` não podem ser alterados. Para guardar dados, use `obj` ou `jogo.global`.
+- **Outros objetos**: `jogo.objetos["Nome"].x` (também `y` e `z`) lê a posição no início do quadro.
 
-Interface, em `obj` de uma Imagem ou um Texto (dura até o Parar):
-`obj.texto = "Vida " + obj.vida`, `obj.preenchimento = 0.5` (0 a 1, barra da
-Imagem), `obj.visivel = false` (vale para o que está dentro) e
-`obj.cor = [255, 0, 0]`. `obj.x/y` movem em pixels. `obj.cor` também pinta um
-objeto 3D (no Play).
+### Variáveis do Inspetor
 
-Física, também em `obj`: `vx vy vz` (ler ou definir), `forca_x/y/z`,
-`impulso_x/y/z`, `torque_x/y/z` (valem só no quadro), `no_chao` (personagem) e
-`teleportar = true` (mover o personagem sem colidir). No Character Controller,
-mudar `x/y/z` anda com colisão e `vy` pula.
+Declare `fn variaveis()` para expor campos editáveis no Inspetor. Cada chave vira um campo `obj.<nome>` no Play.
 
 ```rhai
-fn ao_colidir(obj, outro, jogo) { obj }   // `jogo` é opcional
-// também: ao_continuar_colisao, ao_sair_colisao,
-// ao_entrar_gatilho, ao_ficar_gatilho, ao_sair_gatilho
-
-let t = raio(x, y, z, dx, dy, dz, alcance);  // () ou t.nome, t.distancia, t.x, t.nx...
-```
-
-### Início e variáveis do Inspetor
-
-```rhai
-// Cada uma vira um campo no Inspetor e um `obj.nome` no Play.
 fn variaveis() {
     #{
-        passo: 2.0,                          // número, texto ou verdadeiro/falso
-        vida: faixa(100, 0, 100),            // barra: valor, mínimo, máximo
+        passo: 2.0,                         // número, texto ou verdadeiro/falso
+        vida: faixa(100, 0, 100),           // barra: (valor, mínimo, máximo)
         modo: opcoes("parado", ["parado", "seguindo"]),
         tinta: cor(200, 120, 40),
-        alvo: objeto("Jogador"),             // lista dos objetos da cena
-        bala: arquivo("prefabs/bala.ron"),
+        alvo: objeto("Jogador"),            // seletor de objetos da cena
+        bala: arquivo("prefabs/bala.ron"),  // seletor de arquivos do projeto
     }
 }
+```
 
-fn ao_iniciar(obj) { obj }   // uma vez, antes do primeiro `atualizar`
-fn ao_destruir(obj) { obj }  // quando o objeto é destruído
+### Entrada (teclado, mouse, toque e ações)
+
+- **Ações do mapa de entrada** (`Arquivo > Configurações do projeto`): valem para teclado, mouse e controle. Use `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` (quadro do aperto), `jogo.soltou_acao.pular` (quadro da soltura) e `jogo.valor.frente` (0 a 1; teclas valem 1, analógicos e gatilhos são graduais).
+- **Teclado direto**: `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto). Aceita letras, `0` a `9` (em `jogo.tecla["1"]`), `espaco`, `shift`, `ctrl`, `alt`, `enter`, `tab`, `esc`, `cima`, `baixo`, `esquerda` e `direita`.
+- **Mouse**: `jogo.mouse` traz `x`, `y` (na vista do jogo), `dx`, `dy` (movimento do quadro), `rolagem`, `esquerdo`, `direito` e `meio`.
+- **Cursor preso**: `travar_mouse(true)` prende e esconde o cursor para `jogo.mouse.dx/dy` girar a câmera sem sair da janela (`travar_mouse(false)` solta). No editor vale só no Play da aba Jogo. **Esc** solta, e um clique no jogo prende novamente (esse clique não chega ao script). Também solta ao pausar, parar, num ponto de parada ou ao perder foco. Preso, os painéis não recebem cliques e `jogo.mouse.x/y` aponta o centro da vista. Pode ser chamado todo quadro sem desfazer o Esc.
+- **Toque (celular/touchscreen)**: `jogo.toques` lista os toques ativos ou recém-soltos com `id`, `x`, `y` (pixels), `nx`, `ny` (normalizados de 0 a 1), `dx`, `dy`, `comecou` e `terminou`. Toques também acionam botões, barras e listas dos menus.
+
+```rhai
+let mover_x = jogo.valor.direita - jogo.valor.esquerda;
+if jogo.apertou_acao.pular {
+    // pula no quadro do aperto
+}
 ```
 
 ### Controle, jogadores e vibração
 
+`jogo.controle` combina todos os controles conectados. Cada item de `jogo.controles` (índices `0` a `3`) isola um controle com `acao`, `apertou_acao`, `soltou_acao` e `valor`. No Inspetor, **Jogador > Controle** vincula o objeto a um jogador específico (o jogador 1 também recebe teclado e mouse). A vibração para automaticamente na pausa e no Parar.
+
 ```rhai
-jogo.controle.a                     // segurado; também `apertou.a` e `soltou.a`
-jogo.controle.apertou.guia          // botão central; `c`, `z`, `extra1`..`extra16`
-jogo.controle.nomes.a               // como está escrito no controle ("Cruz (baixo)")
+jogo.controle.conectado             // true quando há controle ativo
+jogo.controle.lx; jogo.controle.ly  // -1 a 1 (Y para cima, sem zona morta)
+jogo.controle.rx; jogo.controle.ry  // analógico direito (-1 a 1)
+jogo.controle.lt; jogo.controle.rt  // gatilhos (0 a 1)
+jogo.controle.a                     // segurado; também apertou.a e soltou.a
+// botões: a b x y lb rb ls rs start select cima baixo esquerda direita
+jogo.controle.apertou.guia          // também c, z e extra1..extra16
+jogo.controle.nomes.a               // rótulo físico (ex.: "Cruz (baixo)")
 jogo.controle.tipo                  // "xbox", "playstation" ou "nintendo"
-jogo.controles[1].acao.pular        // o jogador 2 (o índice começa em 0)
-vibrar(0.7, 0.3);                   // força de 0 a 1 e segundos
-vibrar_jogador(2, 1.0, 0.5);        // só o controle do jogador 2 (1 a 4)
+jogo.controles[1].acao.pular        // jogador 2 (índice começa em 0)
+vibrar(0.7, 0.3);                   // força (0 a 1) e duração em segundos
+vibrar_jogador(2, 1.0, 0.5);        // vibra só o jogador 2 (1 a 4)
 parar_vibracao();
 ```
 
-`jogo.controle` junta todos os controles. Cada um de `jogo.controles` (4) tem o
-mesmo que ele e `acao`, `apertou_acao`, `soltou_acao` e `valor`. No Inspetor,
-**Jogador > Controle** prende o objeto a um jogador: o `jogo.controle`, o
-`jogo.acao`, o `ao_apertar` e o `vibrar` dele passam a valer só para aquele. O
-jogador 1 tem também o teclado e o mouse. A vibração para na pausa e no Parar.
+### Física e colisões
 
-### Visual
-
-Durante o Play, por cima do que a câmera da cena tem; o Parar desfaz:
+Propriedades físicas em `obj`: `vx`, `vy`, `vz` (ler ou definir velocidade), `forca_x/y/z`, `impulso_x/y/z`, `torque_x/y/z` (valem só no quadro), `no_chao` (personagem), `teleportar = true` (move personagem sem colidir) e `obj.colisor_ligado = false` (desativa os colisores até o Parar; `true` reativa). No **Character Controller**, alterar `x/y/z` anda com colisão e `vy` controla o pulo.
 
 ```rhai
-neblina(5.0, 40.0);            // começa e cobre tudo, em metros
-densidade_da_neblina(0.05);    // ou por densidade
-cor_da_neblina(180, 190, 200);
-sem_neblina();
-exposicao(1.0);                // +1 dobra a luz
-saturacao(0.0);                // preto e branco
-brilho_do_ceu(0.3);
-giro_do_ceu(90.0);             // graus
-```
+fn ao_colidir(obj, outro, jogo) { obj }         // jogo é opcional
+// também: ao_continuar_colisao, ao_sair_colisao,
+//         ao_entrar_gatilho, ao_ficar_gatilho, ao_sair_gatilho
 
-Num objeto cujo material tem shader, `obj.parametro_1` a `obj.parametro_4`
-trocam os números que ele recebe, e `obj.cor` pinta.
-
-### Som
-
-Para a Fonte de áudio do objeto que tem o script:
-
-```rhai
-tocar_som_em(2.0);          // toca, subindo o volume em 2 s
-parar_som_em(2.0);          // some em 2 s
-volume_do_som(0.3);         // 0 a 2, por cima do volume da Fonte
-volume_do_som(0.3, 1.5);    // chegando lá em 1,5 s
-tom_do_som(1.5);            // 0.1 a 4; também aceita os segundos
-```
-
-O mixer do jogo vale para o grupo inteiro (`"musica"`, `"efeitos"`, `"voz"`),
-dura até o Parar e não muda as opções do jogador:
-
-```rhai
-volume_do_grupo("musica", 0.2);        // 0 a 1
-volume_do_grupo("musica", 1.0, 0.8);   // em 0,8 s
-```
-
-Sem script, a aba **Eventos** tem as ações "Tocar som aos poucos", "Parar som
-aos poucos", "Volume do som", "Tom do som" e "Volume do grupo".
-
-### Animação
-
-Para o objeto que tem o script, num Modelo 3D com animações:
-
-```rhai
-animar("andando");                  // pode chamar todo quadro: não recomeça
-animar("atacando", #{ transicao: 0.05, velocidade: 1.2, repetir: false });
-reiniciar_animacao("atacando");     // do começo (aceita as mesmas opções)
-parar_animacao();                   // fica na pose em que está
-obj.animacao_tempo_real = true;     // ignora a escala do tempo (dura até o Parar)
-animar_camada("tronco", "atacando"); // toca por cima, só nos ossos da camada
-parar_camada("tronco");             // a camada some aos poucos
-```
-
-`animar` aceita o nome de uma animação do modelo, de uma do editor
-(quadros-chave) ou de uma mistura. Camadas, misturas e transições se montam no
-painel **Animador** (menu Janela), sem script; um `animar` a cada quadro briga
-com as transições. Condições e misturas olham `velocidade`, `vertical`,
-`no_chao`, `acao:<nome>`, `apertou:<nome>` e as variáveis do objeto. Animação do
-editor com cor muda `obj.cor`.
-
-`obj.animacao` (nome, `""` se parada) e `obj.quadro_da_animacao` são só para ler
-e mostram o que valia no começo da função.
-
-```rhai
-fn ao_animacao(obj, evento, jogo) { obj }          // "golpe" e "golpe:fim"
-fn ao_terminar_animacao(obj, nome, jogo) { obj }   // só as que não repetem
-```
-
-Os eventos também aparecem na aba **Eventos**, para ligar a outros objetos.
-
-### Partículas
-
-Para o objeto que tem o script e o componente Partículas:
-
-```rhai
-obj.emitindo = true;        // liga e desliga a emissão contínua (dura até o Parar)
-rajada();                   // a quantidade do componente
-rajada(30);
-rajada_de("fumaca");         // só o emissor com esse nome (aceita a quantidade)
-rajada_ate(x, y, z);        // voam até o ponto e somem (o traçante)
-rajada_ate(x, y, z, 3);
-```
-
-Uma faísca em qualquer lugar é um prefab com "Rajada ao iniciar" e "Destruir ao
-acabar": `criar("prefabs/faisca.ron", x, y, z)`.
-
-### Navegação
-
-```rhai
-let c = caminho(obj.x, obj.y, obj.z, alvo.x, alvo.y, alvo.z);   // ou ()
-if c != () {
-    let proximo = c.pontos[0];   // #{x, y, z}: ande até ali (só x e z)
-    c.distancia                  // comprimento do caminho inteiro
+let hit = raio(x, y, z, dx, dy, dz, alcance);
+if hit != () {
+    // hit.nome, hit.distancia, hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz
 }
 ```
 
-Contorna o cenário parado, sobe escadas e rampas e devolve `()` sem passagem.
-Só consulta: quem anda é o script (num Character Controller, mudando `x` e `z`).
-As alturas são as do meio do corpo, como `obj.y`.
+### Interface e menus
 
-### Agentes
+Em elementos de UI (`Imagem`, `Texto`, `Botao`, `Barra`, `Marcacao`, `Lista`), as alterações duram até o Parar:
 
-Para o objeto que tem o script e o componente Navegação com agente:
-
-```rhai
-ir_ate("Jogador");          // segue o objeto
-ir_para(x, y, z);           // como `obj.x/y/z`, no meio do corpo
-patrulhar();                // os pontos do Inspetor
-parar_de_andar();
-obj.velocidade_do_agente = 6.0;   // dura até o Parar
-if obj.chegou { }                 // no destino (ou num ponto da patrulha)
-fn ao_chegar(obj) { obj }         // também é um evento da aba Eventos
-```
-
-Sem script, a aba **Eventos** tem as ações "Andar até", "Patrulhar" e "Parar de
-andar".
-
-### Trechos
+- **Aparência**: `obj.texto = "Vida " + obj.vida`, `obj.preenchimento = 0.5` (0 a 1, barra da `Imagem`), `obj.visivel = false` (esconde também filhos e objetos 3D; a colisão continua) e `obj.cor = [255, 0, 0]` (também pinta objetos 3D no Play).
+- **Posição**: `obj.x` e `obj.y` movem elementos de UI em pixels.
+- **Estado dos controles**: `obj.valor = 0.5` (`Barra`), `obj.marcada = true` (`Marcacao`), `obj.escolhida = 2` (`Lista`, começa em 0) e `obj.ativo = false` (desativa interação).
 
 ```rhai
-carregar_trecho("Vila");      // entra mesmo longe (nome do objeto Trecho)
-descarregar_trecho("Vila");   // sai mesmo perto; vale até o Parar
-```
+fn ao_clicar(obj) { obj }           // Botão, Caixa de marcar e Lista
+fn ao_mudar(obj, valor) { obj }     // Barra, Caixa de marcar e Lista
 
-A altura do terreno num ponto sai do `raio()` para baixo.
-
-### Jogos 2D (sprites, mapas de blocos e câmera)
-
-Em um `Sprite` (duram até o Parar): `obj.espelhar_x`, `obj.espelhar_y`,
-`obj.quadro` (da folha, quando não há animação de folha tocando), `obj.camada`,
-`obj.ordem`, `obj.opacidade` (0 a 1) e `obj.cor` (`[r, g, b]`). As animações de
-folha de sprites usam o mesmo `animar()`, `reiniciar_animacao()` e
-`parar_animacao()`.
-
-```rhai
-let t = raio_2d(obj.x, obj.y, 1.0, 0.0, 10.0);   // () ou t.nome, t.distancia, t.x, t.y, t.nx, t.ny
-let b = bloco_em("Mapa", obj.x, obj.y - 1.0);    // 0 se vazio ou fora
-mudar_bloco("Mapa", obj.x, obj.y - 1.0, 0);      // temporário (volta no Parar); atualiza malha e colisor
-camera_2d(12.0);                                 // altura visível da câmera ortográfica (volta no Parar)
-```
-
-### Tradução e idiomas
-
-Arquivos em `assets/idiomas/<codigo>.ron` (`(nome: "Português", textos: { "chave": "Texto" })`). Na interface (`Texto`, `Botao`, `Marcacao`, `Lista` e texto da tela de carregamento), escrever `@chave` traduz automaticamente conforme o idioma ativo (com fallback para `idioma_padrao`). Uma `Lista` ligada à opção `Idioma` permite ao jogador trocar de idioma sem script.
-
-```rhai
-traduzir("menu.jogar");                          // devolve o texto no idioma atual (ou padrão, ou a chave)
-traduzir_com("hud.pontos", [150, 300]);          // substitui {0}, {1}, ... na tradução
-idioma("en");                                    // troca o idioma e grava nas opções do jogador
-jogo.idioma;                                     // código do idioma atual (ex.: "pt-BR")
-jogo.idiomas;                                    // lista de códigos disponíveis (ex.: ["en", "pt-BR"])
-jogo.fps;                                        // quadros por segundo atuais (medidor de desempenho)
-```
-
-### Eventos
-
-Ligue na aba **Eventos** (dois cliques no evento) ou por script. A função que
-recebe leva quem emitiu, os argumentos da ligação e o valor do `emitir`:
-
-```rhai
-emitir("abriu");            // ou emitir("dano", 10)
-ligar("Porta", "abriu", "Luz", "acender");
-desligar("Porta", "abriu", "Luz", "acender");
-fn acender(obj, outro, jogo) { obj }   // `jogo` é opcional
-```
-
-Sem script, a aba **Eventos** liga um evento a uma **ação pronta**: tocar e
-parar som (também aos
-poucos), mudar volume e tom, o mixer, animar, soltar partículas, ligar a emissão, criar um prefab,
-destruir, mostrar, esconder, trocar de cena, emitir outro evento e vibrar. Um
-evento aceita várias, cada uma com um atraso (tempo do mundo). Os eventos
-próprios se declaram em **+ Evento próprio** ou nas Configurações do projeto e
-se escolhem em listas. `obj.visivel = false` também esconde objetos 3D (e o que
-está dentro); a colisão continua.
-
-A engine emite sozinha `ao_iniciar`, `ao_destruir`, as colisões e gatilhos,
-`ao_apertar:<ação>`, `ao_terminar_som`, `ao_terminar_animacao` e os eventos
-marcados nas animações.
-
-`fn ao_terminar_som(obj)` roda quando o som da Fonte de áudio do objeto chega ao
-fim. Não roda se o som foi parado com `parar_som` (nem se ele repete).
-
-### Trocar de cena
-
-```rhai
-trocar_cena("cenas/fase2.ron");   // acontece no fim do quadro
-```
-
-Timers e variáveis dos objetos são descartados, a escala do tempo continua, e a
-cena nova roda o `ao_iniciar`. Parar volta à cena que estava aberta no editor.
-Uma cena que não existe vira um erro no Console e o jogo segue.
-
-### Scripts globais
-
-Liste-os em Arquivo > Configurações do projeto. Não pertencem a um objeto, rodam
-antes dos scripts dos objetos e sobrevivem à troca de cena. Zeram a cada Play.
-O `obj` deles são os valores globais, sem posição:
-
-```rhai
-// scripts/placar.rhai, um script global
-fn variaveis() { #{ vida: 100, pontos: 0 } }
-fn ao_iniciar(obj) {}             // `ao_iniciar`, `atualizar(obj, dt, jogo)` e
-fn atualizar(obj, dt) {}          // timers; não precisam devolver o `obj`
-```
-
-Qualquer script lê e altera os mesmos valores por `jogo.global`:
-
-```rhai
-fn ao_colidir(obj, outro, jogo) { jogo.global.pontos += 1; obj }
-```
-
-### Menus, pausa e sair
-
-```rhai
-fn ao_clicar(obj) { obj }          // Botão, Caixa de marcar e Lista
-fn ao_mudar(obj, valor) { obj }    // Barra, Caixa de marcar e Lista
-obj.valor = 0.5;                   // Barra
-obj.marcada = true;                // Caixa de marcar
-obj.escolhida = 2;                 // Lista (começa em 0)
-obj.ativo = false;                 // desativa o elemento
-pausar_jogo(); continuar_jogo(); alternar_pausa();
+pausar_jogo();
+continuar_jogo();
+alternar_pausa();
 if jogo.pausado { }
 sair_do_jogo();
 ```
 
-`ao_clicar` e `ao_mudar` também são eventos da aba **Eventos**. Há ações prontas
-para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento,
-ativar e restaurar as opções.
+`ao_clicar` e `ao_mudar` também aparecem na aba **Eventos**, junto com ações prontas para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento e restaurar opções.
 
-### Salvar e opções
+### Jogos 2D (sprites, mapas e câmera)
+
+Em um `Sprite`, estas propriedades duram até o Parar: `obj.espelhar_x`, `obj.espelhar_y`, `obj.quadro` (índice da folha quando não há animação tocando), `obj.camada`, `obj.ordem`, `obj.opacidade` (0 a 1) e `obj.cor` (`[r, g, b]`). Animações de folha de sprites usam `animar()`, `reiniciar_animacao()` e `parar_animacao()`.
 
 ```rhai
-salvar_jogo();  carregar_jogo();  apagar_salvamento();   // o espaço atual
-salvar_jogo(2); carregar_jogo(2); apagar_salvamento(2);
-usar_espaco(2);                     // o atual começa em 1; ver `jogo.espaco`
-if existe_salvamento(2) { }
-salvar_valor("moedas", 10);         // vai para o disco com o `salvar_jogo`
-let m = ler_valor("moedas", 0);
-apagar_valor("moedas");
-volume(0.5);  volume("musica", 0.5);   // as opções do jogador: geral e do grupo
-tela_cheia(true);  sincronizacao_vertical(false);
-resolucao(1920, 1080);  restaurar_opcoes();
-jogo.opcoes.volume                  // também musica, efeitos, voz, tela_cheia, sincronizacao, largura, altura
+let t = raio_2d(obj.x, obj.y, 1.0, 0.0, 10.0);
+// () ou t.nome, t.distancia, t.x, t.y, t.nx, t.ny
+
+let b = bloco_em("Mapa", obj.x, obj.y - 1.0);   // 0 se vazio ou fora
+mudar_bloco("Mapa", obj.x, obj.y - 1.0, 0);     // volta no Parar
+camera_2d(12.0);                                // altura visível ortográfica
+```
+
+### Som e áudio
+
+Atua na **Fonte de áudio** do objeto (não precisa ter física). O som não é afetado pela escala do tempo.
+
+- **Atalhos em `obj`**: `obj.tocar_som = true` e `obj.parar_som = true`.
+- **Evento automático**: `fn ao_terminar_som(obj)` roda quando o áudio chega ao fim naturalmente (não roda se parado com `parar_som` nem se estiver em repetição).
+
+```rhai
+tocar_som_em(2.0);                  // inicia subindo o volume em 2 s
+parar_som_em(2.0);                  // encerra em 2 s
+volume_do_som(0.3);                 // 0 a 2, por cima do volume da Fonte
+volume_do_som(0.3, 1.5);            // transição suave em 1.5 s
+tom_do_som(1.5);                    // 0.1 a 4; também aceita segundos
+volume_do_grupo("musica", 0.2);     // grupos: "musica", "efeitos", "voz"
+volume_do_grupo("musica", 1.0, 0.8);
+```
+
+`volume_do_grupo` dura até o Parar e não altera as opções salvas do jogador. A aba **Eventos** oferece as mesmas ações sem precisar de script.
+
+### Animação
+
+Para **Modelos 3D** (com animações do glTF, quadros-chave do editor ou misturas do **Animador**) e folhas de **Sprites**:
+
+```rhai
+animar("andando");                  // seguro chamar todo quadro (não recomeça)
+animar("atacando", #{ transicao: 0.05, velocidade: 1.2, repetir: false });
+reiniciar_animacao("atacando");     // do início (mesmas opções)
+parar_animacao();                   // mantém a pose atual
+obj.animacao_tempo_real = true;     // ignora escala do tempo (até o Parar)
+animar_camada("tronco", "atacando");
+parar_camada("tronco");             // remove a camada suavemente
+```
+
+- **Leitura**: `obj.animacao` (`""` se parada) e `obj.quadro_da_animacao` mostram o estado do início do quadro.
+- **Painel Animador**: camadas, misturas e transições podem ser configuradas no menu **Janela > Animador** sem script; chamar `animar` todo quadro conflita com transições. Condições e misturas enxergam `velocidade`, `vertical`, `no_chao`, `acao:<nome>`, `apertou:<nome>` e as variáveis do objeto.
+- **Eventos de animação**: `fn ao_animacao(obj, evento, jogo)` (ex.: `"golpe"` e `"golpe:fim"`) e `fn ao_terminar_animacao(obj, nome, jogo)` (apenas para clipes que não repetem). Também aparecem na aba **Eventos**.
+
+### Visual e shaders
+
+Sobrepõe temporariamente as configurações da câmera da cena durante o Play (o Parar restaura):
+
+```rhai
+neblina(5.0, 40.0);                 // início e alcance total, em metros
+densidade_da_neblina(0.05);         // ou modo por densidade
+cor_da_neblina(180, 190, 200);
+sem_neblina();
+exposicao(1.0);                     // +1 dobra a luz
+saturacao(0.0);                     // 0 = preto e branco
+brilho_do_ceu(0.3);
+giro_do_ceu(90.0);                  // em graus
+```
+
+Em objetos cujo material usa shader customizado, `obj.parametro_1` até `obj.parametro_4` enviam números ao shader e `obj.cor` pinta o material.
+
+### Partículas
+
+Para objetos com o componente **Partículas**:
+
+```rhai
+obj.emitindo = true;                // liga/desliga emissão contínua
+rajada();                           // usa a quantidade do componente
+rajada(30);                         // quantidade específica
+rajada_de("fumaca");                // só o emissor nomeado (aceita qtd)
+rajada_ate(x, y, z);                // projétil/traçante até o destino
+rajada_ate(x, y, z, 3);
+```
+
+Para efeitos avulsos (faísca, explosão), crie um prefab com **Rajada ao iniciar** e **Destruir ao acabar** e instancie com `criar("prefabs/faisca.ron", x, y, z)`.
+
+### Navegação e agentes
+
+**Consulta de caminho** (retorna `()` se não houver passagem; sobe escadas e rampas e usa alturas do meio do corpo, como `obj.y`):
+
+```rhai
+let c = caminho(obj.x, obj.y, obj.z, alvo.x, alvo.y, alvo.z);
+if c != () {
+    let proximo = c.pontos[0];      // #{x, y, z}: mova em x e z
+    let total = c.distancia;        // comprimento total do caminho
+}
+```
+
+**Agentes automáticos** (componente **Navegação** com agente):
+
+```rhai
+ir_ate("Jogador");                  // persegue o objeto pelo nome
+ir_para(x, y, z);                   // destino absoluto
+patrulhar();                        // usa os pontos definidos no Inspetor
+parar_de_andar();
+obj.velocidade_do_agente = 6.0;     // dura até o Parar
+if obj.chegou { }                   // true no destino ou ponto da patrulha
+fn ao_chegar(obj) { obj }           // também disponível na aba Eventos
+```
+
+Sem script, a aba **Eventos** tem as ações prontas **Andar até**, **Patrulhar** e **Parar de andar**.
+
+### Eventos
+
+Ligue eventos visualmente na aba **Eventos** (dois cliques) ou dinamicamente por script. A função receptora recebe quem emitiu, os argumentos configurados e o valor de `emitir`:
+
+```rhai
+emitir("abriu");                    // ou emitir("dano", 10)
+ligar("Porta", "abriu", "Luz", "acender");
+desligar("Porta", "abriu", "Luz", "acender");
+fn acender(obj, outro, jogo) { obj } // jogo é opcional
+```
+
+- **Ações prontas sem script**: tocar/parar som (inclusive gradualmente), volume/tom, mixer, animar, rajada/emissão de partículas, criar prefab, destruir, mostrar/esconder, trocar de cena, emitir outro evento e vibrar. Um evento aceita várias ações, cada uma com atraso no tempo do mundo.
+- **Eventos próprios**: declare em **+ Evento próprio** ou em `Configurações do projeto`.
+- **Eventos nativos**: `ao_iniciar`, `ao_destruir`, colisões e gatilhos, `ao_apertar:<ação>`, `ao_terminar_som`, `ao_terminar_animacao` e eventos marcados em animações.
+
+### Cenas, trechos e scripts globais
+
+```rhai
+trocar_cena("cenas/fase2.ron");     // acontece no fim do quadro
+carregar_trecho("Vila");            // carrega o trecho mesmo à distância
+descarregar_trecho("Vila");         // descarrega mesmo perto (até o Parar)
+```
+
+- **Troca de cena**: timers e variáveis locais dos objetos são descartados, a escala do tempo é mantida e a cena nova roda `ao_iniciar`. Parar volta à cena aberta no editor. Cena inexistente registra erro no Console sem derrubar o jogo.
+- **Terreno**: a altura do terreno num ponto pode ser obtida com `raio()` para baixo.
+- **Scripts globais**: configure em `Arquivo > Configurações do projeto`. Não pertencem a nenhum objeto, rodam antes dos demais scripts e sobrevivem à troca de cena (zeram a cada Play). Seu `obj` contém os valores globais, acessíveis em qualquer script via `jogo.global`:
+
+```rhai
+// scripts/placar.rhai (global — não precisa devolver obj)
+fn variaveis() { #{ vida: 100, pontos: 0 } }
+fn ao_iniciar(obj) {}
+fn atualizar(obj, dt) {}
+
+// Em qualquer script de objeto:
+// jogo.global.pontos += 1;
 ```
 
 ### Grupos, timers e objetos
 
+Criar, destruir e emitir eventos são aplicados no **fim do quadro**. Os timers seguem o tempo do mundo (câmera lenta os desacelera).
+
 ```rhai
-grupo("inimigos")                  // nomes (os grupos se editam no Inspetor)
-avisar_grupo("inimigos", "fugir")  // chama fn fugir(obj, quem) em cada um
-depois(2.0, "explodir")            // chama fn explodir(obj) daqui a 2 s
-a_cada(0.5, "atirar")              // repete
-cancelar("atirar")
+grupo("inimigos");                  // lista os nomes (editáveis no Inspetor)
+avisar_grupo("inimigos", "fugir");  // chama fn fugir(obj, quem) em cada um
+depois(2.0, "explodir");            // chama fn explodir(obj) após 2 s
+a_cada(0.5, "atirar");              // repete a cada 0.5 s
+cancelar("atirar");                 // cancela timer pelo nome da função
 let nome = criar("prefabs/bala.ron", obj.x, obj.y, obj.z);
-destruir(nome);                    // ou obj.destruir = true
-print("vida " + obj.vida);         // vai para o Console
+destruir(nome);                     // ou obj.destruir = true
+print("vida " + obj.vida);          // escreve no Console do editor
 ```
 
-Criar, destruir e eventos acontecem no fim do quadro. Os timers seguem o tempo
-do mundo (a câmera lenta os atrasa).
+### Salvar e opções do jogador
 
-### Pontos de parada
+```rhai
+salvar_jogo();  carregar_jogo();  apagar_salvamento();
+salvar_jogo(2); carregar_jogo(2); apagar_salvamento(2);
+usar_espaco(2);                     // espaço atual inicia em 1 (jogo.espaco)
+if existe_salvamento(2) { }
 
-No painel Script, clique à esquerda do número da linha. Ao passar por ela o jogo
-pausa e mostra o trecho executado: F9 volta, F10 avança, F11 entra na função e
-F12 continua. Os valores são só para ver.
+salvar_valor("moedas", 10);         // gravado junto com salvar_jogo()
+let m = ler_valor("moedas", 0);
+apagar_valor("moedas");
+
+volume(0.5);                        // volume geral do jogador
+volume("musica", 0.5);              // volume de grupo do jogador
+tela_cheia(true);
+sincronizacao_vertical(false);
+resolucao(1920, 1080);
+restaurar_opcoes();
+// leitura: jogo.opcoes.volume, musica, efeitos, voz,
+//          tela_cheia, sincronizacao, largura, altura
+```
+
+### Tradução e idiomas
+
+Arquivos em `assets/idiomas/<codigo>.ron` no formato `(nome: "Português", textos: { "chave": "Texto" })`. Em elementos de UI (`Texto`, `Botao`, `Marcacao`, `Lista` e tela de carregamento), usar `@chave` traduz automaticamente com fallback para `idioma_padrao`. Uma `Lista` ligada à opção `Idioma` permite trocar sem script.
+
+```rhai
+traduzir("menu.jogar");                     // texto no idioma ativo ou chave
+traduzir_com("hud.pontos", [150, 300]);     // substitui {0}, {1}, ...
+idioma("en");                               // troca e salva nas opções
+jogo.idioma;                                // ex.: "pt-BR"
+jogo.idiomas;                               // ex.: ["en", "pt-BR"]
+```
+
+### Depuração (pontos de parada)
+
+No painel **Script**, clique à esquerda do número de uma linha para criar um ponto de parada. Quando a execução passar ali durante o Play, o jogo pausa e destaca o código: **F9** volta, **F10** avança, **F11** entra na função e **F12** continua. Os valores exibidos são somente para leitura.
 
 ## Armadilhas já encontradas
 

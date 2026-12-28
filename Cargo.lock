@@ -2387,12 +2387,13 @@ dependencies = [
 
 [[package]]
 name = "chronos_engine"
-version = "0.8.2"
+version = "0.8.4"
 dependencies = [
  "avian3d",
  "base64",
  "bevy",
  "bevy_egui",
+ "chronos_ui",
  "dunce",
  "egui_dock",
  "getrandom 0.4.4",
@@ -2400,7 +2401,6 @@ dependencies = [
  "half",
  "image",
  "naga",
- "rfd",
  "rhai",
  "ron",
  "serde",
@@ -2412,18 +2412,29 @@ dependencies = [
 
 [[package]]
 name = "chronos_hub"
-version = "0.8.2"
+version = "0.8.4"
 dependencies = [
  "bevy",
  "bevy_egui",
+ "chronos_ui",
  "dunce",
  "flate2",
- "rfd",
  "ron",
  "serde",
  "sha2",
  "tar",
  "ureq",
+]
+
+[[package]]
+name = "chronos_ui"
+version = "0.8.4"
+dependencies = [
+ "bevy_egui",
+ "bevy_math",
+ "bevy_tasks",
+ "rfd",
+ "serde",
 ]
 
 [[package]]

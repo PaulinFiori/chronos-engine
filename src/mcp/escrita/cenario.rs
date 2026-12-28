@@ -202,7 +202,7 @@ pub(super) fn editar_terreno(world: &mut World, argumentos: &Argumentos) -> Resu
     };
     let escala = transform.scale.x.abs().max(0.001);
     for p in lista::<Pincelada>(argumentos, "pinceladas")? {
-        if !(p.raio > 0.0) {
+        if p.raio.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return Err("o raio de uma pincelada é maior que zero".into());
         }
         let pincel = match p.modo {

@@ -61,8 +61,8 @@ pub fn dividir(texto: &str) -> Vec<(&str, Color32)> {
     while let Some(primeiro) = resto.chars().next() {
         let (tamanho, cor) = if resto.starts_with("//") {
             (resto.find('\n').unwrap_or(resto.len()), cores.comentario)
-        } else if resto.starts_with("/*") {
-            let fim = resto[2..].find("*/").map_or(resto.len(), |p| p + 4);
+        } else if let Some(apos) = resto.strip_prefix("/*") {
+            let fim = apos.find("*/").map_or(resto.len(), |p| p + 4);
             (fim, cores.comentario)
         } else if matches!(primeiro, '"' | '\'' | '`') {
             (fim_da_cadeia(resto, primeiro), cores.cadeia)

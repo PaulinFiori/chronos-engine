@@ -22,6 +22,9 @@ pub enum Pedido {
     Salvar,
     SalvarComo,
     Sair,
+    MinimizarJanela,
+    AlternarTelaCheia,
+    ArrastarJanela,
     Desfazer,
     Refazer,
     Recortar,
@@ -84,6 +87,8 @@ pub struct Contexto<'a> {
     pub mcp_altera: bool,
     /// Projeto configurado em modo 2D.
     pub modo_2d: bool,
+    /// Janela está em tela cheia.
+    pub tela_cheia: bool,
     /// Extensões carregadas de `assets/extensoes/*.rhai`.
     pub extensoes: &'a [super::extensoes::Extensao],
 }
@@ -177,36 +182,11 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
         });
         menu(ui, "Objeto", &mut |ui| {
             ui.add_enabled_ui(editando, |ui| {
-                let modelos = hierarquia::modelos();
-                let criar =
-                    |ui: &mut egui::Ui, rotulo: &str, nome: &str, s: &mut Option<Pedido>| {
-                        if let Some((nome, tipo)) = modelos.iter().find(|m| m.0 == nome) {
-                            let pedido = Pedido::NovoObjeto(nome, tipo.clone());
-                            item(ui, true, rotulo, "", pedido, s);
-                        }
-                    };
-                criar(ui, "Criar vazio", "Vazio", s);
-                ui.menu_button("Objeto 3D", |ui| {
-                    for nome in ["Caixa", "Esfera", "Capsula", "Plano"] {
-                        criar(ui, nome, nome, s);
-                    }
-                });
-                ui.menu_button("Mundo", |ui| {
-                    criar(ui, "Terreno", "Terreno", s);
-                    criar(ui, "Vegetação", "Vegetacao", s);
-                    criar(ui, "Trecho (carregado aos poucos)", "Trecho", s);
-                });
-                ui.menu_button("Luz", |ui| {
-                    criar(ui, "Direcional", "Sol", s);
-                    criar(ui, "Pontual", "Luz pontual", s);
-                    criar(ui, "Holofote", "Holofote", s);
-                });
-                ui.menu_button("Interface", |ui| {
-                    for nome in ["Canvas", "Imagem", "Texto"] {
-                        criar(ui, nome, nome, s);
-                    }
-                });
-                indisponivel(ui, "Camera", "A cena tem exatamente uma câmera");
+                if let Some((nome, tipo)) = hierarquia::menu_criar(ui, c.modo_2d) {
+                    *s = Some(Pedido::NovoObjeto(nome, tipo));
+                }
+                ui.separator();
+                indisponivel(ui, "Câmera", "A cena tem exatamente uma câmera");
             });
         });
         menu(ui, "Componente", &mut |ui| {
@@ -335,9 +315,18 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             ui.separator();
             item(ui, true, "Sobre a Chronos Engine", "", Pedido::Sobre, s);
         });
-        // Aqui o aviso aparece em qualquer largura de janela.
-        if c.mcp_ativo {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Controles da janela, selo MCP e área de arrasto ocupando o restante da barra.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(acao) = tema::controles_da_janela(ui, c.tela_cheia) {
+                *s = Some(match acao {
+                    tema::AcaoDaJanela::Minimizar => Pedido::MinimizarJanela,
+                    tema::AcaoDaJanela::AlternarTelaCheia => Pedido::AlternarTelaCheia,
+                    tema::AcaoDaJanela::Fechar => Pedido::Sair,
+                    tema::AcaoDaJanela::Arrastar => Pedido::ArrastarJanela,
+                });
+            }
+            if c.mcp_ativo {
+                ui.add_space(6.0);
                 let cores = tema::paleta();
                 let (nome, fundo, dica) = if c.mcp_altera {
                     let dica = "Uma IA pode ler e alterar o projeto. Clique para ver.";
@@ -353,8 +342,17 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                 if ui.add(aviso).on_hover_text(dica).clicked() {
                     *s = Some(Pedido::Mcp);
                 }
-            });
-        }
+            }
+            let largura_livre = ui.available_width();
+            if let Some(acao) = tema::area_de_arrasto_da_janela(ui, largura_livre, 22.0) {
+                *s = Some(match acao {
+                    tema::AcaoDaJanela::AlternarTelaCheia => Pedido::AlternarTelaCheia,
+                    tema::AcaoDaJanela::Arrastar => Pedido::ArrastarJanela,
+                    tema::AcaoDaJanela::Minimizar => Pedido::MinimizarJanela,
+                    tema::AcaoDaJanela::Fechar => Pedido::Sair,
+                });
+            }
+        });
     });
     saida
 }

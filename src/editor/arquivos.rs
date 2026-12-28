@@ -403,30 +403,32 @@ pub fn janelas(
     if let Some((pasta, item, mut nome)) = painel.criando.take() {
         let mut criar = false;
         let mut fechar = false;
-        let janela = egui::Modal::new("criar".into())
-            .frame(tema::cartao().inner_margin(12))
-            .show(ctx, |ui| {
-                ui.set_width(260.0);
-                ui.strong(format!("Novo: {}", item.nome()));
-                ui.weak(format!("em assets/{}", projeto.relativo(&pasta)));
-                let campo = ui.add(
-                    egui::TextEdit::singleline(&mut nome)
-                        .hint_text("Nome")
-                        .desired_width(f32::INFINITY),
-                );
-                let preenchido = !nome.trim().is_empty();
-                if preenchido && campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                {
-                    criar = true;
-                } else if !campo.has_focus() && nome.is_empty() {
-                    campo.request_focus();
-                }
-                ui.horizontal(|ui| {
-                    let botao = egui::Button::new("Criar");
-                    criar |= ui.add_enabled(preenchido, botao).clicked();
-                    fechar = ui.button("Cancelar").clicked();
-                });
+        let janela = tema::modal("criar").show(ctx, |ui| {
+            ui.set_width(tema::largura_modal(ctx, 380.0));
+            let subtitulo = format!("em assets/{}", projeto.relativo(&pasta));
+            fechar |= tema::cabecalho_modal(
+                ui,
+                &format!("Novo: {}", item.nome()),
+                Some(&subtitulo),
+                true,
+            );
+            let campo = ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut nome)
+                    .hint_text("Nome")
+                    .margin(egui::Margin::symmetric(8, 4)),
+            );
+            let preenchido = !nome.trim().is_empty();
+            if preenchido && campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                criar = true;
+            } else if !campo.has_focus() && nome.is_empty() {
+                campo.request_focus();
+            }
+            tema::rodape_modal(ui, |ui| {
+                criar |= tema::botao_destaque(ui, "Criar", preenchido).clicked();
+                fechar |= tema::botao_secundario(ui, "Cancelar").clicked();
             });
+        });
         fechar |= janela.should_close();
         if criar {
             match projeto.criar(&pasta, item, &nome) {
@@ -450,22 +452,25 @@ pub fn janelas(
         let em_uso = arquivo.caminho.starts_with(&caminho);
         let mut confirmar = false;
         let mut fechar = false;
-        let janela = egui::Modal::new("excluir".into())
-            .frame(tema::cartao().inner_margin(12))
-            .show(ctx, |ui| {
-                ui.set_width(280.0);
-                ui.strong(format!("Excluir {}?", projeto.relativo(&caminho)));
-                if em_uso {
-                    ui.label("A cena aberta está aqui. Abra outra antes.");
-                } else {
-                    ui.label("Vai para a pasta .lixeira do projeto.");
-                }
-                ui.horizontal(|ui| {
-                    let botao = egui::Button::new("Excluir");
-                    confirmar = ui.add_enabled(!em_uso, botao).clicked();
-                    fechar = ui.button("Cancelar").clicked();
-                });
+        let janela = tema::modal("excluir").show(ctx, |ui| {
+            ui.set_width(tema::largura_modal(ctx, 400.0));
+            let relativo = projeto.relativo(&caminho);
+            fechar |= tema::cabecalho_modal(ui, "Excluir arquivo?", Some(&relativo), true);
+            if em_uso {
+                ui.colored_label(
+                    tema::paleta().perigo,
+                    "A cena aberta está aqui. Abra outra cena antes de excluir.",
+                );
+            } else {
+                ui.add(
+                    egui::Label::new("O item será movido para a pasta .lixeira do projeto.").wrap(),
+                );
+            }
+            tema::rodape_modal(ui, |ui| {
+                confirmar = tema::botao_perigo(ui, "Excluir", !em_uso).clicked();
+                fechar |= tema::botao_secundario(ui, "Cancelar").clicked();
             });
+        });
         fechar |= janela.should_close();
         if confirmar {
             match projeto.excluir(&caminho) {

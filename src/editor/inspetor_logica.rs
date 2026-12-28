@@ -11,16 +11,22 @@ use crate::{
     scripts::{Campo, Declaracao, DoObjeto, declaracoes, para_dynamic},
 };
 
-pub fn desenhar(
-    ui: &mut egui::Ui,
-    commands: &mut Commands,
-    entidade: Entity,
-    atual: Option<&Logica>,
-    scripts: &[String],
-    projeto: &Projeto,
-    nomes: &[String],
-    jogando: bool,
-) {
+pub struct Contexto<'a> {
+    pub entidade: Entity,
+    pub atual: Option<&'a Logica>,
+    pub scripts: &'a [String],
+    pub nomes: &'a [String],
+    pub jogando: bool,
+}
+
+pub fn desenhar(ui: &mut egui::Ui, commands: &mut Commands, projeto: &Projeto, ctx: Contexto<'_>) {
+    let Contexto {
+        entidade,
+        atual,
+        scripts,
+        nomes,
+        jogando,
+    } = ctx;
     let mut logica = atual.cloned().unwrap_or_default();
     let declaradas = declaradas(scripts, projeto);
     // No Play, os scripts já não leem daqui: valem as variáveis de `do_play`.

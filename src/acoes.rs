@@ -343,17 +343,23 @@ pub fn executar(
 
 /// `Mostrar`, `Esconder` e `obj.visivel` nos objetos da cena 3D: valem também
 /// para o que está dentro (a interface cuida da dela).
+type VisibilidadeObjeto<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static crate::cena::NaCena,
+        Option<&'static crate::parentesco::Pai>,
+        &'static crate::cena::Tipo,
+        Option<&'static Visibility>,
+    ),
+>;
+
 pub fn aplicar_visibilidade(
     mut commands: Commands,
     jogo: Res<crate::jogo::Jogo>,
     mundo: Res<Mundo>,
-    objetos: Query<(
-        Entity,
-        &crate::cena::NaCena,
-        Option<&crate::parentesco::Pai>,
-        &crate::cena::Tipo,
-        Option<&Visibility>,
-    )>,
+    objetos: VisibilidadeObjeto,
     logicas: Query<&Logica>,
 ) {
     if !jogo.rodando() {
@@ -406,20 +412,24 @@ pub struct CorDoPlay {
     cor: [u8; 3],
 }
 
+type MaterialObjeto<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut MeshMaterial3d<StandardMaterial>,
+        Option<&'static CorDoPlay>,
+    ),
+    With<crate::cena::NaCena>,
+>;
+
 /// `obj.cor = [r, g, b]` e a cor das animações, nos objetos 3D.
 pub fn aplicar_cor(
     mut commands: Commands,
     jogo: Res<crate::jogo::Jogo>,
     mundo: Res<Mundo>,
     materiais: Option<ResMut<Assets<StandardMaterial>>>,
-    mut objetos: Query<
-        (
-            Entity,
-            &mut MeshMaterial3d<StandardMaterial>,
-            Option<&CorDoPlay>,
-        ),
-        With<crate::cena::NaCena>,
-    >,
+    mut objetos: MaterialObjeto,
 ) {
     let Some(mut materiais) = materiais else {
         return;

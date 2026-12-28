@@ -32,6 +32,8 @@ pub struct Projeto {
     pub versao: Option<String>,
     /// Segundos desde 1970; 0 é nunca.
     pub aberto: u64,
+    /// Projetos fixados aparecem sempre no topo da lista.
+    pub favorito: bool,
 }
 
 impl Default for Projeto {
@@ -40,6 +42,7 @@ impl Default for Projeto {
             pasta: PathBuf::new(),
             versao: None,
             aberto: 0,
+            favorito: false,
         }
     }
 }

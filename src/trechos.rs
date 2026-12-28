@@ -270,11 +270,11 @@ pub fn atualizar(
             let quantos = if comecando { fila.len() } else { vagas };
             let ate = (*proximo + quantos).min(fila.len());
             vagas = vagas.saturating_sub(ate - *proximo);
-            for i in *proximo..ate {
+            for (i, obj) in fila.iter().enumerate().take(ate).skip(*proximo) {
                 if trecho.destruidos.contains(&i) {
                     continue;
                 }
-                let novo = cena::criar(&mut commands, *primeiro + i as u32, fila[i].clone());
+                let novo = cena::criar(&mut commands, *primeiro + i as u32, obj.clone());
                 trecho.postos.push((i, novo));
             }
             *proximo = ate;

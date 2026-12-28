@@ -251,6 +251,7 @@ fn rodar() {
     } else {
         Window {
             title: format!("{} - Chronos Engine", config.nome),
+            decorations: false,
             ..default()
         }
     };
@@ -273,6 +274,7 @@ fn rodar() {
             DefaultPlugins
                 .set(WindowPlugin {
                     primary_window: Some(janela),
+                    close_when_requested: e_jogo,
                     ..default()
                 })
                 // Os modelos são lidos da pasta do projeto, como o resto.

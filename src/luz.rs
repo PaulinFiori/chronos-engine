@@ -310,10 +310,7 @@ fn superficie(malha: &Mesh, onde: Affine3A) -> Option<Superficie> {
             .map(|&n| (giro * Vec3::from(n).to_vec3a()).normalize_or_zero().into())
             .collect(),
         uvs: uvs.iter().map(|&u| u.into()).collect(),
-        indices: indices
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]])
-            .collect(),
+        indices: indices.as_chunks::<3>().0.to_vec(),
         cores: Vec::new(),
         emissao: Vec3::ZERO,
         lados: UVec2::ZERO,
@@ -478,7 +475,7 @@ fn gravar_atlas(
         .zip(lados_de)
         .filter_map(|((dono, canto), lados)| {
             let (nome, chave) = dono?;
-            (*lados != UVec2::ZERO).then(|| Entrada {
+            (*lados != UVec2::ZERO).then_some(Entrada {
                 nome,
                 chave,
                 canto: (canto.x, canto.y),
@@ -647,7 +644,7 @@ fn aplicar(
     };
     // De vez em quando olha o disco: outro programa pode ter mudado o atlas.
     visto.0 = visto.0.wrapping_add(1);
-    let olhar = visto.0 % 30 == 0 || visto.1 != luz.versao;
+    let olhar = visto.0.is_multiple_of(30) || visto.1 != luz.versao;
     let outra = luz.carregada.as_ref().is_none_or(|c| c.cena != cena);
     if outra || olhar {
         visto.1 = luz.versao;

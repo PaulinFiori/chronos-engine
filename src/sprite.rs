@@ -134,16 +134,22 @@ fn ler_int(valor: &Dynamic) -> Option<i32> {
         .or_else(|| valor.as_float().ok().map(|f| f.round() as i32))
 }
 
+type SpritesDaCena<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static NaCena,
+        &'static Tipo,
+        Option<&'static Animacao>,
+        Option<&'static FilhoDoSprite>,
+    ),
+>;
+
 #[allow(clippy::too_many_arguments)]
 fn sincronizar(
     mut commands: Commands,
-    sprites: Query<(
-        Entity,
-        &NaCena,
-        &Tipo,
-        Option<&Animacao>,
-        Option<&FilhoDoSprite>,
-    )>,
+    sprites: SpritesDaCena,
     mut desenhos: Query<(
         &mut DesenhoDoSprite,
         &mut Transform,

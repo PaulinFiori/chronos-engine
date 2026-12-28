@@ -88,19 +88,19 @@ fn preparar(
     }
 }
 
+type PartesDoMolde<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Transform,
+        Option<&'static Mesh3d>,
+        Option<&'static MeshMaterial3d<StandardMaterial>>,
+    ),
+    Without<Desenhada>,
+>;
+
 /// As malhas de um molde, com a posição de cada uma dentro dele.
-fn pecas_do_molde(
-    raiz: Entity,
-    filhos: &Query<&Children>,
-    partes: &Query<
-        (
-            &Transform,
-            Option<&Mesh3d>,
-            Option<&MeshMaterial3d<StandardMaterial>>,
-        ),
-        Without<Desenhada>,
-    >,
-) -> Vec<Peca> {
+fn pecas_do_molde(raiz: Entity, filhos: &Query<&Children>, partes: &PartesDoMolde) -> Vec<Peca> {
     let mut pecas = Vec::new();
     let mut fila = vec![(raiz, Affine3A::IDENTITY)];
     while let Some((pai, acima)) = fila.pop() {
@@ -205,14 +205,7 @@ fn aplicar(
     desenhadas: Query<(Entity, &ChildOf), With<Desenhada>>,
     moldes: Query<(Entity, &Molde)>,
     filhos: Query<&Children>,
-    partes: Query<
-        (
-            &Transform,
-            Option<&Mesh3d>,
-            Option<&MeshMaterial3d<StandardMaterial>>,
-        ),
-        Without<Desenhada>,
-    >,
+    partes: PartesDoMolde,
     plantios: Res<Plantios>,
     projeto: Res<Projeto>,
     versao: Res<VersaoDosMateriais>,

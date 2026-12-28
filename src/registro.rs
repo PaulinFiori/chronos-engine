@@ -181,17 +181,28 @@ pub struct Desempenho {
     pub pausado: bool,
 }
 
+/// Métricas de um quadro registradas no painel Desempenho.
+pub struct AmostraDoQuadro {
+    pub ms: f32,
+    pub objetos: usize,
+    pub entidades: usize,
+    pub malhas: usize,
+    pub materiais: usize,
+    pub imagens: usize,
+    pub memoria_mb: Option<u64>,
+}
+
 impl Desempenho {
-    pub fn registrar_quadro(
-        &mut self,
-        ms: f32,
-        objetos: usize,
-        entidades: usize,
-        malhas: usize,
-        materiais: usize,
-        imagens: usize,
-        memoria_mb: Option<u64>,
-    ) {
+    pub fn registrar_quadro(&mut self, amostra: AmostraDoQuadro) {
+        let AmostraDoQuadro {
+            ms,
+            objetos,
+            entidades,
+            malhas,
+            materiais,
+            imagens,
+            memoria_mb,
+        } = amostra;
         if self.pausado {
             return;
         }
@@ -280,15 +291,15 @@ fn medir_o_quadro_simples(
     imagens: Option<Res<Assets<Image>>>,
     mut desempenho: ResMut<Desempenho>,
 ) {
-    desempenho.registrar_quadro(
-        tempo.delta().as_secs_f32() * 1000.0,
-        objetos.iter().count(),
-        entidades.iter().count(),
-        malhas.as_deref().map_or(0, Assets::len),
-        materiais.as_deref().map_or(0, Assets::len),
-        imagens.as_deref().map_or(0, Assets::len),
-        None,
-    );
+    desempenho.registrar_quadro(AmostraDoQuadro {
+        ms: tempo.delta().as_secs_f32() * 1000.0,
+        objetos: objetos.iter().count(),
+        entidades: entidades.iter().count(),
+        malhas: malhas.as_deref().map_or(0, Assets::len),
+        materiais: materiais.as_deref().map_or(0, Assets::len),
+        imagens: imagens.as_deref().map_or(0, Assets::len),
+        memoria_mb: None,
+    });
     if !jogo.rodando() {
         desempenho.scripts_ms = 0.0;
     }
@@ -378,15 +389,15 @@ fn medir_o_quadro(
     } else {
         desempenho.memoria_mb
     };
-    desempenho.registrar_quadro(
-        durou.as_secs_f32() * 1000.0,
-        n_obj,
-        n_ent,
-        n_malhas,
-        n_mat,
-        n_img,
-        mem,
-    );
+    desempenho.registrar_quadro(AmostraDoQuadro {
+        ms: durou.as_secs_f32() * 1000.0,
+        objetos: n_obj,
+        entidades: n_ent,
+        malhas: n_malhas,
+        materiais: n_mat,
+        imagens: n_img,
+        memoria_mb: mem,
+    });
     if !jogo.rodando() {
         desempenho.scripts_ms = 0.0;
     }
@@ -458,13 +469,22 @@ mod testes {
     #[test]
     fn desempenho_calcula_media_fps_picos_e_exporta_csv() {
         let mut d = Desempenho::default();
-        d.registrar_quadro(10.0, 5, 20, 3, 2, 1, Some(128));
-        d.registrar_quadro(20.0, 5, 20, 3, 2, 1, Some(128));
+        let amostra = |ms| AmostraDoQuadro {
+            ms,
+            objetos: 5,
+            entidades: 20,
+            malhas: 3,
+            materiais: 2,
+            imagens: 1,
+            memoria_mb: Some(128),
+        };
+        d.registrar_quadro(amostra(10.0));
+        d.registrar_quadro(amostra(20.0));
         assert!((d.media_ms - 15.0).abs() < 1e-3);
         assert!((d.pior_ms - 20.0).abs() < 1e-3);
         assert!((d.fps - (1000.0 / 15.0)).abs() < 1e-1);
         d.pausado = true;
-        d.registrar_quadro(50.0, 5, 20, 3, 2, 1, Some(128));
+        d.registrar_quadro(amostra(50.0));
         assert_eq!(d.historico.len(), 2);
 
         let csv = std::env::temp_dir().join(format!("chronos-perf-{}.csv", std::process::id()));

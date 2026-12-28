@@ -28,8 +28,11 @@ impl Controles<'_, '_> {
             .auto_shrink(false)
             .show(ui, |ui| {
                 if ligados.is_empty() {
-                    ui.weak("Nenhum controle conectado.");
-                    ui.weak("Ligue um e aperte qualquer botão.");
+                    tema::estado_vazio(
+                        ui,
+                        "Nenhum controle conectado",
+                        "Conecte um controle (USB ou Bluetooth) e aperte qualquer botão.",
+                    );
                     return;
                 }
                 // Fora do Play os toques valem só por um quadro.
