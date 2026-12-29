@@ -1,20 +1,30 @@
 //! As ferramentas: o que cada uma recebe e devolve. As de arquivo rodam na
 //! thread do servidor; as da cena pedem ao editor.
 
-use std::{io::Cursor, path::Path};
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::{
-    NaoSalvos, arquivos,
-    mundo::{Consulta, Retorno, Vista},
+    NaoSalvos, arquivos, formatos, importacao,
+    mundo::{Consulta, Olhar, Retorno, Vista},
 };
-use crate::{editor::janelas::api_dos_scripts, projeto::Item};
+use crate::{
+    editor::{janelas::api_dos_scripts, vista::Aba},
+    fisica::GerarColisor,
+    projeto::Item,
+};
 
 /// Linhas e caracteres de um `ler_arquivo`, para caber na resposta.
 const LINHAS: usize = 800;
 const CARACTERES: usize = 40_000;
+/// Uma imagem lida: o maior arquivo e o maior lado mostrado.
+const MAIOR_IMAGEM: u64 = 64 * 1024 * 1024;
+const LADO_DA_IMAGEM: u32 = 1024;
 
 pub struct Contexto<'a> {
     pub raiz: &'a Path,
@@ -23,7 +33,7 @@ pub struct Contexto<'a> {
 }
 
 /// As que alteram, e se excluem ou substituem algo.
-const QUE_ALTERAM: [(&str, bool); 20] = [
+const QUE_ALTERAM: [(&str, bool); 22] = [
     ("editar_terreno", true),
     ("editar_vegetacao", true),
     ("editar_mapa", true),
@@ -37,9 +47,11 @@ const QUE_ALTERAM: [(&str, bool); 20] = [
     ("criar_prefab", false),
     ("escrever_arquivo", true),
     ("editar_arquivo", true),
+    ("importar_arquivo", false),
     ("excluir_arquivo", true),
     ("abrir_cena", false),
     ("salvar_cena", true),
+    ("desfazer", true),
     ("jogar", false),
     ("pausar", false),
     ("avancar", false),
@@ -79,6 +91,27 @@ pub fn lista() -> Vec<Value> {
     let rotacao = || vetor("[x, y, z] em graus, ordem XYZ, como no campo rotacao de ler_objeto");
     let escala = || vetor("[x, y, z]");
     let ou_nulo = |tipo: &str, descricao: &str| json!({ "type": [tipo, "null"], "description": format!("{descricao} null remove.") });
+    // Os componentes são os mesmos ao criar e ao mudar.
+    let com_componentes = |mut propriedades: Value| {
+        let componentes = json!({
+            "material": ou_nulo("string", "arquivo de material, em formas."),
+            "scripts": ou_nulo("array", "lista de scripts, em ordem."),
+            "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca. Um jogador: {\"personagem\": {}}. Um gatilho: {\"colisores\": [{\"forma\": {\"Caixa\": {\"tamanho\": [1,1,1]}}, \"gatilho\": true}]}."),
+            "gerar_colisores": { "type": "string", "enum": formatos::nomes::<GerarColisor>(), "description": "num Modelo: tira os colisores da malha. Caixa em volta de tudo, CaixaPorParte, Malha exata (cenário), Convexo ou Partes convexas (corpo dinâmico). Os gatilhos ficam." },
+            "audio": ou_nulo("object", "arquivo, volume, repetir, ao_iniciar, grupo, tom, entrada, saida e o som 3D (espacial e distâncias)."),
+            "logica": ou_nulo("object", "variaveis {nome: {\"Numero\": 2.0}}, grupos, jogador, oculto, na_pausa, salva e eventos [{evento, alvo, acao ou funcao, atraso}], como {\"evento\": \"ao_clicar\", \"acao\": {\"TrocarCena\": \"cenas/fase1.ron\"}}. Todas as ações: formato acoes."),
+            "animacao": ou_nulo("object", "inicial, transicao, clipes e eventos por quadro; proprias (quadros-chave); quadros (folha de um Sprite); misturas, transicoes e camadas do Animador; movimento_da_raiz."),
+            "particulas": ou_nulo("object", "emissão, movimento, aparência, textura, curvas, rastro, colisao e outros emissores."),
+            "visual": ou_nulo("object", "na Camera: ortografica, ceu, ambiente, neblina, pos e qualidade; em luzes: sombra."),
+            "navegacao": ou_nulo("object", "agente (anda até o destino ou patrulha), obstaculo, salto e area."),
+            "no_osso": ou_nulo("object", "preso a um osso do Modelo que é o pai: osso, posicao, giro."),
+            "rede": ou_nulo("object", "multiplayer: dono, posicao, animacao, prever, so_com_jogador e variaveis."),
+        });
+        if let (Value::Object(todas), Value::Object(novas)) = (&mut propriedades, componentes) {
+            todas.extend(novas);
+        }
+        propriedades
+    };
     vec![
         ferramenta(
             "estado",
@@ -100,19 +133,24 @@ pub fn lista() -> Vec<Value> {
         ),
         ferramenta(
             "ler_objeto",
-            "Todos os componentes de um objeto. No Play, também velocidade, no_chao e as \
+            "Todos os componentes de um objeto, os eventos que se podem ligar nele e, num Modelo, \
+             as animações e os ossos do arquivo. No Play, também velocidade, no_chao e as \
              variáveis atuais. Passe id ou nome (nomes podem se repetir).",
             json!({ "id": inteiro("id de listar_objetos"), "nome": texto("nome exato") }),
         ),
         ferramenta(
             "listar_arquivos",
             "Arquivos do projeto (assets/): cenas, scripts, materiais, prefabs, modelos, \
-             áudios e projeto.ron.",
-            json!({ "pasta": texto("relativa a assets/, por exemplo scripts") }),
+             áudios e projeto.ron. Com importaveis, as imagens, sons e modelos das pastas de \
+             fora que a pessoa liberou, para o importar_arquivo.",
+            json!({
+                "pasta": texto("relativa a assets/, por exemplo scripts"),
+                "importaveis": booleano("lista as pastas liberadas em vez do projeto"),
+            }),
         ),
         ferramenta(
             "ler_arquivo",
-            "Texto de um arquivo do projeto, com a versao dele. Um script com mudanças não salvas vem como está \
+            "Texto de um arquivo do projeto, com a versao dele, ou a figura, se for uma imagem. Um script com mudanças não salvas vem como está \
              no editor, com nao_salvo: true.",
             json!({
                 "caminho": texto("relativo a assets/, por exemplo scripts/girar.rhai"),
@@ -133,8 +171,20 @@ pub fn lista() -> Vec<Value> {
         ),
         ferramenta(
             "capturar_vista",
-            "Imagem PNG da vista 3D como está na tela (aba Cena ou Jogo).",
-            json!({ "largura_max": inteiro("largura máxima em pixels; o padrão é 1280") }),
+            "Imagem PNG da vista como está na tela. Com aba ou foco, mostra só durante a captura \
+             o que se pediu e devolve a vista como a pessoa a deixou. A interface do jogo só \
+             aparece na aba jogo.",
+            json!({
+                "largura_max": inteiro("largura máxima em pixels; o padrão é 1280"),
+                "aba": { "type": "string", "enum": ["cena", "jogo"],
+                         "description": "cena: câmera do editor; jogo: câmera da cena" },
+                "foco": inteiro("id do objeto a olhar de perto, na aba cena"),
+                "distancia": { "type": "number", "exclusiveMinimum": 0,
+                               "description": "metros até o foco (em 2D, a altura visível)" },
+                "giro": { "type": "number", "description": "graus em volta do foco; 0 olha de frente (+Z)" },
+                "inclinacao": { "type": "number", "minimum": -89, "maximum": 89,
+                                "description": "graus; negativo olha de cima" },
+            }),
         ),
         ferramenta(
             "api_dos_scripts",
@@ -142,48 +192,51 @@ pub fn lista() -> Vec<Value> {
             json!({}),
         ),
         ferramenta(
+            "formato_dos_componentes",
+            "O formato exato de cada componente e arquivo: campos aceitos, padrões, um exemplo \
+             completo e notas. Consulte antes de passar um componente que ainda não usou. Sem \
+             nome, lista os formatos.",
+            json!({ "nome": { "type": "string", "enum": formatos::FORMATOS.map(|f| f.0) } }),
+        ),
+        ferramenta(
             "criar_objeto",
-            "Cria um objeto na cena aberta. Passe um só: tipo, modelo ou prefab. Formas \
-             nascem com colisor.",
-            json!({
+            "Cria um objeto na cena aberta, já com os componentes. Passe um só: tipo, modelo, \
+             prefab ou copia_de. Formas nascem com colisor (fisica substitui, null tira).",
+            com_componentes(json!({
                 "tipo": {
-                    "description": "Caixa, Capsula, Plano, Esfera, Sol, Luz pontual, Holofote, \
-                                    Vazio, Canvas, Imagem, Texto, Botao, Barra, Caixa de marcar, Lista ou Grupo; \
-                                    ou o tipo completo, como no tipo de ler_objeto: \
+                    "description": "Caixa, Capsula, Plano, Esfera, Sprite, Mapa de blocos, Sol, Luz pontual, \
+                                    Holofote, Vazio, Terreno, Vegetacao, Trecho, Canvas, Imagem, Texto, \
+                                    Botao, Barra, Caixa de marcar, Lista ou Grupo; ou o tipo completo: \
                                     {\"Caixa\": {\"tamanho\": [1,2,1], \"cor\": [200,40,40]}} ou \
                                     {\"Botao\": {\"texto\": \"Jogar\", \"tamanho\": [240,52]}}. A interface vai num \
                                     Canvas (pai); sem ele, um é criado.",
                 },
                 "modelo": texto("modelo .glb ou .gltf, por exemplo modelos/casa.glb"),
                 "prefab": texto("cria uma cópia, por exemplo prefabs/bala.ron"),
+                "copia_de": inteiro("id de um objeto: duplica com o que está dentro, como o Ctrl+D (sem posicao, 1 m ao lado)"),
                 "nome": texto("se já houver, ganha um número"),
                 "pai": inteiro("id do objeto em que fica dentro"),
                 "posicao": posicao(),
                 "rotacao": rotacao(),
                 "escala": escala(),
-            }),
+            })),
         ),
         ferramenta(
             "mudar_objeto",
-            "Muda um objeto. Só o que for passado muda; cada componente é substituído inteiro, \
-             no formato que ler_objeto devolve. Mover o pai leva os filhos.",
-            json!({
+            "Muda um objeto, ou vários de uma vez com ids. Só o que for passado muda; cada \
+             componente é substituído inteiro, no formato que ler_objeto devolve. Mover o pai \
+             leva os filhos. Os avisos da resposta dizem o que aponta para algo que não existe.",
+            com_componentes(json!({
                 "id": inteiro("id de listar_objetos"),
+                "ids": { "type": "array", "items": { "type": "integer" }, "description": "no lugar de id: a mesma mudança em todos (nome não vale)" },
                 "nome": texto("novo nome"),
                 "pai": ou_nulo("integer", "id do novo pai."),
                 "posicao": posicao(),
                 "rotacao": rotacao(),
                 "escala": escala(),
-                "material": ou_nulo("string", "arquivo de material."),
-                "scripts": ou_nulo("array", "lista de scripts, em ordem."),
-                "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca."),
-                "audio": ou_nulo("object", "arquivo, volume (0 a 2), repetir, ao_iniciar, grupo (\"Efeitos\", \"Musica\" ou \"Voz\"), tom (0.1 a 4), entrada e saida (segundos), espacial (som 3D), distancia_minima, distancia_maxima e queda (\"Natural\" ou \"Linear\")."),
-                "logica": ou_nulo("object", "variaveis, grupos, jogador, oculto (começa escondido), na_pausa, salva {posicao, variaveis, visivel} e eventos [{evento, alvo, acao ou funcao, atraso}]. Eventos da interface: ao_clicar e ao_mudar. acao: \"Pausar\", \"Continuar\", \"AlternarPausa\", \"Sair\", {\"SalvarJogo\": 1}, {\"CarregarJogo\": 1}, {\"ApagarSalvamento\": 1}, \"Mostrar\", \"Esconder\", {\"Ativar\": true}, \"RestaurarOpcoes\", {\"TrocarCena\": \"cenas/x.ron\"} e as demais. De som: \"TocarSom\", \"PararSom\", {\"EntrarSom\": 2.0}, {\"SairSom\": 2.0}, {\"VolumeDoSom\": {\"volume\": 0.3, \"segundos\": 1.0}}, {\"TomDoSom\": {\"tom\": 1.5, \"segundos\": 0.5}}, {\"VolumeDoGrupo\": {\"grupo\": \"Musica\", \"volume\": 0.3, \"segundos\": 1.0}}."),
-                "tipo": { "type": "object", "description": "o tipo inteiro, da mesma espécie, como no ler_objeto: muda texto, tamanho, cor, âncora, aparência, opcao (\"Volume\", \"TelaCheia\", \"Sincronizacao\", \"Resolucao\", {\"Tecla\": \"pular\"}, {\"Salvamento\": 1}, {\"VolumeDoGrupo\": \"Musica\"}) e o arranjo do Grupo." },
-                "animacao": ou_nulo("object", "de um Modelo: inicial, transicao, tempo_real e clipes (nome: repetir, velocidade, eventos [nome, quadro, ate])."),
-                "particulas": ou_nulo("object", "emitindo, por_segundo, rajada, ao_iniciar, maximo, destruir_ao_acabar, vida, velocidade, direcao, abertura, raio, centro, gravidade, arrasto, forma (Ponto ou Traco(comprimento)), tamanho, cor, cor_final, brilho, aditivo, no_mundo, tempo_real."),
-                "visual": ou_nulo("object", "aparência. Na Camera: ortografica (altura da vista 2D, ou null para perspectiva), ceu {fundo: {\"Cor\": [r,g,b]}, {\"Degrade\": {alto, horizonte, chao}} ou {\"Imagem\": \"imagens/ceu.hdr\"}, brilho, giro, luz (quanto o céu ilumina)}, ambiente {cor, intensidade}, neblina {cor, queda: {\"Linear\": {inicio, fim}} ou {\"Densidade\": 0.03}, cor_do_sol}, pos {tom: \"Padrao\", \"Nenhum\", \"Reinhard\", \"Aces\", \"AgX\", \"Filmico\" ou \"Neutro\"; exposicao, saturacao, contraste, temperatura, matiz, vinheta, aberracao, desfoque {distancia, abertura}, suavizacao: \"Msaa4\", \"Msaa2\", \"Fxaa\" ou \"Nenhuma\"; oclusao} e qualidade {resolucao, suave}. Em Sol, Luz pontual e Holofote: sombra {ligada, distancia, vies}."),
-            }),
+                "tipo": { "type": "object", "description": "o tipo inteiro, da mesma espécie, como no ler_objeto: muda texto, tamanho, cor, âncora, aparência, opcao e o arranjo do Grupo" },
+                "desligar_do_prefab": booleano("true: deixa de acompanhar o prefab (na raiz, a cópia inteira)"),
+            })),
         ),
         ferramenta(
             "excluir_objetos",
@@ -220,19 +273,44 @@ pub fn lista() -> Vec<Value> {
             }),
         ),
         ferramenta(
+            "importar_arquivo",
+            "Copia para o projeto uma imagem, um som ou um modelo 3D (com as texturas dele) de \
+             uma pasta que a pessoa liberou na janela do MCP. Vai para imagens/, audios/ ou \
+             modelos/, sem substituir nada; .obj vira .glb. listar_arquivos com importaveis \
+             mostra o que há.",
+            json!({
+                "origem": texto("caminho completo do arquivo"),
+                "colisor": { "type": "string", "enum": formatos::nomes::<GerarColisor>(), "description": "num modelo: o colisor que ele ganha ao ir para a cena" },
+            }),
+        ),
+        ferramenta(
             "excluir_arquivo",
-            "Manda um .ron ou .rhai para a pasta .lixeira do projeto.",
+            "Manda qualquer arquivo ou pasta do projeto para a .lixeira, ao lado de assets/. A \
+             resposta diz quem ainda o usa.",
             json!({ "caminho": texto("relativo a assets/") }),
         ),
         ferramenta(
             "abrir_cena",
-            "Abre outra cena no editor. Recusa se a atual tiver mudanças não salvas.",
-            json!({ "caminho": texto("por exemplo cenas/fase2.ron") }),
+            "Abre outra cena no editor, ou cria uma nova. Recusa se a atual tiver mudanças não \
+             salvas.",
+            json!({
+                "caminho": texto("por exemplo cenas/fase2.ron"),
+                "criar": booleano("cria a cena (câmera, chão e sol; em 2D, só a câmera) e a abre"),
+            }),
         ),
         ferramenta(
             "salvar_cena",
             "O mesmo que o Ctrl+S: salva a cena aberta e os scripts abertos no editor.",
-            json!({}),
+            json!({
+                "como": texto("salva numa cena nova, que passa a ser a aberta, por exemplo cenas/fase2.ron"),
+                "prefabs": { "type": "string", "enum": ["perguntar", "todas", "so_esta"], "description": "se uma cópia de prefab foi mudada: perguntar à pessoa (o padrão), mudar o prefab e todas as cópias, ou deixar só esta diferente" },
+            }),
+        ),
+        ferramenta(
+            "desfazer",
+            "Desfaz o último passo, se foi de uma destas ferramentas; o que a pessoa fez, só ela \
+             desfaz.",
+            json!({ "refazer": booleano("refaz o último desfeito") }),
         ),
         ferramenta(
             "configurar_projeto",
@@ -255,9 +333,10 @@ pub fn lista() -> Vec<Value> {
                 "mixer": { "type": "object", "description": "volume de cada grupo de som, de 0 a 1: {musica, efeitos, voz}" },
                 "scripts_globais": { "type": "array", "items": { "type": "string" } },
                 "eventos": { "type": "array", "items": { "type": "string" } },
+                "rede": { "type": "object", "description": "multiplayer: {porta, max_jogadores (1 a 32), taxa (1 a 60), atraso_ms, encontro, entrar_no_meio, reconexao, iniciar_quando_prontos}; o que não vier volta ao padrão" },
                 "carregamento": { "type": "object", "description": "tela entre cenas: {ligada, cor: [r,g,b], imagem, texto, minimo}" },
-                "navegacao": { "type": "object", "description": "medidas da área navegável" },
-                "colisores_de_modelos": { "type": "object" },
+                "navegacao": { "type": "object", "description": "medidas de quem anda na área navegável: {celula, raio, altura, degrau, inclinacao}" },
+                "colisores_de_modelos": { "type": "object", "description": "o colisor que cada modelo ganha ao ir para a cena: {\"modelos/casa.glb\": \"Malha\"} (as opções de gerar_colisores)" },
             }),
         ),
         ferramenta(
@@ -331,11 +410,14 @@ pub fn lista() -> Vec<Value> {
             "exportar_jogo",
             "Gera o build do jogo em segundo plano, sempre dentro de build/ do projeto, usando \
              o modelo padrão da versão (ou compilando pelo código-fonte). Acompanhe o andamento e \
-             erros em `estado`, no campo build. Não entra no desfazer.",
+             erros em `estado`, no campo build. Não entra no desfazer. Num editor instalado, \
+             Windows, web e Android precisam do modelo da versão: baixar_modelo o busca na \
+             publicação oficial, confere o SHA-256 e segue com o build.",
             json!({
                 "plataforma": texto("\"nativo\" (padrão), \"windows\", \"web\" ou \"android\""),
                 "pasta": texto("nome simples da subpasta dentro de build/ (opcional)"),
                 "servidor": booleano("servidor dedicado sem janela (só nativo ou windows)"),
+                "baixar_modelo": booleano("baixa o modelo desta versão se ele ainda não estiver instalado"),
             }),
         ),
         ferramenta(
@@ -354,9 +436,27 @@ pub fn lista() -> Vec<Value> {
         ferramenta(
             "avancar",
             "Com o jogo pausado, simula quadros de 1/60 s e responde quando terminarem, com \
-             quadros_avancados. Um ponto de parada interrompe antes.",
-            json!({ "quadros": { "type": "integer", "minimum": 1, "maximum": 120,
-                                 "description": "o padrão é 1" } }),
+             quadros_avancados. Um ponto de parada interrompe antes. Também joga: segura ações \
+             ou entradas e clica na interface, sem tocar no teclado nem no mouse da pessoa. O que \
+             se segura fica segurado até o avancar seguinte, que solta o que não repetir; para \
+             apertar de novo, avance um quadro sem ele.",
+            json!({
+                "quadros": { "type": "integer", "minimum": 1, "maximum": 120,
+                             "description": "o padrão é 1" },
+                "segurar": { "type": "array", "items": { "type": "string" },
+                             "description": "ações do projeto ou entradas: [\"frente\", \"pular\"], \
+                                             [\"espaco\"], [\"mouse_esquerdo\"], [\"lstick_cima\"]" },
+                "clicar": texto("nome de um Botao, Barra, Caixa de marcar ou Lista à mostra; o \
+                                 clique acontece no primeiro quadro"),
+                "mouse": { "type": "object",
+                           "description": "o que os scripts leem em jogo.mouse: x e y na vista, dx, dy \
+                                           e rolagem por quadro",
+                           "properties": {
+                               "x": { "type": "number" }, "y": { "type": "number" },
+                               "dx": { "type": "number" }, "dy": { "type": "number" },
+                               "rolagem": { "type": "number" } },
+                           "additionalProperties": false },
+            }),
         ),
         ferramenta(
             "parar",
@@ -373,12 +473,21 @@ pub fn chamar(nome: &str, argumentos: &Value, contexto: &Contexto) -> Option<Val
         "estado_da_rede" => consultar(contexto, Consulta::Rede),
         "listar_objetos" => consultar(contexto, Consulta::Objetos),
         "ler_objeto" => ler_objeto(argumentos, contexto),
+        "listar_arquivos" if argumentos["importaveis"] == true => listar_importaveis(contexto),
         "listar_arquivos" => listar_arquivos(argumentos, contexto),
         "ler_arquivo" => ler_arquivo(argumentos, contexto),
         "ler_console" => inteiro(argumentos, "ultimas")
             .and_then(|n| consultar(contexto, Consulta::Console(n.unwrap_or(100)))),
         "erros_dos_scripts" => erros_dos_scripts(contexto),
         "capturar_vista" => return Some(capturar_vista(argumentos, contexto).unwrap_or_else(erro)),
+        "formato_dos_componentes" => cadeia(argumentos, "nome").and_then(|nome| {
+            let resposta = match nome {
+                Some(nome) => formatos::formato(nome)?,
+                None => json!({ "formatos": formatos::FORMATOS
+                    .map(|(nome, o_que)| json!({ "nome": nome, "o_que": o_que })) }),
+            };
+            Ok(em_json(&resposta))
+        }),
         "api_dos_scripts" => Ok(texto(api_dos_scripts().to_string())),
         _ if DO_PLAY.contains(&nome) => consultar(
             contexto,
@@ -478,9 +587,75 @@ fn listar_arquivos(argumentos: &Value, contexto: &Contexto) -> Result<Value, Str
     Ok(em_json(&json!({ "arquivos": itens })))
 }
 
+/// As pastas são lidas aqui, na thread do servidor, para não parar o editor.
+fn listar_importaveis(contexto: &Contexto) -> Result<Value, String> {
+    let Retorno::Json(estado) = (contexto.mundo)(Consulta::Estado)? else {
+        return Err("resposta inesperada".into());
+    };
+    let liberadas: Vec<PathBuf> = estado["pastas_liberadas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(PathBuf::from))
+        .collect();
+    let (achados, cortada) = importacao::listar(&liberadas);
+    let itens: Vec<Value> = achados
+        .into_iter()
+        .map(|(caminho, bytes)| {
+            json!({
+                "origem": caminho.display().to_string(),
+                "tipo": Item::de(&caminho).map(Item::nome),
+                "bytes": bytes,
+            })
+        })
+        .collect();
+    let mut saida = json!({ "pastas_liberadas": liberadas, "arquivos": itens });
+    if cortada {
+        saida["aviso"] = json!("há mais arquivos; peça para a pessoa liberar uma pasta menor");
+    }
+    Ok(em_json(&saida))
+}
+
+/// A figura reduzida, para caber na resposta, e o tamanho de verdade.
+fn ler_imagem(caminho: &str, real: &Path) -> Result<Value, String> {
+    let bytes = std::fs::metadata(real).map_err(|e| e.to_string())?.len();
+    if bytes > MAIOR_IMAGEM {
+        return Err(format!("imagem grande demais: {caminho}"));
+    }
+    let mut leitor = image::ImageReader::open(real)
+        .and_then(image::ImageReader::with_guessed_format)
+        .map_err(|e| e.to_string())?;
+    leitor.limits(image::Limits::default());
+    let imagem = leitor.decode().map_err(|e| format!("{caminho}: {e}"))?;
+    let (largura, altura) = (imagem.width(), imagem.height());
+    let mostrada = match largura.max(altura) > LADO_DA_IMAGEM {
+        true => imagem.thumbnail(LADO_DA_IMAGEM, LADO_DA_IMAGEM),
+        false => imagem,
+    };
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(mostrada.to_rgba8())
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "content": [
+            { "type": "image", "data": STANDARD.encode(png.into_inner()), "mimeType": "image/png" },
+            { "type": "text", "text": json!({
+                "caminho": caminho, "largura": largura, "altura": altura, "bytes": bytes,
+            }).to_string() },
+        ],
+        "isError": false,
+    }))
+}
+
 fn ler_arquivo(argumentos: &Value, contexto: &Contexto) -> Result<Value, String> {
     let caminho = cadeia(argumentos, "caminho")?.ok_or("passe o caminho")?;
     let caminho = arquivos::normalizar(caminho)?;
+    if !arquivos::e_de_texto(&caminho)
+        && let Ok(real) = arquivos::resolver(contexto.raiz, &caminho)
+        && Item::de(&real) == Some(Item::Imagem)
+    {
+        return ler_imagem(&caminho, &real);
+    }
     let inicial = inteiro(argumentos, "linha_inicial")?.unwrap_or(1).max(1);
     let quantas = inteiro(argumentos, "linhas")?.unwrap_or(LINHAS);
     let do_editor = nao_salvos(contexto).remove(&caminho);
@@ -606,7 +781,26 @@ fn capturar_vista(argumentos: &Value, contexto: &Contexto) -> Result<Value, Stri
     let largura = inteiro(argumentos, "largura_max")?
         .unwrap_or(1280)
         .clamp(64, 2560) as u32;
-    let Retorno::Vista(vista) = (contexto.mundo)(Consulta::Vista)? else {
+    let numero = |nome: &str| match argumentos.get(nome) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(|n| Some(n as f32))
+            .ok_or_else(|| format!("\"{nome}\" precisa ser um número")),
+    };
+    let olhar = Olhar {
+        aba: match cadeia(argumentos, "aba")? {
+            None => None,
+            Some("cena") => Some(Aba::Cena),
+            Some("jogo") => Some(Aba::Jogo),
+            Some(outra) => return Err(format!("\"aba\" é cena ou jogo, não \"{outra}\"")),
+        },
+        foco: inteiro(argumentos, "foco")?.map(|id| id as u32),
+        distancia: numero("distancia")?,
+        giro: numero("giro")?,
+        inclinacao: numero("inclinacao")?,
+    };
+    let Retorno::Vista(vista) = (contexto.mundo)(Consulta::Vista(olhar))? else {
         return Err("resposta inesperada".into());
     };
     let (png, medida) = recortar(*vista, largura)?;

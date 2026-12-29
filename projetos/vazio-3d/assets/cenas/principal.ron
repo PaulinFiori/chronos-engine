@@ -1,0 +1,12 @@
+(
+    objetos: [
+        (nome: "Chao", tipo: Plano(tamanho: 20.0, cor: (90, 110, 95)), fisica: Some((colisores: [(forma: Caixa(tamanho: (20.0, 0.2, 20.0)), centro: (0.0, -0.1, 0.0))]))),
+        (nome: "Sol", posicao: (4.0, 8.0, 4.0), rotacao: (-63.4349, 24.0948, 39.2315), tipo: Sol(lux: 10000.0)),
+        (nome: "Camera", posicao: (0.0, 6.0, 10.0), rotacao: (-28.0, 0.0, 0.0), tipo: Camera),
+        (nome: "Tela", tipo: Canvas(largura: 1280.0, altura: 720.0)),
+        (nome: "Menu de pausa", pai: Some(3), posicao: (0.0, 0.0, 100.0), tipo: Grupo(direcao: Coluna, espacamento: 12.0, alinhamento: Centro, tela_inteira: true, cor: (14, 16, 26), opacidade: 0.82), logica: Some((eventos: [(evento: "ao_apertar:pausa", acao: Some(Pausar)), (evento: "ao_apertar:pausa", acao: Some(Mostrar))], oculto: true))),
+        (nome: "Menu de pausa (título)", pai: Some(4), posicao: (0.0, 0.0, 1.0), tipo: Texto(texto: "Pausado", tamanho: 48.0, cor: (255, 255, 255))),
+        (nome: "Continuar", pai: Some(4), posicao: (0.0, 0.0, 2.0), tipo: Botao(texto: "Continuar", tamanho: (380.0, 48.0)), logica: Some((eventos: [(evento: "ao_clicar", acao: Some(Continuar)), (evento: "ao_clicar", alvo: "Menu de pausa", acao: Some(Esconder))]))),
+        (nome: "Sair", pai: Some(4), posicao: (0.0, 0.0, 3.0), tipo: Botao(texto: "Sair", tamanho: (380.0, 48.0)), logica: Some((eventos: [(evento: "ao_clicar", acao: Some(Sair))]))),
+    ],
+)

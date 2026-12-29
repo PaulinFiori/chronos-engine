@@ -255,8 +255,22 @@ própria engine, com o editor aberto.
    conectar está no `AGENTS.md`. **Não foi usado no Windows.**
 2. ~~Edição de objetos e arquivos.~~ Feito (26/12/2026). **Não foi usada no
    Windows.**
-3. ~~Controle do Play.~~ Feito (26/12/2026). Simular teclas e mouse ficou de
-   fora. **Não foi usado no Windows.**
+3. ~~Controle do Play.~~ Feito (26/12/2026). **Não foi usado no Windows.**
+4. ~~Fazer o que o editor faz: componentes, cenas, importar, jogar com ações e
+   cliques.~~ Feito (29/12/2026). De fora, com o motivo: criar projeto (é outro
+   editor), ligar o MCP e permitir alterações (são a chave da pessoa),
+   preferências, painéis e seleção (são da pessoa), editar durante o Play e
+   pontos de parada (só na tela), controle físico e vibração (precisam do
+   aparelho). **Não foi usado no Windows.**
+
+Prova (29/12/2026): a Aventura 3D foi recriada só pelo MCP num projeto Vazio 3D
+(scripts, materiais, objetos, eventos, importação, Play até a vitória e build
+para Linux, que abriu sozinho). Fora dele: criar o projeto, marcar **Permitir
+alterações** e liberar a pasta de importação, que são passos da pessoa.
+
+Também de 29/12/2026: projetos-modelo (Vazio 3D e 2D, Aventura 3D, Plataforma
+2D) e tutorial. **Não foram testados:** build dos modelos em Windows, Web e
+Android, e o tutorial seguido por uma pessoa com o mouse.
 
 **Pronto quando:** uma IA monta um objeto com script, dá Play e confere o
 resultado sem o usuário copiar nada.

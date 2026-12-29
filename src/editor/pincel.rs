@@ -422,6 +422,7 @@ impl Pintura<'_> {
                     caminho: arquivo,
                     antes,
                     depois: Some(depois),
+                    ..default()
                 }),
                 Ok(None) => {}
                 Err(erro) => console.escrever(format!("Erro: {arquivo}: {erro}")),

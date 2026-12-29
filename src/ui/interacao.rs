@@ -263,10 +263,21 @@ fn usar(
         *quadro = 0;
         return;
     }
-    if jogo.modo == Modo::Pausado || jogo.carregando {
-        menus.soltar_tudo();
+    // O MCP joga com o jogo pausado, avançando quadros: entre um avanço e outro
+    // o menu fica como estava.
+    let simulada = do_jogo.as_ref().and_then(|e| e.simulada().cloned());
+    let avancando = simulada.is_some() && jogo.avancando();
+    if jogo.carregando || jogo.modo == Modo::Pausado && !avancando {
+        if simulada.is_none() || jogo.carregando {
+            menus.soltar_tudo();
+        }
         return;
     }
+    let clique_simulado = do_jogo
+        .as_mut()
+        .filter(|_| simulada.is_some())
+        .and_then(|e| e.simulada_mut()?.clicar.take());
+    menus.entradas.simular(simulada);
     *quadro += 1;
     let padrao = ConfigDoProjeto::default();
     let config = config.as_deref().unwrap_or(&padrao);
@@ -367,7 +378,7 @@ fn usar(
     };
     let mut engolir: Vec<String> = Vec::new();
 
-    if let Some(nome) = clique_pedido(*quadro) {
+    if let Some(nome) = clique_simulado.clone().or_else(|| clique_pedido(*quadro)) {
         let achado = objetos.iter().find(|o| o.2.as_str() == nome);
         match achado.and_then(|o| item(o.0)) {
             Some(i) => {
@@ -376,6 +387,11 @@ fn usar(
                 }
                 menus.foco = Some(i.caixa.entidade);
                 menus.mostrar_foco = true;
+            }
+            None if clique_simulado.is_some() => {
+                if let Some(simulada) = do_jogo.as_mut().and_then(|e| e.simulada_mut()) {
+                    simulada.sem_alvo = Some(nome);
+                }
             }
             None => warn!("CHRONOS_CLICAR: \"{nome}\" não está na tela"),
         }

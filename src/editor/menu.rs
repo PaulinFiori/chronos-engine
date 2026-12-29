@@ -42,6 +42,7 @@ pub enum Pedido {
     MostrarProjeto,
     MostrarConsole,
     RestaurarLayout,
+    Tutorial,
     Documentacao,
     ApiDosScripts,
     Sobre,
@@ -310,6 +311,7 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
             );
         });
         menu(ui, "Ajuda", &mut |ui| {
+            item(ui, true, "Tutorial", "", Pedido::Tutorial, s);
             item(ui, true, "Documentação", "", Pedido::Documentacao, s);
             item(ui, true, "API dos scripts", "", Pedido::ApiDosScripts, s);
             ui.separator();

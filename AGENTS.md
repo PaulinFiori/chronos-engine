@@ -32,7 +32,9 @@ cargo fmt --all                 # antes de terminar
 ```
 
 Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
-`--novo-projeto <pasta> [--nome X] [--2d] [--versionamento nenhum|git|plastic]` e `--instalar <pasta>` (copia o próprio
+`--novo-projeto <pasta> [--nome X] [--2d | --projeto-modelo <chave>]
+[--versionamento nenhum|git|plastic]`, `--projetos-modelo` (lista os modelos, usada
+pelo Hub) e `--instalar <pasta>` (copia o próprio
 executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release).
 
 Para rede: `--jogo` (abre o projeto como jogo, sem editor), `--hospedar`,
@@ -52,6 +54,7 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/main.rs` | Executável desktop e ponto de entrada Web (`iniciar_jogo`) |
 | `src/lib.rs` | Monta o app (desktop, Web e Android `#[bevy_main]`) e captura de tela automática |
 | `src/inicio.rs` | Argumentos da linha de comando e instalação do editor |
+| `src/modelos_de_projeto.rs` | Projetos-modelo embutidos no executável (arquivos em `projetos/`) e os testes que os jogam |
 | `crates/chronos_ui/src/tema.rs` | Temas claro e escuro (`Paleta`), fontes, cartões, modais, barra sem moldura e `BordaDaJanela::octante()` (compartilhado entre Editor e Hub) |
 | `crates/chronos_ui/src/seletor.rs` | Campo de caminho com o seletor de arquivos do sistema (compartilhado entre Editor e Hub) |
 | `hub/src/main.rs` | Chronos Hub: telas Projetos e Editores (usa `chronos_ui`) |
@@ -140,6 +143,11 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/mcp/ferramentas.rs` | Lista das ferramentas e as de leitura de arquivo |
 | `src/mcp/mundo.rs` | O que as ferramentas leem do mundo |
 | `src/mcp/escrita.rs` | Ferramentas que alteram: permissão, recusas, validação e desfazer |
+| `src/mcp/escrita/objetos.rs` | `criar_objeto`, `mudar_objeto`, `excluir_objetos` e os componentes |
+| `src/mcp/escrita/itens.rs` | `importar_arquivo`, `excluir_arquivo` e prefabs |
+| `src/mcp/escrita/cenas.rs` | `abrir_cena`, `salvar_cena`, `desfazer` e `configurar_projeto` |
+| `src/mcp/formatos.rs` | `formato_dos_componentes`: campos e exemplo de cada um |
+| `src/mcp/importacao.rs` | Pastas que a pessoa liberou para importar |
 | `src/mcp/play.rs` | `jogar`, `pausar`, `avancar` e `parar` |
 | `src/mcp/arquivos.rs` | Leitura e escrita presas à pasta `assets/` |
 | `src/editor/mod.rs` | Painéis encaixáveis, atalhos, barra de status e integração do editor |
@@ -176,6 +184,7 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/editor/script/texto.rs` | Funções puras de texto, cursor, seleção, atalhos e operações por linha |
 | `src/editor/completar.rs` | Sugestões do autocompletar |
 | `src/editor/ajuda.rs` | F1 e visualização formatada da API dos scripts (seções, Markdown e Rhai) |
+| `src/editor/tutorial.rs` | Painel Tutorial (Ajuda > Tutorial), com o `docs/tutorial.md` embutido |
 | `src/editor/dobras.rs` | Blocos entre chaves e o texto diagramado com eles dobrados |
 | `src/editor/realce.rs` | Cores do código Rhai |
 | `src/editor/externo.rs` | Abre scripts no editor externo, como alternativa |
@@ -254,6 +263,9 @@ testes/arena              até 4 bonecos com predição, moeda e um bot, tudo po
 testes/fisica             projeto com escada, paredes e rampas de 30° e 55°; o
                           `percurso.glb` sai de `ferramentas/percurso_de_teste.py`
 .lixeira/                 itens excluídos pelo editor (fora do Git)
+projetos/                 os projetos-modelo (vazio-3d, vazio-2d, aventura-3d,
+                          plataforma-2d), cada um com `LEIA-ME.md` e créditos; a
+                          arte sai de `ferramentas/arte_dos_projetos.py`
 ```
 
 `assets/` é conteúdo do usuário, editado pelo editor. Não sobrescreva sem
@@ -452,6 +464,21 @@ terminar.
   `.plastic/plastic.selector`.
 - Os testes do Git usam o `git` instalado; os do Plastic não usam o `cm`.
 - `CHRONOS_PAINEL=Versionamento` abre o painel nas capturas.
+
+## Projetos-modelo e tutorial
+
+- Arquivo novo ou removido em `projetos/<chave>/` muda também a lista em
+  `modelos_de_projeto.rs` (um teste compara as duas). Eles são criados por cima
+  de um projeto comum: **Arquivo > Novo projeto** ("Começar de"), o Hub e
+  `--projeto-modelo`. O Hub pergunta a lista ao editor; com editor antigo, fica
+  a escolha 3D/2D.
+- Cada modelo tem um teste que o cria, dá Play e joga até o fim por
+  `Entradas::simular`. Mecânica de jogo fica nos scripts deles, nunca em Rust.
+- `docs/tutorial.md`: capítulos são `## `; o script de um passo vem depois de
+  "O arquivo é `scripts/x.rhai`" num bloco `rhai`; todo nome em **negrito** tem
+  de existir na interface (entre `**` e `**`, `A » B` é um caminho de menu).
+  Testes cobram os dois: `editor/tutorial.rs` e
+  `o_jogo_do_tutorial_se_vence_e_recomeca`.
 
 ## Mudanças feitas fora do editor
 
@@ -840,7 +867,7 @@ terminar.
   colisores sólidos sem Rigidbody nem script, ou de Rigidbody estático
   (`navegacao::e_cenario`). Nada é gravado em arquivo.
 - As medidas do inimigo ficam em `navegacao`, no `projeto.ron` (só se mudadas),
-  em Arquivo > Configurações do projeto. Valem para todos.
+  em Editar > Configurações do projeto. Valem para todos.
 - `navegacao::preparar` entrega o cenário aos scripts no primeiro passo do Play
   e na troca de cena; a grade só é calculada no primeiro `caminho()`. O que se
   move ou é criado depois não recorta a área.
@@ -892,17 +919,36 @@ não mudam entre sessões.
 
 Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
 `ler_arquivo`, `ler_console`, `erros_dos_scripts`, `capturar_vista`,
-`api_dos_scripts` e `estado_da_rede` (dos segredos, só os nomes das chaves).
+`api_dos_scripts`, `formato_dos_componentes` e `estado_da_rede` (dos segredos, só
+os nomes das chaves).
 
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
-`escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena`,
-`salvar_cena`, `configurar_projeto`, `editar_terreno`,
-`editar_vegetacao`, `editar_mapa`, `executar_extensao`, `calcular_luz` e
-`exportar_jogo` (os dois últimos rodam em segundo plano, sem entrar no desfazer;
-`exportar_jogo` (aceita `servidor`) grava só dentro de `build/` do projeto usando o modelo padrão ou
-compilação pelo código-fonte e reporta andamento/erro em `estado.build`).
+`escrever_arquivo`, `editar_arquivo`, `importar_arquivo`, `excluir_arquivo`,
+`abrir_cena`, `salvar_cena`, `desfazer`, `configurar_projeto`,
+`editar_terreno`, `editar_vegetacao`, `editar_mapa`, `executar_extensao`,
+`calcular_luz` e `exportar_jogo` (os dois últimos rodam em segundo plano, sem
+entrar no desfazer; `exportar_jogo` (aceita `servidor`) grava só dentro de `build/` e, com
+`baixar_modelo`, busca o modelo oficial; acompanhe em `estado.build`).
 
 Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
+
+`criar_objeto` e `mudar_objeto` levam os componentes inteiros (física,
+animação, partículas, navegação, visual, eventos, variáveis, osso, áudio,
+material, scripts e rede); os formatos saem de `formato_dos_componentes`.
+
+### Importar de fora do projeto
+
+Na janela do MCP a pessoa adiciona pastas pelo seletor do sistema; a lista
+começa vazia a cada abertura. `importar_arquivo` só copia imagem, som e modelo
+3D de dentro delas, recusa ocultos, `..`, links que saem da pasta e arquivo
+grande demais, e não substitui nada. `listar_arquivos` com `importaveis` mostra
+o que há.
+
+### Fora do MCP
+
+Criar projeto (use `--novo-projeto`); ligar o MCP e permitir alterações;
+preferências, tema, painéis e seleção; editar durante o Play; pontos de parada;
+descartar cena não salva; controle físico e vibração.
 
 ### Play
 
@@ -913,6 +959,9 @@ Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
   a pessoa iniciou, e não olham o editor ocupado.
 - `pausar` alterna, ou segue `pausado`. `avancar` (`quadros`, 1 a 120) só com o
   jogo pausado, um por vez; `quadros_avancados` é menor se algo o interrompeu.
+  `segurar`, `mouse` e `clicar` jogam sem tocar no teclado nem no mouse da
+  pessoa (`Entradas::simular`): o que se segura vale até o `avancar` seguinte.
+- `capturar_vista` com `aba` ou `foco` muda a vista só durante a captura.
 - Respondem com `modo`, `mensagens` (no `jogar`, as dele; nos outros, as novas
   desde a resposta anterior de um comando de Play) e `ponto_de_parada`, se o
   depurador pausou o jogo (`estado` também o traz).
@@ -1007,7 +1056,7 @@ fn variaveis() {
 
 ### Entrada (teclado, mouse, toque e ações)
 
-- **Ações do mapa de entrada** (`Arquivo > Configurações do projeto`): valem para teclado, mouse e controle. Use `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` (quadro do aperto), `jogo.soltou_acao.pular` (quadro da soltura) e `jogo.valor.frente` (0 a 1; teclas valem 1, analógicos e gatilhos são graduais).
+- **Ações do mapa de entrada** (`Editar > Configurações do projeto`): valem para teclado, mouse e controle. Use `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` (quadro do aperto), `jogo.soltou_acao.pular` (quadro da soltura) e `jogo.valor.frente` (0 a 1; teclas valem 1, analógicos e gatilhos são graduais).
 - **Teclado direto**: `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto). Aceita letras, `0` a `9` (em `jogo.tecla["1"]`), `espaco`, `shift`, `ctrl`, `alt`, `enter`, `tab`, `esc`, `cima`, `baixo`, `esquerda` e `direita`.
 - **Mouse**: `jogo.mouse` traz `x`, `y` (na vista do jogo), `dx`, `dy` (movimento do quadro), `rolagem`, `esquerdo`, `direito` e `meio`.
 - **Cursor preso**: `travar_mouse(true)` prende e esconde o cursor para `jogo.mouse.dx/dy` girar a câmera sem sair da janela (`travar_mouse(false)` solta). No editor vale só no Play da aba Jogo. **Esc** solta, e um clique no jogo prende novamente (esse clique não chega ao script). Também solta ao pausar, parar, num ponto de parada ou ao perder foco. Preso, os painéis não recebem cliques e `jogo.mouse.x/y` aponta o centro da vista. Pode ser chamado todo quadro sem desfazer o Esc.
@@ -1209,7 +1258,7 @@ descarregar_trecho("Vila");         // descarrega mesmo perto (até o Parar)
 
 - **Troca de cena**: timers e variáveis locais dos objetos são descartados, a escala do tempo é mantida e a cena nova roda `ao_iniciar`. Parar volta à cena aberta no editor. Cena inexistente registra erro no Console sem derrubar o jogo.
 - **Terreno**: a altura do terreno num ponto pode ser obtida com `raio()` para baixo.
-- **Scripts globais**: configure em `Arquivo > Configurações do projeto`. Não pertencem a nenhum objeto, rodam antes dos demais scripts e sobrevivem à troca de cena (zeram a cada Play). Seu `obj` contém os valores globais, acessíveis em qualquer script via `jogo.global`:
+- **Scripts globais**: configure em `Editar > Configurações do projeto`. Não pertencem a nenhum objeto, rodam antes dos demais scripts e sobrevivem à troca de cena (zeram a cada Play). Seu `obj` contém os valores globais, acessíveis em qualquer script via `jogo.global`:
 
 ```rhai
 // scripts/placar.rhai (global — não precisa devolver obj)

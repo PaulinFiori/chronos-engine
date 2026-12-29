@@ -191,6 +191,11 @@ fn analisar_blocos(texto: &str) -> Vec<Bloco> {
             saida.push(Bloco::Subtitulo(titulo.trim().to_string()));
             continue;
         }
+        // Cada item numerado começa o seu parágrafo.
+        let numero = aparada.trim_start_matches(|c: char| c.is_ascii_digit());
+        if numero.len() < aparada.len() && numero.starts_with(". ") {
+            fechar_texto(&mut saida, &mut paragrafo, &mut item);
+        }
         if let Some(resto) = aparada.strip_prefix("- ") {
             fechar_texto(&mut saida, &mut paragrafo, &mut item);
             item = Some(resto.trim().to_string());

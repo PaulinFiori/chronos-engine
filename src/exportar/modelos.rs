@@ -187,7 +187,7 @@ fn baixar(
     Ok(())
 }
 
-fn validar_modelo(plataforma: Plataforma, raiz: &Path) -> Result<(), String> {
+pub(super) fn validar_modelo(plataforma: Plataforma, raiz: &Path) -> Result<(), String> {
     match plataforma {
         Plataforma::Web => conferir_modelo_web(raiz).map(|_| ()),
         Plataforma::Android => conferir_modelo_android(raiz).map(|_| ()),
@@ -509,6 +509,79 @@ mod testes {
         );
         thread.join().unwrap();
 
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Sem o modelo, o build espera o download e começa sozinho; com ele, não
+    /// baixa de novo. Um pacote que não confere vira o erro do build.
+    #[test]
+    fn o_build_baixa_o_modelo_que_falta() {
+        use crate::exportar::{BuildPedido, EstadoDoBuild, SituacaoDoBuild};
+        let base = pasta_temp("depois");
+        let assets = base.join("jogo/assets");
+        fs::create_dir_all(assets.join("cenas")).unwrap();
+        fs::write(assets.join("cenas/principal.ron"), "(objetos: [])").unwrap();
+        let desc = format!("(versao: \"{VERSAO}\", executavel: \"chronos_jogo.js\")");
+        let (tar, tamanho, sha) = empacotar_modelo(
+            &base,
+            "web.tar.gz",
+            &[
+                (ARQUIVO_DO_EDITOR, desc.as_bytes()),
+                ("chronos_jogo.js", b"export default function() {}"),
+                ("chronos_jogo_bg.wasm", b"\0asm\x01\x00\x00\x00"),
+            ],
+            None,
+        );
+        let tar = tar.to_str().unwrap();
+        let mut estado = EstadoDoBuild {
+            modelos_raiz: Some(base.join("modelos")),
+            ..Default::default()
+        };
+        let pedido = BuildPedido {
+            destino: base.join("jogo/build/web"),
+            assets,
+            destino_exibicao: "build/web".into(),
+            nome: "Teste".into(),
+            icone: String::new(),
+            orientacao_android: Default::default(),
+            plataforma: Plataforma::Web,
+            servidor: false,
+        };
+        let terminar = |estado: &mut EstadoDoBuild| {
+            for _ in 0..2000 {
+                estado.atualizar();
+                if !estado.em_andamento() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            format!("{:?}", estado.ultimo().unwrap().situacao)
+        };
+
+        let errado = "0".repeat(64);
+        let indice = escrever_indice(&base, &[(VERSAO, PACOTE_WEB, tar, tamanho, &errado)]);
+        estado.indice = Some(indice.display().to_string());
+        estado.iniciar_baixando(pedido.clone()).unwrap();
+        assert!(estado.iniciar_baixando(pedido.clone()).is_err());
+        let erro = terminar(&mut estado);
+        assert!(erro.contains("SHA-256"), "{erro}");
+        assert!(!pedido.destino.exists());
+
+        escrever_indice(&base, &[(VERSAO, PACOTE_WEB, tar, tamanho, &sha)]);
+        estado.iniciar_baixando(pedido.clone()).unwrap();
+        terminar(&mut estado);
+        let situacao = &estado.ultimo().unwrap().situacao;
+        assert!(
+            matches!(situacao, SituacaoDoBuild::Concluido(_)),
+            "{situacao:?}"
+        );
+        assert!(pedido.destino.join("index.html").is_file());
+
+        // Já instalado: nem olha o índice.
+        estado.indice = Some("/nao/existe.ron".into());
+        estado.iniciar_baixando(pedido).unwrap();
+        assert!(estado.download_em_andamento().is_none());
+        assert!(terminar(&mut estado).contains("Concluido"));
         fs::remove_dir_all(base).unwrap();
     }
 }

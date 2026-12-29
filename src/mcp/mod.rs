@@ -9,6 +9,8 @@
 pub(crate) mod arquivos;
 mod escrita;
 mod ferramentas;
+mod formatos;
+mod importacao;
 mod mundo;
 mod play;
 mod protocolo;
@@ -116,6 +118,9 @@ pub struct Mcp {
     pub acesso: Acesso,
     /// "Permitir alterações": nunca é gravado.
     pub permitir_alteracoes: bool,
+    /// Pastas de fora do projeto de onde a pessoa deixou importar. Nunca são
+    /// gravadas.
+    pub pastas_liberadas: Vec<PathBuf>,
     /// Por que não dá para alterar agora; o editor diz a cada quadro.
     pub ocupado: Option<&'static str>,
     pub para_o_editor: ParaOEditor,
@@ -125,6 +130,8 @@ pub struct Mcp {
     pub erro: Option<String>,
     /// Comandos de Play que ainda não responderam.
     esperas: Vec<play::Espera>,
+    /// A captura que espera a vista pedida.
+    captura: Option<mundo::Captura>,
     /// Até onde as respostas do Play já levaram o Console.
     console_lido: u64,
     arquivo: Option<PathBuf>,
@@ -137,11 +144,13 @@ impl Mcp {
         Self {
             acesso: arquivo.as_deref().map_or_else(Acesso::default, Acesso::ler),
             permitir_alteracoes: false,
+            pastas_liberadas: Vec::new(),
             ocupado: None,
             para_o_editor: ParaOEditor::default(),
             propagadas: Copias::new(),
             erro: None,
             esperas: Vec::new(),
+            captura: None,
             console_lido: 0,
             arquivo,
             nao_salvos: NaoSalvos::default(),
@@ -180,8 +189,30 @@ impl Mcp {
     pub fn desligar(&mut self) {
         self.servidor = None;
         self.permitir_alteracoes = false;
+        self.pastas_liberadas.clear();
         self.esperas.clear();
         self.erro = None;
+    }
+
+    /// Deixa a IA importar imagens, sons e modelos desta pasta.
+    pub fn liberar_pasta(&mut self, pasta: &Path) -> Result<(), String> {
+        let real = dunce::canonicalize(pasta)
+            .ok()
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| format!("não é uma pasta: {}", pasta.display()))?;
+        if real.parent().is_none() {
+            return Err("escolha uma pasta, não o disco inteiro".into());
+        }
+        if !self.pastas_liberadas.contains(&real) {
+            self.pastas_liberadas.push(real);
+        }
+        Ok(())
+    }
+
+    /// Quantos arquivos a IA pode copiar da pasta, e se passam disso.
+    pub fn importaveis(pasta: &Path) -> (usize, bool) {
+        let (achados, cortada) = importacao::listar(&[pasta.to_path_buf()]);
+        (achados.len(), cortada)
     }
 
     /// Troca o token; o comando antigo deixa de valer.
@@ -259,10 +290,15 @@ fn ligar_pelo_ambiente(mut mcp: ResMut<Mcp>, projeto: Res<Projeto>, mut console:
 fn atender(world: &mut World) {
     let pedidos = match &world.resource::<Mcp>().servidor {
         Some(servidor) => servidor.pedidos(),
-        None => return,
+        None => {
+            // Desligado no meio de uma captura, a vista ainda volta.
+            mundo::continuar_captura(world);
+            return;
+        }
     };
     // Antes dos pedidos novos: os antigos já viram os quadros deste update.
     play::responder_esperas(world);
+    mundo::continuar_captura(world);
     for pedido in pedidos {
         mundo::atender(world, pedido);
     }

@@ -1,0 +1,15 @@
+(
+    nome: "Aventura 3D",
+    cena_inicial: "cenas/principal.ron",
+    acoes: [
+        (nome: "frente", entradas: ["w", "cima", "lstick_cima", "controle_cima"]),
+        (nome: "tras", entradas: ["s", "baixo", "lstick_baixo", "controle_baixo"]),
+        (nome: "esquerda", entradas: ["a", "esquerda", "lstick_esquerda", "controle_esquerda"]),
+        (nome: "direita", entradas: ["d", "direita", "lstick_direita", "controle_direita"]),
+        (nome: "pular", entradas: ["espaco", "controle_a"]),
+        (nome: "atirar", entradas: ["mouse_esquerdo", "controle_rt"]),
+        (nome: "pausa", entradas: ["esc", "controle_start"]),
+    ],
+    scripts_globais: ["scripts/placar.rhai"],
+    icone: "imagens/icone.png",
+)

@@ -57,7 +57,8 @@ impl Trilho {
     }
 }
 
-fn ler_buffers(documento: &gltf::Gltf, pasta: &Path) -> Result<Vec<Vec<u8>>, String> {
+/// Os dados de cada buffer do arquivo, de dentro dele ou dos vizinhos.
+pub fn ler_buffers(documento: &gltf::Gltf, pasta: &Path) -> Result<Vec<Vec<u8>>, String> {
     documento
         .buffers()
         .map(|buffer| match buffer.source() {

@@ -26,11 +26,12 @@ pub enum Painel {
     Desempenho,
     Versionamento,
     Rede,
+    Tutorial,
 }
 
 impl Painel {
     /// Os que podem ser fechados, na ordem do menu Janela. A vista fica sempre.
-    pub const FECHAVEIS: [Self; 12] = [
+    pub const FECHAVEIS: [Self; 13] = [
         Self::Hierarquia,
         Self::Inspetor,
         Self::Projeto,
@@ -43,6 +44,7 @@ impl Painel {
         Self::Desempenho,
         Self::Versionamento,
         Self::Rede,
+        Self::Tutorial,
     ];
 
     pub fn nome(self) -> &'static str {
@@ -60,6 +62,7 @@ impl Painel {
             Self::Desempenho => "Desempenho",
             Self::Versionamento => "Versionamento",
             Self::Rede => "Rede",
+            Self::Tutorial => "Tutorial",
         }
     }
 }
@@ -159,6 +162,8 @@ impl Layout {
         match painel {
             Painel::Hierarquia => arvore.split_left(NodeIndex::root(), 0.18, vec![painel]),
             Painel::Inspetor => arvore.split_right(NodeIndex::root(), 0.77, vec![painel]),
+            // Uma coluna própria: lê-se o passo enquanto se usa o resto.
+            Painel::Tutorial => arvore.split_right(NodeIndex::root(), 0.74, vec![painel]),
             _ => arvore.split_below(NodeIndex::root(), 0.7, vec![painel]),
         };
     }
@@ -310,7 +315,8 @@ impl TabViewer for Visor<'_> {
             | Painel::Traducoes
             | Painel::Desempenho
             | Painel::Versionamento
-            | Painel::Rede => [false, false],
+            | Painel::Rede
+            | Painel::Tutorial => [false, false],
         }
     }
 

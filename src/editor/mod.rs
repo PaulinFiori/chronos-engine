@@ -11,7 +11,7 @@ mod completar;
 mod controle;
 mod desempenho;
 mod dobras;
-mod eventos;
+pub mod eventos;
 pub(crate) mod extensoes;
 mod externo;
 pub(crate) mod hierarquia;
@@ -41,6 +41,7 @@ pub(crate) mod selecao;
 pub(crate) use chronos_ui::seletor;
 pub use chronos_ui::tema;
 mod traducoes;
+mod tutorial;
 mod versionamento;
 pub(crate) mod vista;
 
@@ -813,6 +814,7 @@ fn desenhar_editor(
                 &mut estado.console,
             );
         }
+        Painel::Tutorial => tutorial::desenhar(ui),
         Painel::Animador => {
             let objetos = cena.p1();
             let principal = estado.selecionado.principal();

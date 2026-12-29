@@ -278,6 +278,39 @@ pub fn ler_editor(caminho: &Path) -> Result<Editor, String> {
     })
 }
 
+/// Um projeto-modelo que o editor sabe criar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Modelo {
+    pub chave: String,
+    pub titulo: String,
+    pub descricao: String,
+    pub modo_2d: bool,
+}
+
+/// Os modelos do editor; vazio num editor anterior a eles.
+pub fn modelos(editor: &Editor) -> Vec<Modelo> {
+    let argumentos = ["--projetos-modelo".as_ref()];
+    let saida = rodar(&editor.executavel, &argumentos, Duration::from_secs(5));
+    ler_modelos(&saida.unwrap_or_default())
+}
+
+fn ler_modelos(texto: &str) -> Vec<Modelo> {
+    texto
+        .lines()
+        .filter_map(|linha| {
+            let mut partes = linha.split('\t');
+            let chave = partes.next()?;
+            let modo_2d = partes.next()? == "2d";
+            Some(Modelo {
+                chave: chave.into(),
+                modo_2d,
+                titulo: partes.next()?.into(),
+                descricao: partes.next()?.into(),
+            })
+        })
+        .collect()
+}
+
 /// Cria o projeto com o próprio editor, que sabe o formato da versão dele.
 pub fn criar_projeto(
     editor: &Editor,
@@ -285,6 +318,7 @@ pub fn criar_projeto(
     nome: &str,
     modo_2d: bool,
     versionamento: Versionamento,
+    modelo: Option<&str>,
 ) -> Result<PathBuf, String> {
     let nome = nome.trim();
     if nome.is_empty() || nome.starts_with('.') || nome.contains(['/', '\\']) {
@@ -300,7 +334,10 @@ pub fn criar_projeto(
         "--nome".as_ref(),
         nome.as_ref(),
     ];
-    if modo_2d {
+    if let Some(chave) = modelo {
+        argumentos.push("--projeto-modelo".as_ref());
+        argumentos.push(chave.as_ref());
+    } else if modo_2d {
         argumentos.push("--2d".as_ref());
     }
     // Só vai quando escolhido: um editor antigo não conhece o argumento.
@@ -502,6 +539,16 @@ mod testes {
         fs::write(base.join(".git/HEAD"), "0123abc\n").unwrap();
         assert_eq!(ler_versionamento(&base).as_deref(), Some("Git"));
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn os_modelos_sao_lidos_e_o_resto_e_ignorado() {
+        let lidos = ler_modelos("vazio-3d\t3d\tVazio 3D\tChão.\nruído\n");
+        assert_eq!(lidos.len(), 1);
+        assert_eq!(
+            (lidos[0].titulo.as_str(), lidos[0].modo_2d),
+            ("Vazio 3D", false)
+        );
     }
 
     #[test]

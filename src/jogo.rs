@@ -338,6 +338,10 @@ pub(crate) fn juntar_entradas(
     config: Option<Res<ConfigDoProjeto>>,
     teclas: Option<MessageReader<KeyboardInput>>,
 ) {
+    // O MCP só joga com o jogo pausado, avançando quadros.
+    if jogo.modo != Modo::Pausado && entradas.simulada().is_some() {
+        entradas.simular(None);
+    }
     // Fora do Play (ou pausado) não há passo para ver os toques.
     if !jogo.deve_avancar() {
         entradas.consumir();
@@ -526,8 +530,12 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     let movimento = std::mem::take(&mut controles.mouse.movimento);
     let rolagem = std::mem::take(&mut controles.mouse.rolagem);
     let travado = jogo.trava.travada();
-    let mouse_livre = jogo.mouse_livre || travado;
-    let mouse = if mouse_livre {
+    let simulada = controles.entradas.simulada().cloned();
+    let mouse_livre = jogo.mouse_livre || travado || simulada.is_some();
+    let mouse = if let Some(simulada) = &simulada {
+        let mouse = simulada.mouse.unwrap_or_default();
+        (mouse.posicao, mouse.movimento, mouse.rolagem)
+    } else if mouse_livre {
         // Preso, o ponteiro vale o centro da vista.
         let posicao = match jogo.area_do_jogo.filter(|_| travado) {
             Some(area) => area.half_size(),
@@ -564,7 +572,7 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     };
     let comandos = Comandos {
         entradas: &controles.entradas,
-        teclado: jogo.teclado_livre || travado,
+        teclado: jogo.teclado_livre || travado || simulada.is_some(),
         botoes: mouse_livre,
         mouse,
         toques: &toques_na_vista,

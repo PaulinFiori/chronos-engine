@@ -1,7 +1,9 @@
 //! "Gerar colisores": monta os colisores de um Modelo 3D a partir das malhas,
 //! quando ele chega à cena ou quando se pede no Inspetor.
 
-use bevy::prelude::*;
+use std::path::Path;
+
+use bevy::{math::Affine3A, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use super::{Colisor, Fisica, Forma, Malhas, Modelo, Triangulos};
@@ -69,6 +71,58 @@ pub fn colisores(escolha: GerarColisor, partes: &[Triangulos], tudo: &Triangulos
         GerarColisor::Convexo => vec![Colisor::novo(Forma::Malha { convexa: true })],
         GerarColisor::Partes => vec![Colisor::novo(Forma::Decomposta)],
     }
+}
+
+/// O mesmo, lendo a geometria direto do arquivo, sem esperar o modelo chegar à
+/// tela: serve a quem precisa da resposta na hora (o MCP).
+pub fn do_arquivo(caminho: &Path, escolha: GerarColisor) -> Result<Vec<Colisor>, String> {
+    let partes = partes_do_arquivo(caminho)?;
+    if partes.is_empty() {
+        return Err("o modelo não tem malha para o colisor".into());
+    }
+    Ok(colisores(escolha, &partes, &Triangulos::juntos(&partes)))
+}
+
+/// Cada malha da cena 0 do arquivo, no espaço do modelo.
+fn partes_do_arquivo(caminho: &Path) -> Result<Vec<Triangulos>, String> {
+    let bytes = crate::arquivos::ler_bytes(caminho).map_err(|e| e.to_string())?;
+    let documento = gltf::Gltf::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let pasta = caminho.parent().unwrap_or(Path::new("."));
+    let buffers = crate::animacao::ler_buffers(&documento, pasta)?;
+    let mut partes = Vec::new();
+    let mut fila: Vec<_> = documento
+        .scenes()
+        .next()
+        .into_iter()
+        .flat_map(|cena| cena.nodes())
+        .map(|no| (no, Affine3A::IDENTITY))
+        .collect();
+    while let Some((no, acima)) = fila.pop() {
+        let matriz = Mat4::from_cols_array_2d(&no.transform().matrix());
+        let aqui = acima * Affine3A::from_mat4(matriz);
+        for primitiva in no.mesh().iter().flat_map(|m| m.primitives()) {
+            if primitiva.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let leitor = primitiva.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
+            let Some(posicoes) = leitor.read_positions() else {
+                continue;
+            };
+            let vertices: Vec<Vec3> = posicoes
+                .map(|p| aqui.transform_point3(Vec3::from(p)))
+                .collect();
+            let indices: Vec<u32> = match leitor.read_indices() {
+                Some(i) => i.into_u32().collect(),
+                None => (0..vertices.len() as u32).collect(),
+            };
+            let indices = indices.as_chunks::<3>().0.to_vec();
+            if !indices.is_empty() {
+                partes.push(Triangulos { vertices, indices });
+            }
+        }
+        fila.extend(no.children().map(|filho| (filho, aqui)));
+    }
+    Ok(partes)
 }
 
 pub fn atender(

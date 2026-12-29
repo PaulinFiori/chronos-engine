@@ -6,6 +6,7 @@ use super::{Resposta, campo_de_texto, criar_cena, expandir, seletor, seletor::Al
 use crate::{
     console::Console,
     fisica::GerarColisor,
+    modelos_de_projeto::{self, MODELOS},
     projeto::{Item, Projeto},
     versionamento::TipoDeProvedor,
 };
@@ -14,7 +15,7 @@ use crate::{
 pub(super) struct NovoProjeto<'a> {
     pub nome: &'a mut String,
     pub onde: &'a mut String,
-    pub modo_2d: &'a mut bool,
+    pub modelo: &'a mut usize,
     pub versionamento: &'a mut Option<TipoDeProvedor>,
 }
 
@@ -27,7 +28,7 @@ pub(super) fn novo_projeto(
     let NovoProjeto {
         nome,
         onde,
-        modo_2d,
+        modelo,
         versionamento,
     } = campos;
     let mut fechar = false;
@@ -37,7 +38,7 @@ pub(super) fn novo_projeto(
         Some("Cria a pasta do projeto e abre um novo editor"),
         true,
     );
-    let altura = tema::altura_corpo_modal(ctx, 320.0, 200.0);
+    let altura = tema::altura_corpo_modal(ctx, 460.0, 200.0);
     egui::ScrollArea::vertical()
         .id_salt("novo_projeto_scroll")
         .min_scrolled_height(0.0)
@@ -55,15 +56,17 @@ pub(super) fn novo_projeto(
             let alvos = [("Escolher...", Alvo::Pasta)];
             seletor::campo(ui, onde, "~/Jogos", &alvos, crate::config::casa());
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Tipo").color(tema::paleta().fraco));
-                tema::segmentos(
-                    ui,
-                    modo_2d,
-                    &[(false, "3D"), (true, "2D")],
-                    tema::paleta().destaque,
-                );
-            });
+            ui.label(egui::RichText::new("Começar de").color(tema::paleta().fraco));
+            for (i, m) in MODELOS.iter().enumerate() {
+                ui.radio_value(modelo, i, m.titulo);
+                ui.indent(m.chave, |ui| {
+                    ui.label(
+                        egui::RichText::new(m.descricao)
+                            .small()
+                            .color(tema::paleta().fraco),
+                    );
+                });
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Versionamento").color(tema::paleta().fraco));
@@ -83,12 +86,13 @@ pub(super) fn novo_projeto(
     tema::rodape_modal(ui, |ui| {
         if tema::botao_destaque(ui, "Criar", valido).clicked() {
             let pasta = expandir(onde.trim()).join(nome_limpo);
+            let escolhido = &MODELOS[(*modelo).min(MODELOS.len() - 1)];
             let tipo = *versionamento;
-            match crate::projeto::criar_projeto(&pasta, Some(nome_limpo), *modo_2d, tipo) {
+            match modelos_de_projeto::criar(&pasta, Some(nome_limpo), escolhido.chave, tipo) {
                 Ok(()) => {
                     console.escrever(format!(
                         "Projeto {} criado em {}",
-                        if *modo_2d { "2D" } else { "3D" },
+                        escolhido.titulo,
                         pasta.display()
                     ));
                     // O `git init` fica fora da interface, antes do novo editor.

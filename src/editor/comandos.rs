@@ -60,7 +60,8 @@ pub(super) fn executar_pedido_do_menu(
             *estado.janela = janelas::Janela::NovoProjeto {
                 nome: String::new(),
                 onde: "~/Jogos".into(),
-                modo_2d: estado.config.modo_2d,
+                // O vazio do mesmo tipo do projeto aberto.
+                modelo: usize::from(estado.config.modo_2d),
                 versionamento: None,
             };
         }
@@ -139,6 +140,7 @@ pub(super) fn executar_pedido_do_menu(
             estado.layout.mostrar(Painel::Console);
         }
         Pedido::RestaurarLayout => estado.layout.restaurar(),
+        Pedido::Tutorial => estado.layout.mostrar(Painel::Tutorial),
         Pedido::Documentacao => *estado.janela = janelas::Janela::Documentacao,
         Pedido::ApiDosScripts => *estado.janela = janelas::Janela::ApiDosScripts,
         Pedido::Sobre => *estado.janela = janelas::Janela::Sobre,
@@ -445,11 +447,12 @@ fn voltar(estado: &mut Estado, volta: historico::Volta, desfazendo: bool, altera
         return;
     }
     let aberta = estado.projeto.relativo(&estado.arquivo.caminho);
-    let (mudados, avisos) =
-        historico::trocar_arquivos(&estado.projeto, &volta.arquivos, desfazendo, |nome| {
-            (alterada && nome == aberta)
-                .then(|| "é a cena aberta, com mudanças não salvas".to_string())
-        });
+    let (mudados, avisos) = historico::trocar_arquivos(
+        &estado.projeto,
+        &volta.arquivos,
+        desfazendo,
+        historico::proteger_a_aberta(&aberta, alterada, &volta.arquivos, desfazendo),
+    );
     for aviso in avisos {
         estado.console.escrever(format!("Aviso: {aviso}"));
         estado.layout.mostrar(Painel::Console);

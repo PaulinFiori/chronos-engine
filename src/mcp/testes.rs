@@ -381,7 +381,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(nomes.len(), 30);
+    assert_eq!(nomes.len(), 33);
     for ferramenta in r["result"]["tools"].as_array().unwrap() {
         let nome = ferramenta["name"].as_str().unwrap();
         let anotacoes = &ferramenta["annotations"];
@@ -389,6 +389,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         let destroi = anotacoes["destructiveHint"] == true;
         let altera = [
             "criar_objeto",
+            "importar_arquivo",
             "criar_prefab",
             "abrir_cena",
             "jogar",
@@ -407,10 +408,11 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
             "calcular_luz",
             "executar_extensao",
             "exportar_jogo",
+            "desfazer",
             "parar",
         ];
         assert_eq!(le, !altera.contains(&nome), "{nome}");
-        let destrutivas = &altera[6..];
+        let destrutivas = &altera[7..];
         assert_eq!(destroi, destrutivas.contains(&nome), "{nome}");
     }
     assert!(r["result"]["ttlMs"].is_number() && r["result"]["cacheScope"] == "private");
@@ -644,6 +646,34 @@ fn a_captura_fica_so_com_a_vista() {
     assert!(
         info.contains("\"largura\":100") && info.contains("\"altura\":50"),
         "{info}"
+    );
+}
+
+/// Sem janela não sai imagem, mas a vista muda, espera e volta.
+#[test]
+fn a_captura_com_foco_devolve_a_vista() {
+    use crate::editor::vista::{Aba, AreaDaVista, CameraDoEditor};
+    let mut t = Teste::novo();
+    let camera = CameraDoEditor::nova(false);
+    t.mundo.insert_resource(Aba::Jogo);
+    t.mundo
+        .insert_resource(AreaDaVista(Some(bevy_egui::egui::Rect::EVERYTHING)));
+    let editor = t.mundo.spawn((camera.transform(), camera.clone())).id();
+    for (pedido, motivo) in [
+        (json!({ "foco": 999 }), "999"),
+        (json!({ "aba": "jogo", "foco": 0 }), "aba cena"),
+        (json!({ "aba": "console" }), "cena ou jogo"),
+    ] {
+        let erro = t.recusa("capturar_vista", pedido);
+        assert!(erro.contains(motivo), "{erro}");
+    }
+    let erro = t.recusa("capturar_vista", json!({ "foco": 0, "giro": 90 }));
+    assert!(erro.contains("sem janela"), "{erro}");
+    assert!(*t.mundo.resource::<Aba>() == Aba::Jogo);
+    assert_eq!(*t.mundo.get::<CameraDoEditor>(editor).unwrap(), camera);
+    assert_eq!(
+        *t.mundo.get::<Transform>(editor).unwrap(),
+        camera.transform()
     );
 }
 

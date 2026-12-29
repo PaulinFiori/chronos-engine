@@ -130,7 +130,6 @@ pub fn botao_extra(codigo: u16) -> GamepadButton {
 }
 
 /// Uma entrada que existe no mapa: tecla, mouse ou controle.
-#[cfg(test)]
 pub fn existe(nome: &str) -> bool {
     TECLAS.iter().any(|t| t.0 == nome)
         || BOTOES.iter().any(|b| b.0 == nome)
@@ -246,6 +245,8 @@ pub fn sem_zona_morta(alavanca: Vec2, zona: f32) -> Vec2 {
 /// O que o jogador fez desde o último passo do jogo. As telas são mais rápidas
 /// ou mais lentas que os 60 passos por segundo: os toques ficam guardados até um
 /// passo vê-los, uma vez só.
+///
+/// Com `simulada`, os aparelhos de verdade não contam: quem joga é o MCP.
 #[derive(Resource, Default)]
 pub struct Entradas {
     /// De 0 a 1, o que está segurado agora.
@@ -268,9 +269,53 @@ pub struct Entradas {
     /// Os analógicos, já sem a zona morta; Y para cima.
     pub esquerdo: Vec2,
     pub direito: Vec2,
+    simulada: Option<Simulada>,
+}
+
+/// O que o MCP segura no lugar do teclado, do mouse e dos controles.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Simulada {
+    pub seguradas: Vec<String>,
+    pub mouse: Option<MouseSimulado>,
+    /// O elemento da interface a clicar no próximo quadro.
+    pub clicar: Option<String>,
+    /// O clique que não achou o elemento na tela.
+    pub sem_alvo: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct MouseSimulado {
+    /// Na vista do jogo, em pixels.
+    pub posicao: Vec2,
+    /// O que ele anda em cada quadro.
+    pub movimento: Vec2,
+    pub rolagem: f32,
 }
 
 impl Entradas {
+    /// Troca os aparelhos pelo que o MCP pediu; `None` os devolve. O que
+    /// continua segurado de um pedido para o outro não é apertado de novo.
+    pub fn simular(&mut self, simulada: Option<Simulada>) {
+        for jogador in self.jogadores.iter_mut().take(1) {
+            jogador.simulada.clone_from(&simulada);
+        }
+        self.simulada = simulada;
+    }
+
+    pub fn simulada(&self) -> Option<&Simulada> {
+        self.simulada.as_ref()
+    }
+
+    pub fn simulada_mut(&mut self) -> Option<&mut Simulada> {
+        self.simulada.as_mut()
+    }
+
+    fn finge(&self, nome: &str) -> bool {
+        self.simulada
+            .as_ref()
+            .is_some_and(|s| s.seguradas.iter().any(|n| n == nome))
+    }
+
     pub fn valor(&self, nome: &str) -> f32 {
         if self.engolidas.contains(nome) {
             return 0.0;
@@ -363,7 +408,10 @@ impl Entradas {
         controles: impl IntoIterator<Item = Controle<'a>>,
         zona_morta: f32,
     ) {
-        let mut controles: Vec<Controle> = controles.into_iter().collect();
+        let simulando = self.simulada.is_some();
+        let teclado = teclado.filter(|_| !simulando);
+        let botoes = botoes.filter(|_| !simulando);
+        let mut controles: Vec<Controle> = controles.into_iter().filter(|_| !simulando).collect();
         controles.sort_by_key(|c| c.0.index());
         // Quem saiu libera a vaga; quem chegou fica na primeira livre.
         for vaga in &mut self.vagas {
@@ -380,6 +428,7 @@ impl Entradas {
         }
         self.juntar_um(teclado, botoes, &controles, zona_morta);
         self.jogadores.resize_with(JOGADORES, Self::default);
+        self.jogadores[0].simulada.clone_from(&self.simulada);
         for (i, jogador) in self.jogadores.iter_mut().enumerate() {
             let dele: Vec<Controle> = controles
                 .iter()
@@ -420,6 +469,16 @@ impl Entradas {
         self.direito = controles.iter().fold(Vec2::ZERO, |v, c| {
             maior(v, sem_zona_morta(c.right_stick(), zona_morta))
         });
+        if self.simulada.is_some() {
+            for &(nome, _, fonte) in CONTROLE {
+                match fonte {
+                    Esquerdo(direcao) if self.finge(nome) => self.esquerdo += direcao,
+                    Direito(direcao) if self.finge(nome) => self.direito += direcao,
+                    _ => {}
+                }
+                self.conectado |= self.finge(nome);
+            }
+        }
         for &(nome, codigo) in TECLAS {
             let (segurada, apertada, solta) = teclado.map_or((false, false, false), |t| {
                 (
@@ -515,6 +574,7 @@ impl Entradas {
     }
 
     fn anotar(&mut self, nome: Cow<'static, str>, valor: f32, apertada: bool, solta: bool) {
+        let valor = if self.finge(&nome) { 1.0 } else { valor };
         let antes = self
             .valores
             .get(nome.as_ref())

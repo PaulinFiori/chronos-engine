@@ -4,7 +4,8 @@
     blender --background --python ferramentas/boneco_de_teste.py -- testes/animacao/assets/modelos/boneco.glb
 
 Com `--raiz` depois do caminho, ganha um osso `raiz` e a animação `investida`, que anda para a
-frente por ele (root motion): é o de testes/animador.
+frente por ele (root motion): é o de testes/animador. Com `--sem-espada`, é o herói do
+projeto-modelo projetos/aventura-3d.
 """
 
 import math
@@ -39,6 +40,9 @@ PECAS = [
     ("perna_d", (-0.13, 0, 0.45), (0.17, 0.19, 0.9), (0.05, 0.05, 0.07)),
     ("perna_e", (0.13, 0, 0.45), (0.17, 0.19, 0.9), (0.08, 0.08, 0.11)),
 ]
+
+if "--sem-espada" in sys.argv:
+    PECAS = [p for p in PECAS if p[1] != (-0.32, -0.42, 0.75)]
 
 if RAIZ:
     OSSOS = [("raiz", None, (0, 0, 0), (0, 0, 0.3))] + [

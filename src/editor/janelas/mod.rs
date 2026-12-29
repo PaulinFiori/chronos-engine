@@ -29,11 +29,11 @@ pub(crate) use doc::api_dos_scripts;
 pub enum Janela {
     #[default]
     Nenhuma,
-    /// Nome, pasta mãe e se é 2D.
+    /// Nome, pasta mãe e qual dos projetos-modelo.
     NovoProjeto {
         nome: String,
         onde: String,
-        modo_2d: bool,
+        modelo: usize,
         versionamento: Option<TipoDeProvedor>,
     },
     /// O nome digitado.
@@ -176,13 +176,13 @@ pub fn desenhar(ctx: &egui::Context, janela: &mut Janela, dados: Contexto<'_>) -
             Janela::NovoProjeto {
                 nome,
                 onde,
-                modo_2d,
+                modelo,
                 versionamento,
             } => {
                 let campos = dialogos::NovoProjeto {
                     nome,
                     onde,
-                    modo_2d,
+                    modelo,
                     versionamento,
                 };
                 fechar |= dialogos::novo_projeto(ui, ctx, campos, console);

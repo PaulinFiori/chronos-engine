@@ -60,11 +60,30 @@ pub fn ler_texto(raiz: &Path, relativo: &str) -> Result<String, String> {
 /// O arquivo em si não pode ser um link.
 pub fn destino(raiz: &Path, relativo: &str) -> Result<PathBuf, String> {
     let relativo = normalizar(relativo)?;
-    let extensao = Path::new(&relativo).extension().and_then(|e| e.to_str());
-    if !matches!(extensao, Some("ron" | "rhai" | "wgsl")) {
+    if !e_de_texto(&relativo) {
         return Err(format!(
             "só dá para escrever .ron, .rhai e .wgsl: \"{relativo}\""
         ));
+    }
+    let caminho = lugar(raiz, &relativo)?;
+    if caminho.is_dir() {
+        return Err(format!("não é um arquivo comum: {relativo}"));
+    }
+    Ok(caminho)
+}
+
+/// Os que a IA escreve como texto.
+pub fn e_de_texto(relativo: &str) -> bool {
+    let extensao = Path::new(relativo).extension().and_then(|e| e.to_str());
+    matches!(extensao, Some("ron" | "rhai" | "wgsl"))
+}
+
+/// Onde fica um arquivo ou pasta dentro de `raiz`, existindo ou não. Nem ele
+/// nem as pastas do caminho podem levar para fora, e ele não pode ser um link.
+pub fn lugar(raiz: &Path, relativo: &str) -> Result<PathBuf, String> {
+    let relativo = normalizar(relativo)?;
+    if relativo.is_empty() {
+        return Err("passe um caminho dentro de assets/".into());
     }
     let real = dunce::canonicalize(raiz).map_err(|e| e.to_string())?;
     let fora = || format!("o caminho leva para fora do projeto: {relativo}");
@@ -76,8 +95,8 @@ pub fn destino(raiz: &Path, relativo: &str) -> Result<PathBuf, String> {
         let Ok(dados) = fs::symlink_metadata(&atual) else {
             continue;
         };
-        let e_o_arquivo = partes.peek().is_none();
-        if e_o_arquivo && !dados.is_file() {
+        let e_o_item = partes.peek().is_none();
+        if e_o_item && !dados.is_file() && !dados.is_dir() {
             return Err(format!("não é um arquivo comum: {relativo}"));
         }
         if !dunce::canonicalize(&atual).is_ok_and(|c| c.starts_with(&real)) {
@@ -166,4 +185,27 @@ pub fn listar(raiz: &Path, pasta: &str) -> Result<Vec<Arquivo>, String> {
     }
     achados.sort_by(|a, b| a.caminho.cmp(&b.caminho));
     Ok(achados)
+}
+
+/// Identifica um arquivo ou uma pasta inteira sem ler o conteúdo: nomes,
+/// tamanhos e datas, que mudar de lugar não altera.
+pub fn soma_do_item(caminho: &Path) -> Result<String, String> {
+    fn juntar(caminho: &Path, nome: &str, linhas: &mut Vec<String>) -> std::io::Result<()> {
+        let dados = fs::symlink_metadata(caminho)?;
+        if dados.is_dir() {
+            linhas.push(format!("{nome}/"));
+            for item in fs::read_dir(caminho)? {
+                let item = item?;
+                let dentro = format!("{nome}/{}", item.file_name().to_string_lossy());
+                juntar(&item.path(), &dentro, linhas)?;
+            }
+        } else {
+            linhas.push(format!("{nome}|{}|{:?}", dados.len(), dados.modified()?));
+        }
+        Ok(())
+    }
+    let mut linhas = Vec::new();
+    juntar(caminho, "", &mut linhas).map_err(|e| e.to_string())?;
+    linhas.sort();
+    Ok(versao(linhas.join("\n").as_bytes()))
 }

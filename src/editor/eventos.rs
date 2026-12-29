@@ -7,7 +7,7 @@ use bevy_egui::egui;
 use super::{Objetos, tema};
 use crate::{
     acoes::{self, AcaoPronta},
-    animacao::Clipes,
+    animacao::{Animacao, Clipes},
     audio::Grupo,
     cena::Tipo,
     config::ConfigDoProjeto,
@@ -114,6 +114,78 @@ pub fn emitidos(codigo: &str) -> Vec<String> {
         .collect()
 }
 
+/// O que, num objeto, dá origem a eventos.
+pub struct Fontes<'a> {
+    pub tipo: &'a Tipo,
+    pub scripts: &'a [String],
+    pub animacao: Option<&'a Animacao>,
+    pub agente: bool,
+    pub som: bool,
+    pub logica: Option<&'a Logica>,
+    /// Tem o componente Rede.
+    pub rede: bool,
+}
+
+/// Os eventos que se podem ligar num objeto: (nome, como aparece na lista).
+pub fn disponiveis(
+    fontes: &Fontes,
+    raiz: &std::path::Path,
+    config: &ConfigDoProjeto,
+) -> Vec<(String, String)> {
+    let mut eventos: Vec<(String, String)> = Vec::new();
+    for script in fontes.scripts {
+        let codigo = std::fs::read_to_string(raiz.join(script)).unwrap_or_default();
+        for evento in emitidos(&codigo) {
+            eventos.push((evento.clone(), evento));
+        }
+    }
+    eventos.extend(config.eventos.iter().map(|e| (e.clone(), e.clone())));
+    eventos.extend(DA_ENGINE.map(|(e, n)| (e.to_string(), n.to_string())));
+    match fontes.tipo {
+        Tipo::Botao { .. } => eventos.push(("ao_clicar".into(), "Clicado".into())),
+        Tipo::Barra { .. } | Tipo::Marcacao { .. } | Tipo::Lista { .. } => {
+            eventos.push(("ao_mudar".into(), "Valor mudou".into()));
+        }
+        _ => {}
+    }
+    if matches!(fontes.tipo, Tipo::Modelo { .. }) || fontes.animacao.is_some() {
+        for evento in fontes.animacao.iter().flat_map(|a| a.eventos()) {
+            eventos.push((evento.clone(), format!("Animação: {evento}")));
+        }
+        eventos.push(("ao_terminar_animacao".into(), "Animação terminou".into()));
+    }
+    if fontes.agente {
+        eventos.push(("ao_chegar".into(), "Chegou ao destino".into()));
+    }
+    if fontes.som {
+        eventos.push(("ao_terminar_som".into(), "Som terminou".into()));
+    }
+    // Os de rede só em quem tem a ver com o multiplayer.
+    if config.rede != Default::default()
+        || fontes.rede
+        || eventos.iter().any(|(e, _)| e.starts_with("ao_jogador"))
+        || fontes
+            .scripts
+            .iter()
+            .any(|s| std::fs::read_to_string(raiz.join(s)).is_ok_and(|c| usa_rede(&c)))
+    {
+        eventos.extend(DA_REDE.map(|(e, n)| (e.to_string(), n.to_string())));
+    }
+    for acao in &config.acoes {
+        eventos.push((
+            format!("ao_apertar:{}", acao.nome),
+            format!("Apertou {}", acao.nome),
+        ));
+    }
+    // Os ligados por nome, que nenhum script do objeto emite.
+    for ligacao in fontes.logica.iter().flat_map(|l| &l.eventos) {
+        eventos.push((ligacao.evento.clone(), ligacao.evento.clone()));
+    }
+    let mut vistos = std::collections::HashSet::new();
+    eventos.retain(|e| vistos.insert(e.0.clone()));
+    eventos
+}
+
 /// `ao_porta_entrou_gatilho`, um nome que não repete entre ligações.
 fn nome_de_funcao(objeto: &str, evento: &str) -> String {
     let limpo = |texto: &str| {
@@ -151,60 +223,20 @@ impl Painel {
         let atual = objeto.11.cloned().unwrap_or_default();
         let mut logica = atual.clone();
         let raiz = &projeto.raiz;
-        let acoes = &config.acoes;
 
-        let mut eventos: Vec<(String, String)> = Vec::new();
-        for script in objeto.6.iter().flat_map(|s| &s.0) {
-            let codigo = std::fs::read_to_string(raiz.join(script)).unwrap_or_default();
-            for evento in emitidos(&codigo) {
-                eventos.push((evento.clone(), evento));
-            }
-        }
-        eventos.extend(config.eventos.iter().map(|e| (e.clone(), e.clone())));
-        eventos.extend(DA_ENGINE.map(|(e, n)| (e.to_string(), n.to_string())));
-        match objeto.4 {
-            Tipo::Botao { .. } => eventos.push(("ao_clicar".into(), "Clicado".into())),
-            Tipo::Barra { .. } | Tipo::Marcacao { .. } | Tipo::Lista { .. } => {
-                eventos.push(("ao_mudar".into(), "Valor mudou".into()));
-            }
-            _ => {}
-        }
-        if matches!(objeto.4, Tipo::Modelo { .. }) || objeto.12.is_some() {
-            for evento in objeto.12.iter().flat_map(|a| a.eventos()) {
-                eventos.push((evento.clone(), format!("Animação: {evento}")));
-            }
-            eventos.push(("ao_terminar_animacao".into(), "Animação terminou".into()));
-        }
-        if objeto.14.1.is_some_and(|n| n.agente.is_some()) {
-            eventos.push(("ao_chegar".into(), "Chegou ao destino".into()));
-        }
-        if objeto.9.is_some() {
-            eventos.push(("ao_terminar_som".into(), "Som terminou".into()));
-        }
-        // Os de rede só em quem tem a ver com o multiplayer.
-        if config.rede != Default::default()
-            || objeto.14.3.is_some()
-            || eventos.iter().any(|(e, _)| e.starts_with("ao_jogador"))
-            || objeto
-                .6
-                .iter()
-                .flat_map(|s| &s.0)
-                .any(|s| std::fs::read_to_string(raiz.join(s)).is_ok_and(|c| usa_rede(&c)))
-        {
-            eventos.extend(DA_REDE.map(|(e, n)| (e.to_string(), n.to_string())));
-        }
-        for acao in acoes {
-            eventos.push((
-                format!("ao_apertar:{}", acao.nome),
-                format!("Apertou {}", acao.nome),
-            ));
-        }
-        // Os ligados por nome, que nenhum script do objeto emite.
-        for ligacao in &logica.eventos {
-            eventos.push((ligacao.evento.clone(), ligacao.evento.clone()));
-        }
-        let mut vistos = std::collections::HashSet::new();
-        eventos.retain(|e| vistos.insert(e.0.clone()));
+        let eventos = disponiveis(
+            &Fontes {
+                tipo: objeto.4,
+                scripts: objeto.6.map_or(&[], |s| s.0.as_slice()),
+                animacao: objeto.12,
+                agente: objeto.14.1.is_some_and(|n| n.agente.is_some()),
+                som: objeto.9.is_some(),
+                logica: Some(&logica),
+                rede: objeto.14.3.is_some(),
+            },
+            raiz,
+            config,
+        );
 
         // `CHRONOS_LIGAR=ao_iniciar` abre a janela, para as capturas.
         if !std::mem::replace(&mut self.conferido, true)

@@ -351,3 +351,38 @@ fn passar_o_mouse_nao_refaz_os_nos() {
     assert_eq!(agora, criados);
     assert_eq!(raiz, fonte);
 }
+
+/// O MCP clica pelo nome com o jogo pausado, avançando quadros.
+#[test]
+fn a_ia_clica_e_mexe_nos_controles_com_o_jogo_pausado() {
+    use crate::entrada::Simulada;
+    let (mut app, [um, barra, _]) = app();
+    app.world_mut().resource_mut::<Jogo>().alternar_pausa();
+    let avancar = |app: &mut App, clicar: Option<&str>, segurar: &[&str]| {
+        let mut entradas = app.world_mut().resource_mut::<Entradas>();
+        entradas.simular(Some(Simulada {
+            clicar: clicar.map(Into::into),
+            seguradas: segurar.iter().map(|s| s.to_string()).collect(),
+            ..default()
+        }));
+        app.world_mut().resource_mut::<Jogo>().avancar(2);
+        for _ in 0..6 {
+            app.update();
+        }
+        let entradas = app.world().resource::<Entradas>();
+        entradas.simulada().unwrap().sem_alvo.clone()
+    };
+    let foco = |app: &App| app.world().resource::<interacao::Menus>().foco;
+    assert_eq!(avancar(&mut app, Some("C1"), &[]), None);
+    assert_eq!(foco(&app), Some(um));
+    assert_eq!(avancar(&mut app, Some("C2"), &[]), None);
+    assert_eq!(avancar(&mut app, None, &["direita"]), None);
+    assert_eq!(foco(&app), Some(barra), "entre os avanços o foco fica");
+    assert_eq!(valor(&app, barra), 6.0);
+    assert_eq!(avancar(&mut app, Some("Sumiu"), &[]), Some("Sumiu".into()));
+
+    // Sem a IA, o jogo pausado larga o menu.
+    app.world_mut().resource_mut::<Entradas>().simular(None);
+    app.update();
+    assert_eq!(foco(&app), None);
+}

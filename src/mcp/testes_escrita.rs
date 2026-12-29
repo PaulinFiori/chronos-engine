@@ -1,6 +1,6 @@
 //! As ferramentas que alteram, o desfazer delas e as recusas.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use serde_json::{Value, json};
@@ -116,6 +116,8 @@ pub(super) fn todas() -> Vec<(&'static str, Value)> {
         ("excluir_arquivo", json!({ "caminho": "scripts/anda.rhai" })),
         ("abrir_cena", json!({ "caminho": "cenas/principal.ron" })),
         ("salvar_cena", json!({})),
+        ("desfazer", json!({})),
+        ("importar_arquivo", json!({ "origem": "/tmp/x.png" })),
         ("configurar_projeto", json!({ "nome": "Outro" })),
     ]
 }
@@ -153,6 +155,515 @@ fn sem_permissao_no_play_ou_com_o_editor_ocupado_nada_muda() {
     // Desligar o servidor tira a permissão.
     t.mundo.resource_mut::<Mcp>().desligar();
     assert!(!t.mundo.resource::<Mcp>().permitir_alteracoes);
+}
+
+/// Um modelo com uma malha em cada nó: um tampo e um pé deslocado.
+fn mesa(t: &Teste) {
+    let destino = t.pasta.assets().join("modelos/ponte.gltf");
+    fs::create_dir_all(destino.parent().unwrap()).unwrap();
+    let origem = Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::copy(
+        origem.join("testes/colisor/assets/modelos/ponte.gltf"),
+        destino,
+    )
+    .unwrap();
+}
+
+#[test]
+fn nenhum_campo_do_objeto_fica_fora_do_mcp() {
+    use crate::mcp::{ferramentas, formatos};
+    let propriedades = |nome: &str| {
+        let lista = ferramentas::lista();
+        let f = lista.into_iter().find(|f| f["name"] == nome).unwrap();
+        f["inputSchema"]["properties"].clone()
+    };
+    let (criar, mudar) = (propriedades("criar_objeto"), propriedades("mudar_objeto"));
+    for campo in formatos::nomes::<cena::Objeto>() {
+        // Os dois primeiros são do formato antigo; a ligação com o prefab se
+        // muda por `prefab` (criar) e `desligar_do_prefab`.
+        if ["script", "papel", "prefab"].contains(&campo.as_str()) {
+            continue;
+        }
+        assert!(criar.get(&campo).is_some(), "criar_objeto não tem {campo}");
+        assert!(mudar.get(&campo).is_some(), "mudar_objeto não tem {campo}");
+    }
+    for campo in formatos::nomes::<ConfigDoProjeto>() {
+        let tem = propriedades("configurar_projeto").get(&campo).is_some();
+        assert!(tem || campo == "versao_do_editor", "falta {campo}");
+    }
+    let t = editando();
+    let mut t = t;
+    let f = t.dados("formato_dos_componentes", json!({ "nome": "navegacao" }));
+    assert!(f["campos"]["agente"].to_string().contains("patrulha"));
+    let f = t.dados("formato_dos_componentes", json!({}));
+    assert_eq!(f["formatos"].as_array().unwrap().len(), 16);
+    assert!(
+        t.recusa("formato_dos_componentes", json!({ "nome": "teleporte" }))
+            .contains("não é um formato")
+    );
+}
+
+#[test]
+fn o_componente_rede_entra_recusa_dono_errado_e_se_desfaz() {
+    let mut t = editando();
+    let antes = cena_atual(&mut t);
+    let pedido = |dono: u8| json!({ "tipo": "Capsula", "nome": "Jogador 2", "rede": { "dono": dono, "prever": true } });
+    assert!(t.recusa("criar_objeto", pedido(33)).contains("dono"));
+    assert_eq!(cena_atual(&mut t), antes);
+    t.dados("criar_objeto", pedido(2));
+    let rede = cena_atual(&mut t)
+        .0
+        .iter()
+        .find_map(|o| o.1.rede.clone())
+        .unwrap();
+    assert_eq!((rede.dono, rede.prever, rede.posicao), (2, true, true));
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+#[test]
+fn a_configuracao_da_rede_tem_limites_e_se_grava() {
+    let mut t = editando();
+    let recusa = t.recusa("configurar_projeto", json!({ "rede": { "taxa": 200 } }));
+    assert!(recusa.contains("taxa"), "{recusa}");
+    t.dados(
+        "configurar_projeto",
+        json!({ "rede": { "max_jogadores": 8 } }),
+    );
+    let texto = fs::read_to_string(t.pasta.assets().join("projeto.ron")).unwrap();
+    assert!(texto.contains("max_jogadores: 8"), "{texto}");
+}
+
+#[test]
+fn criar_ja_com_os_componentes_e_um_passo_so() {
+    let mut t = editando();
+    let antes = cena_atual(&mut t);
+    let r = t.dados(
+        "criar_objeto",
+        json!({
+            "tipo": "Capsula", "nome": "Guarda", "posicao": [3, 1, 0],
+            "scripts": ["scripts/anda.rhai"],
+            "fisica": { "personagem": { "altura": 1.6 } },
+            "navegacao": { "agente": { "destino": "Patrulha", "patrulha": ["Caixa", "Sumiu"] } },
+            "logica": { "grupos": ["inimigos"], "eventos": [
+                { "evento": "ao_chegar", "acao": { "Criar": "prefabs/nada.ron" } }] },
+        }),
+    );
+    let avisos = r["avisos"].to_string();
+    assert!(avisos.contains("Sumiu"), "{avisos}");
+    assert!(avisos.contains("prefabs/nada.ron"), "{avisos}");
+    let id = r["id"].as_u64().unwrap();
+    let o = objeto(&mut t, id);
+    assert_eq!(o["fisica"]["personagem"]["altura"], json!(1.6_f32));
+    // O colisor que a forma ganharia não fica junto com o pedido.
+    assert!(o["fisica"].get("colisores").is_none());
+    assert_eq!(o["navegacao"]["agente"]["patrulha"][0], "Caixa");
+    assert_eq!(o["scripts"], json!(["scripts/anda.rhai"]));
+    let eventos = o["eventos_disponiveis"].to_string();
+    for evento in ["ao_chegar", "ao_colidir", "ao_apertar:pular"] {
+        assert!(eventos.contains(evento), "{eventos}");
+    }
+    let lista = t.dados("listar_objetos", json!({}));
+    let componentes = lista["objetos"][3]["componentes"].to_string();
+    assert!(componentes.contains("navegacao"), "{componentes}");
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+    refazer(&mut t);
+    assert_eq!(objeto(&mut t, id)["nome"], "Guarda");
+
+    // Um componente errado não cria nada.
+    let antes = cena_atual(&mut t);
+    for (argumentos, motivo) in [
+        (
+            json!({ "tipo": "Caixa", "navegacao": { "agente": { "raio": 99 } } }),
+            "0.05",
+        ),
+        (
+            json!({ "tipo": "Caixa", "navegacao": { "voa": true } }),
+            "formato_dos_componentes",
+        ),
+        (
+            json!({ "tipo": "Caixa", "scripts": ["scripts/nada.rhai"] }),
+            "não encontrado",
+        ),
+        (
+            json!({ "tipo": "Caixa", "gerar_colisores": "Malha" }),
+            "só vale para um Modelo",
+        ),
+        (
+            json!({ "tipo": "Vazio", "pai": 0, "no_osso": { "osso": "mao" } }),
+            "dentro (\"pai\") de um Modelo",
+        ),
+        (
+            json!({ "tipo": "Caixa", "particulas": { "maximo": 90000 } }),
+            "5000",
+        ),
+        (json!({ "tipo": "Caixa", "copia_de": 0 }), "passe um só"),
+        (json!({ "copia_de": 1 }), "só pode ter uma"),
+    ] {
+        let erro = t.recusa("criar_objeto", argumentos);
+        assert!(erro.contains(motivo), "{erro}");
+    }
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+#[test]
+fn copiar_leva_os_filhos_e_mudar_varios_e_um_passo() {
+    let mut t = editando();
+    let r = t.dados(
+        "criar_objeto",
+        json!({ "copia_de": 0, "nome": "Bau", "posicao": [9, 0, 0] }),
+    );
+    assert_eq!(r["ids_criados"].as_array().unwrap().len(), 2);
+    let (bau, dentro) = (r["id"].as_u64().unwrap(), r["ids_criados"][1].clone());
+    assert_eq!(objeto(&mut t, bau)["posicao"], json!([9.0, 0.0, 0.0]));
+    // O filho foi junto, à mesma distância.
+    let filho = objeto(&mut t, dentro.as_u64().unwrap());
+    assert_eq!(filho["pai"], bau);
+    assert_eq!(filho["posicao"], json!([8.0, -2.0, -3.0]));
+
+    let antes = cena_atual(&mut t);
+    let r = t.dados(
+        "mudar_objeto",
+        json!({ "ids": [0, bau], "logica": { "grupos": ["baus"] }, "escala": [2, 2, 2] }),
+    );
+    assert_eq!(r["ids"], json!([0, bau]));
+    for id in [0, bau] {
+        let o = objeto(&mut t, id);
+        assert_eq!(o["logica"]["grupos"], json!(["baus"]));
+        assert_eq!(o["escala"], json!([2.0, 2.0, 2.0]));
+    }
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+
+    for (argumentos, motivo) in [
+        (json!({ "ids": [0, bau], "nome": "X" }), "de um objeto só"),
+        (
+            json!({ "ids": [bau, dentro], "posicao": [0, 0, 0] }),
+            "o filho vai junto",
+        ),
+        (json!({ "ids": [], "escala": [1, 1, 1] }), "ao menos um"),
+        (json!({ "id": 0, "ids": [1], "nome": "X" }), "não os dois"),
+        // Um dos objetos não existe: nenhum muda.
+        (json!({ "ids": [0, 77], "escala": [3, 3, 3] }), "id 77"),
+        (json!({ "id": 0, "desligar_do_prefab": true }), "prefab"),
+    ] {
+        let erro = t.recusa("mudar_objeto", argumentos);
+        assert!(erro.contains(motivo), "{erro}");
+    }
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+#[test]
+fn os_colisores_do_modelo_saem_do_arquivo_e_o_osso_e_conferido() {
+    use bevy::animation::AnimationTargetId;
+    let mut t = editando();
+    mesa(&t);
+    let r = t.dados(
+        "criar_objeto",
+        json!({ "modelo": "modelos/ponte.gltf", "gerar_colisores": "CaixaPorParte" }),
+    );
+    let id = r["id"].as_u64().unwrap();
+    let o = objeto(&mut t, id);
+    assert_eq!(o["fisica"]["colisores"].as_array().unwrap().len(), 3, "{o}");
+    assert_eq!(o["modelo"]["carregado"], false);
+
+    // Os gatilhos ficam, e só os sólidos são trocados.
+    let gatilho = json!({ "forma": { "Esfera": { "raio": 2 } }, "gatilho": true });
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": id, "fisica": { "colisores": [gatilho] }, "gerar_colisores": "Malha" }),
+    );
+    let colisores = objeto(&mut t, id)["fisica"]["colisores"].clone();
+    assert_eq!(colisores.as_array().unwrap().len(), 2);
+    assert_eq!(colisores[1]["forma"]["Malha"]["convexa"], false);
+
+    // Com o modelo na tela, o nome do osso precisa existir.
+    let modelo = {
+        let (_, entidades) = crate::mcp::mundo::retrato(&mut t.mundo).unwrap();
+        entidades[&(id as u32)]
+    };
+    t.mundo.spawn((
+        Name::new("mao_d"),
+        AnimationTargetId::from_name(&Name::new("mao_d")),
+        ChildOf(modelo),
+    ));
+    assert_eq!(objeto(&mut t, id)["modelo"]["ossos"], json!(["mao_d"]));
+    let caixa = |osso: &str| {
+        json!({ "tipo": "Vazio", "pai": id, "no_osso": { "osso": osso },
+                "fisica": { "colisores": [{ "forma": "Decomposta", "gatilho": true }] } })
+    };
+    assert!(
+        t.recusa("criar_objeto", caixa("pe"))
+            .contains("não tem o osso")
+    );
+    let preso = t.dados("criar_objeto", caixa("mao_d"))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(objeto(&mut t, preso)["no_osso"]["osso"], "mao_d");
+    desfazer(&mut t);
+
+    // A escolha feita ao importar vale para as cópias novas.
+    t.dados(
+        "configurar_projeto",
+        json!({ "colisores_de_modelos": { "modelos/ponte.gltf": "Caixa" } }),
+    );
+    let r = t.dados(
+        "criar_objeto",
+        json!({ "modelo": "modelos/ponte.gltf", "nome": "Outra" }),
+    );
+    let o = objeto(&mut t, r["id"].as_u64().unwrap());
+    assert_eq!(o["fisica"]["colisores"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn desligar_do_prefab_solta_a_copia_inteira() {
+    let mut t = editando();
+    gravar(&t, "prefabs/torre.ron", TORRE);
+    let r = t.dados("criar_objeto", json!({ "prefab": "prefabs/torre.ron" }));
+    let ids = r["ids_criados"].clone();
+    let antes = cena_atual(&mut t);
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": r["id"], "desligar_do_prefab": true }),
+    );
+    for id in ids.as_array().unwrap() {
+        let o = objeto(&mut t, id.as_u64().unwrap());
+        assert!(o.get("prefab").is_none(), "{o}");
+    }
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+}
+
+/// Uma pasta fora do projeto, com o que se pode e o que não se pode importar.
+fn pasta_de_fora(t: &Teste) -> std::path::PathBuf {
+    let fora = t.pasta.0.join("fora");
+    fs::create_dir_all(fora.join("sub/.oculta")).unwrap();
+    fs::create_dir_all(fora.join("tex")).unwrap();
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 0, 255]))
+        .save(fora.join("sub/moeda.png"))
+        .unwrap();
+    for (nome, texto) in [
+        ("sub/.oculta/chave.png", "SEGREDO"),
+        ("notas.txt", "SEGREDO"),
+        ("cena.ron", "SEGREDO"),
+        ("som.wav", "som"),
+        ("tex/pedra.png", "png"),
+        ("tex/senha.txt", "SEGREDO"),
+        ("casa.gltf", r#"{"images":[{"uri":"tex/pedra.png"}]}"#),
+        ("ruim.gltf", r#"{"images":[{"uri":"tex/senha.txt"}]}"#),
+        ("placa.obj", "mtllib ../segredo.txt\nv 0 0 0\n"),
+    ] {
+        fs::write(fora.join(nome), texto).unwrap();
+    }
+    fora
+}
+
+#[test]
+fn importar_so_das_pastas_liberadas_e_se_desfaz() {
+    let mut t = editando();
+    let fora = pasta_de_fora(&t);
+    let origem = |nome: &str| json!({ "origem": fora.join(nome).to_str().unwrap() });
+    let erro = t.recusa("importar_arquivo", origem("som.wav"));
+    assert!(erro.contains("nenhuma pasta liberada"), "{erro}");
+    assert_eq!(
+        t.dados("listar_arquivos", json!({ "importaveis": true }))["arquivos"],
+        json!([])
+    );
+
+    let mut mcp = t.mundo.resource_mut::<Mcp>();
+    assert!(mcp.liberar_pasta(Path::new("/")).is_err());
+    assert!(mcp.liberar_pasta(&fora.join("som.wav")).is_err());
+    mcp.liberar_pasta(&fora).unwrap();
+    mcp.liberar_pasta(&fora).unwrap();
+    assert_eq!(mcp.pastas_liberadas.len(), 1);
+
+    let lista = t.dados("listar_arquivos", json!({ "importaveis": true }));
+    let texto = lista.to_string();
+    assert!(texto.contains("moeda.png") && texto.contains("som.wav"));
+    for proibido in ["oculta", "notas", "cena.ron", "senha"] {
+        assert!(!texto.contains(proibido), "{texto}");
+    }
+
+    let antes = retrato_dos_arquivos(&t.pasta.assets());
+    #[cfg(unix)]
+    {
+        let segredo = t.pasta.0.join("segredo.png");
+        fs::write(&segredo, "SEGREDO").unwrap();
+        std::os::unix::fs::symlink(&segredo, fora.join("link.png")).unwrap();
+        let erro = t.recusa("importar_arquivo", origem("link.png"));
+        assert!(erro.contains("não está nas pastas"), "{erro}");
+    }
+    for (nome, motivo) in [
+        ("../segredo.txt", "não está nas pastas"),
+        ("nada.png", "não está nas pastas"),
+        ("sub/.oculta/chave.png", "não está nas pastas"),
+        ("notas.txt", "só se importa"),
+        ("cena.ron", "só se importa"),
+        ("ruim.gltf", "senha.txt"),
+        ("placa.obj", "segredo.txt"),
+    ] {
+        let erro = t.recusa("importar_arquivo", origem(nome));
+        assert!(erro.contains(motivo), "{nome}: {erro}");
+        assert!(!erro.contains("SEGREDO"));
+    }
+    t.recusa("importar_arquivo", json!({ "origem": "som.wav" }));
+    let mut com_colisor = origem("som.wav");
+    com_colisor["colisor"] = json!("Malha");
+    t.recusa("importar_arquivo", com_colisor);
+    assert_eq!(retrato_dos_arquivos(&t.pasta.assets()), antes);
+    assert!(!passos(&t));
+
+    let r = t.dados("importar_arquivo", origem("sub/moeda.png"));
+    assert_eq!(r["caminho"], "imagens/moeda.png");
+    let erro = t.recusa("importar_arquivo", origem("sub/moeda.png"));
+    assert!(erro.contains("já existe"), "{erro}");
+    // A figura se vê por aqui.
+    let r = t.ferramenta("ler_arquivo", json!({ "caminho": "imagens/moeda.png" }));
+    assert_eq!(r["content"][0]["mimeType"], "image/png", "{r}");
+    assert!(
+        r["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"largura\":8")
+    );
+    desfazer(&mut t);
+    assert!(!existe(&t, "imagens/moeda.png"));
+    refazer(&mut t);
+    assert!(existe(&t, "imagens/moeda.png"));
+
+    // O modelo leva a textura, e o colisor fica lembrado, num passo só.
+    let mut casa = origem("casa.gltf");
+    casa["colisor"] = json!("Malha");
+    let r = t.dados("importar_arquivo", casa);
+    assert_eq!(r["caminho"], "modelos/casa/casa.gltf");
+    assert!(existe(&t, "modelos/casa/tex/pedra.png"));
+    assert!(ler(&t, "projeto.ron").contains("modelos/casa/casa.gltf"));
+    desfazer(&mut t);
+    assert!(!existe(&t, "modelos/casa"));
+    assert!(!ler(&t, "projeto.ron").contains("casa.gltf"));
+    // O de fora continua lá.
+    assert!(fora.join("casa.gltf").is_file());
+
+    t.mundo.resource_mut::<Mcp>().desligar();
+    assert!(t.mundo.resource::<Mcp>().pastas_liberadas.is_empty());
+}
+
+#[test]
+fn excluir_imagem_ou_pasta_diz_quem_usa_e_volta_inteira() {
+    let mut t = editando();
+    gravar(&t, "imagens/sub/a.png", "a");
+    gravar(&t, "imagens/sub/b.ogg", "b");
+    gravar(
+        &t,
+        "materiais/m.ron",
+        "(cor: (1, 1, 1), metalico: 0.0, rugosidade: 0.5, textura: \"imagens/sub/a.png\")",
+    );
+    let r = t.dados("excluir_arquivo", json!({ "caminho": "imagens/sub/a.png" }));
+    assert_eq!(r["ainda_usado_por"], json!(["materiais/m.ron"]));
+    assert!(!existe(&t, "imagens/sub/a.png"));
+    desfazer(&mut t);
+    assert_eq!(ler(&t, "imagens/sub/a.png"), "a");
+
+    let r = t.dados("excluir_arquivo", json!({ "caminho": "imagens/sub" }));
+    assert_eq!(r["ainda_usado_por"], json!(["materiais/m.ron"]));
+    assert!(!existe(&t, "imagens/sub"));
+    desfazer(&mut t);
+    assert_eq!(ler(&t, "imagens/sub/b.ogg"), "b");
+    // Mudou depois de voltar: refazer não o leva.
+    fs::write(t.pasta.assets().join("imagens/sub/b.ogg"), "outro").unwrap();
+    let avisos = voltar(&mut t, false);
+    assert!(avisos[0].contains("mudou depois"), "{avisos:?}");
+    assert_eq!(ler(&t, "imagens/sub/b.ogg"), "outro");
+
+    for (caminho, motivo) in [
+        ("cenas", "cena aberta"),
+        ("", "dentro de assets"),
+        ("projeto.ron", "configurações"),
+        ("../fora", "não permitido"),
+        ("nada.png", "não encontrado"),
+    ] {
+        let erro = t.recusa("excluir_arquivo", json!({ "caminho": caminho }));
+        assert!(erro.contains(motivo), "{caminho}: {erro}");
+    }
+}
+
+#[test]
+fn criar_salvar_como_e_desfazer_so_o_que_e_da_ia() {
+    let mut t = editando();
+    t.mundo
+        .init_resource::<Messages<crate::cena::PedidoDeCena>>();
+    let nova = json!({ "caminho": "cenas/fase2.ron", "criar": true });
+    t.dados("abrir_cena", nova.clone());
+    assert_eq!(t.dados("estado", json!({}))["cena"], "cenas/fase2.ron");
+    assert_eq!(cena_atual(&mut t).0.len(), 3);
+    // Desfazer a criação apagaria a cena aberta.
+    let r = t.dados("desfazer", json!({}));
+    assert!(r["avisos"].to_string().contains("abra outra antes"), "{r}");
+    assert!(existe(&t, "cenas/fase2.ron"));
+    assert!(t.recusa("abrir_cena", nova).contains("já existe"));
+    t.recusa(
+        "abrir_cena",
+        json!({ "caminho": "scripts/x.ron", "criar": true }),
+    );
+
+    t.dados("criar_objeto", json!({ "tipo": "Caixa", "nome": "Muro" }));
+    t.dados("salvar_cena", json!({ "como": "cenas/fase3.ron" }));
+    assert_eq!(t.dados("estado", json!({}))["cena"], "cenas/fase3.ron");
+    assert!(ler(&t, "cenas/fase3.ron").contains("Muro"));
+    assert!(!ler(&t, "cenas/fase2.ron").contains("Muro"));
+    t.recusa("salvar_cena", json!({ "como": "cenas/fase2.ron" }));
+
+    t.dados("desfazer", json!({}));
+    assert_eq!(cena_atual(&mut t).0.len(), 3);
+    t.dados("desfazer", json!({ "refazer": true }));
+    assert_eq!(cena_atual(&mut t).0.len(), 4);
+    // Um passo da pessoa fica por cima: a IA não o desfaz.
+    let muro = {
+        let (_, entidades) = crate::mcp::mundo::retrato(&mut t.mundo).unwrap();
+        entidades[&3]
+    };
+    t.mundo.get_mut::<Transform>(muro).unwrap().translation.x = 5.0;
+    assert!(t.recusa("desfazer", json!({})).contains("da pessoa"));
+    assert_eq!(objeto(&mut t, 3)["posicao"][0], 5.0);
+}
+
+#[test]
+fn salvar_responde_pela_pessoa_se_todas_as_copias_mudam() {
+    let mut t = editando();
+    gravar(&t, "prefabs/torre.ron", TORRE);
+    for x in [0, 10] {
+        t.dados(
+            "criar_objeto",
+            json!({ "prefab": "prefabs/torre.ron", "posicao": [x, 0, 0] }),
+        );
+    }
+    t.dados("salvar_cena", json!({ "prefabs": "so_esta" }));
+    let outra = ler(&t, "cenas/principal.ron");
+    gravar(&t, "cenas/outra.ron", &outra);
+    let caixa = json!({ "Caixa": { "tamanho": [1, 1, 1], "cor": [7, 7, 7] } });
+    let torre = t.dados("ler_objeto", json!({ "nome": "Torre" }))["id"].clone();
+    let mudar = json!({ "id": torre, "tipo": caixa });
+
+    t.dados("mudar_objeto", mudar);
+    let antes = cena_atual(&mut t);
+    let r = t.dados("salvar_cena", json!({ "prefabs": "todas" }));
+    assert_eq!(r["prefabs_atualizados"], json!(["prefabs/torre.ron"]));
+    for nome in [
+        "prefabs/torre.ron",
+        "cenas/outra.ron",
+        "cenas/principal.ron",
+    ] {
+        assert!(ler(&t, nome).contains("(7, 7, 7)"), "{nome}");
+    }
+    let segunda = t.dados("ler_objeto", json!({ "nome": "Torre 2" }));
+    assert_eq!(segunda["tipo"]["Caixa"]["cor"], json!([7, 7, 7]));
+    assert_eq!(segunda["posicao"], json!([10.0, 0.0, 0.0]));
+    assert!(t.mundo.resource::<Mcp>().ocupado.is_none());
+    desfazer(&mut t);
+    assert_eq!(cena_atual(&mut t), antes);
+    assert_eq!(ler(&t, "prefabs/torre.ron"), TORRE);
+    assert_eq!(ler(&t, "cenas/outra.ron"), outra);
 }
 
 #[test]

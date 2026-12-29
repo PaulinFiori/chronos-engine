@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cena::Tipo;
 
-pub use gerar::{GerarColisor, PedeColisor};
+pub use gerar::{GerarColisor, PedeColisor, do_arquivo as colisores_do_arquivo};
 pub use malha::{Malhas, Modelo, Triangulos, juntar};
 pub use simulacao::{FisicaPlugin, Mundo, alvos_do_raio};
 

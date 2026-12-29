@@ -24,7 +24,10 @@ pub enum Comando {
         nome: Option<String>,
         modo_2d: bool,
         versionamento: Option<TipoDeProvedor>,
+        /// Chave de um projeto-modelo (`--projeto-modelo`).
+        modelo: Option<String>,
     },
+    ProjetosModelo,
     Instalar(PathBuf),
     /// Roda o projeto como jogo, sem editor: para testar o multiplayer e como
     /// servidor dedicado.
@@ -42,6 +45,7 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
     let mut versionamento_pedido = None;
     let mut jogo = false;
     let mut partida = Partida::default();
+    let mut modelo_pedido = None;
     while let Some(argumento) = argumentos.next() {
         let mut valor = || {
             argumentos
@@ -61,8 +65,11 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
                     nome: None,
                     modo_2d: false,
                     versionamento: None,
+                    modelo: None,
                 }
             }
+            "--projeto-modelo" => modelo_pedido = Some(valor()?),
+            "--projetos-modelo" => comando = Comando::ProjetosModelo,
             "--nome" => nome_pedido = Some(valor()?),
             "--2d" => modo_2d_pedido = true,
             "--versionamento" => versionamento_pedido = TipoDeProvedor::de_argumento(&valor()?)?,
@@ -83,9 +90,11 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
         nome,
         modo_2d,
         versionamento,
+        modelo,
         ..
     } = &mut comando
     {
+        *modelo = modelo_pedido;
         *nome = nome_pedido;
         *modo_2d = modo_2d_pedido;
         *versionamento = versionamento_pedido;
@@ -158,6 +167,7 @@ mod testes {
                 nome: Some("Jogo".into()),
                 modo_2d: false,
                 versionamento: None,
+                modelo: None,
             })
         );
         assert_eq!(
@@ -167,6 +177,7 @@ mod testes {
                 nome: Some("Plataforma".into()),
                 modo_2d: true,
                 versionamento: None,
+                modelo: None,
             })
         );
         assert_eq!(
@@ -176,9 +187,21 @@ mod testes {
                 nome: None,
                 modo_2d: false,
                 versionamento: Some(TipoDeProvedor::Git),
+                modelo: None,
             })
         );
         assert!(de(&["--versionamento", "svn"]).is_err());
+        assert_eq!(
+            de(&["--novo-projeto", "/d", "--projeto-modelo", "aventura-3d"]),
+            Ok(Comando::NovoProjeto {
+                pasta: "/d".into(),
+                nome: None,
+                modo_2d: false,
+                versionamento: None,
+                modelo: Some("aventura-3d".into()),
+            })
+        );
+        assert_eq!(de(&["--projetos-modelo"]), Ok(Comando::ProjetosModelo));
         assert!(de(&["--projeto"]).is_err());
         assert!(de(&["--outra"]).is_err());
     }

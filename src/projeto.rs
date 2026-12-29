@@ -100,8 +100,7 @@ pub fn criar_projeto(
         versao_do_editor: inicio::VERSAO.into(),
         ..default()
     };
-    let cena = if modo_2d { CENA_NOVA_2D } else { CENA_NOVA };
-    fs::write(assets.join(&config.cena_inicial), cena).map_err(erro)?;
+    fs::write(assets.join(&config.cena_inicial), cena_nova(modo_2d)).map_err(erro)?;
     // Sem versionamento escolhido o `.gitignore` continua sendo gravado.
     let ignorados = match versionamento {
         Some(TipoDeProvedor::Plastic) => "ignore.conf",
@@ -258,15 +257,37 @@ pub fn conferir_modelo(caminho: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Anota um arquivo ou uma pasta inteira que o editor moveu para a lixeira.
-fn anotar_excluidos(antes: &Path, depois: &Path) {
-    if depois.is_dir() {
-        for item in fs::read_dir(depois).into_iter().flatten().flatten() {
-            anotar_excluidos(&antes.join(item.file_name()), &item.path());
+/// Anota o que mudou em `caminho`, um arquivo ou uma pasta inteira que agora
+/// está em `onde` (na lixeira, ou no próprio lugar).
+pub fn anotar_movidos(caminho: &Path, onde: &Path) {
+    if onde.is_dir() {
+        for item in fs::read_dir(onde).into_iter().flatten().flatten() {
+            anotar_movidos(&caminho.join(item.file_name()), &item.path());
         }
     } else {
-        crate::vigia::anotar(antes);
+        crate::vigia::anotar(caminho);
     }
+}
+
+/// O que importar este arquivo lê além dele: texturas e buffers do glTF, e os
+/// `.mtl` do `.obj`. Relativos à pasta dele.
+pub fn lidos_na_importacao(origem: &Path) -> Result<Vec<PathBuf>, String> {
+    let extensao = origem.extension().and_then(|e| e.to_str());
+    match extensao.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "glb" | "gltf" => arquivos_do_modelo(origem),
+        "obj" => Ok(fs::read_to_string(origem)
+            .map_err(|e| e.to_string())?
+            .lines()
+            .filter_map(|l| l.split('#').next()?.trim().strip_prefix("mtllib"))
+            .map(|nome| PathBuf::from(nome.trim()))
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// O texto de uma cena nova.
+pub fn cena_nova(modo_2d: bool) -> &'static str {
+    if modo_2d { CENA_NOVA_2D } else { CENA_NOVA }
 }
 
 /// `meu%20arquivo.png` vira `meu arquivo.png`.
@@ -682,7 +703,7 @@ impl Projeto {
             .find(|p| !p.exists())
             .ok_or("lixeira cheia")?;
         fs::rename(caminho, &destino).map_err(|e| e.to_string())?;
-        anotar_excluidos(caminho, &destino);
+        anotar_movidos(caminho, &destino);
         Ok(destino)
     }
 }

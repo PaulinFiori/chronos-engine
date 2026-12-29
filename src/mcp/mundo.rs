@@ -13,13 +13,21 @@ use image::DynamicImage;
 use rhai::Dynamic;
 use serde_json::{Map, Value, json};
 
-use super::{Mcp, escrita, play};
+use super::{
+    Mcp,
+    escrita::{self, objetos::ossos},
+    play,
+};
 use crate::{
+    animacao::{Clipes, quadros_de},
     audio::{Grupo, Mesa, Som},
-    cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Objeto, capturar, posicionar},
+    cena::{ArquivoDaCena, DadosDaCena, Instantaneo, Limites, Objeto, Tipo, capturar, posicionar},
     config::ConfigDoProjeto,
     console::Console,
-    editor::vista::AreaDaVista,
+    editor::{
+        eventos,
+        vista::{self, Aba, AreaDaVista, CameraDoEditor},
+    },
     fisica::Mundo,
     jogo::{Jogo, Modo},
     luz::Luz,
@@ -36,7 +44,7 @@ pub enum Consulta {
     },
     /// As últimas mensagens do Console.
     Console(usize),
-    Vista,
+    Vista(Olhar),
     /// A sessão de rede do Play.
     Rede,
     /// Uma ferramenta que altera o projeto.
@@ -50,6 +58,38 @@ pub enum Consulta {
         argumentos: Value,
     },
 }
+
+/// O que mostrar só durante a captura; vazio é a vista como está.
+#[derive(Default)]
+pub struct Olhar {
+    pub aba: Option<Aba>,
+    pub foco: Option<u32>,
+    pub distancia: Option<f32>,
+    /// Graus.
+    pub giro: Option<f32>,
+    pub inclinacao: Option<f32>,
+}
+
+impl Olhar {
+    fn muda_a_camera(&self) -> bool {
+        self.foco.is_some()
+            || self.distancia.is_some()
+            || self.giro.is_some()
+            || self.inclinacao.is_some()
+    }
+}
+
+/// Uma captura que espera a vista pedida aparecer, e o que devolver depois.
+pub struct Captura {
+    aba: Aba,
+    camera: Option<CameraDoEditor>,
+    /// `None` depois de pedida a imagem: falta só devolver a vista.
+    resposta: Option<mpsc::SyncSender<Result<Retorno, String>>>,
+    quadros: u8,
+}
+
+/// Quadros até a câmera, a interface e os efeitos da vista pedida aparecerem.
+const QUADROS_ATE_A_VISTA: u8 = 6;
 
 pub struct Vista {
     /// A janela inteira.
@@ -79,7 +119,7 @@ pub fn atender(world: &mut World, pedido: Pedido) {
     } = pedido;
     let resultado = match consulta {
         // A imagem só chega daqui a alguns quadros.
-        Consulta::Vista => match pedir_captura(world, resposta.clone()) {
+        Consulta::Vista(olhar) => match olhar_e_capturar(world, olhar, resposta.clone()) {
             Ok(()) => return,
             Err(erro) => Err(erro),
         },
@@ -116,6 +156,102 @@ pub(super) fn nome_do_modo(modo: Modo) -> &'static str {
         Modo::Editando => "editando",
         Modo::Jogando => "jogando",
         Modo::Pausado => "pausado",
+    }
+}
+
+/// Sem nada a mudar, captura já. Com aba ou foco, muda a vista, espera alguns
+/// quadros e a devolve depois.
+fn olhar_e_capturar(
+    world: &mut World,
+    olhar: Olhar,
+    resposta: mpsc::SyncSender<Result<Retorno, String>>,
+) -> Result<(), String> {
+    if world.resource::<Mcp>().captura.is_some() {
+        return Err("há outra captura em andamento; tente de novo".into());
+    }
+    if olhar.aba.is_none() && !olhar.muda_a_camera() {
+        return pedir_captura(world, resposta);
+    }
+    if olhar.muda_a_camera() && olhar.aba == Some(Aba::Jogo) {
+        return Err("foco, distancia, giro e inclinacao são da aba cena".into());
+    }
+    if let Some(motivo) = world.resource::<Mcp>().ocupado {
+        return Err(format!("{motivo}; tente de novo depois"));
+    }
+    if world
+        .get_resource::<AreaDaVista>()
+        .is_none_or(|a| a.0.is_none())
+    {
+        return Err("a vista não está à mostra no editor".into());
+    }
+    let alvo = match olhar.foco {
+        Some(id) => Some(caixa_de(world, id)?),
+        None => None,
+    };
+    let mut camera_antes = None;
+    if olhar.muda_a_camera() {
+        let mut cameras = world.query::<(&mut CameraDoEditor, &mut Transform)>();
+        let (mut camera, mut transform) = cameras
+            .single_mut(world)
+            .map_err(|_| "sem a câmera do editor".to_string())?;
+        camera_antes = Some(camera.clone());
+        camera.olhar(alvo, olhar.distancia, olhar.giro, olhar.inclinacao);
+        *transform = camera.transform();
+    }
+    let mut aba = world.resource_mut::<Aba>();
+    let aba_antes = *aba;
+    *aba = olhar.aba.unwrap_or(Aba::Cena);
+    world.resource_mut::<Mcp>().captura = Some(Captura {
+        aba: aba_antes,
+        camera: camera_antes,
+        resposta: Some(resposta),
+        quadros: QUADROS_ATE_A_VISTA,
+    });
+    Ok(())
+}
+
+/// Centro e tamanho (a diagonal) de um objeto no mundo.
+fn caixa_de(world: &mut World, id: u32) -> Result<(Vec3, f32), String> {
+    let mut objetos = world.query::<(&crate::cena::NaCena, &Transform, &Tipo, Option<&Limites>)>();
+    let (_, transform, tipo, limites) = objetos
+        .iter(world)
+        .find(|o| o.0.0 == id)
+        .ok_or_else(|| format!("não há objeto com id {id}"))?;
+    let (centro, meia) = vista::caixa(tipo, limites).unwrap_or((Vec3::ZERO, Vec3::splat(0.5)));
+    Ok((
+        transform.transform_point(centro),
+        (meia * 2.0 * transform.scale).length(),
+    ))
+}
+
+/// Um update por vez: espera a vista, pede a imagem e devolve tudo.
+pub fn continuar_captura(world: &mut World) {
+    let Some(mut captura) = world.resource_mut::<Mcp>().captura.take() else {
+        return;
+    };
+    captura.quadros = captura.quadros.saturating_sub(1);
+    if captura.quadros > 0 {
+        world.resource_mut::<Mcp>().captura = Some(captura);
+        return;
+    }
+    if let Some(resposta) = captura.resposta.take() {
+        match pedir_captura(world, resposta.clone()) {
+            Ok(()) => {
+                // A imagem é tirada no desenho deste quadro.
+                captura.quadros = 2;
+                world.resource_mut::<Mcp>().captura = Some(captura);
+                return;
+            }
+            Err(erro) => drop(resposta.send(Err(erro))),
+        }
+    }
+    *world.resource_mut::<Aba>() = captura.aba;
+    if let Some(antes) = captura.camera {
+        let mut cameras = world.query::<(&mut CameraDoEditor, &mut Transform)>();
+        if let Ok((mut camera, mut transform)) = cameras.single_mut(world) {
+            *transform = antes.transform();
+            *camera = antes;
+        }
     }
 }
 
@@ -302,6 +438,10 @@ fn estado(world: &mut World) -> Value {
         "alteracoes_permitidas": world
             .get_resource::<Mcp>()
             .is_some_and(|m| m.permitir_alteracoes),
+        "pastas_liberadas": world
+            .get_resource::<Mcp>()
+            .map(|m| m.pastas_liberadas.iter().map(|p| p.display().to_string()).collect::<Vec<_>>())
+            .unwrap_or_default(),
         "projeto": world.resource::<ConfigDoProjeto>().nome,
         "cena": projeto.relativo(&arquivo.caminho),
         "cena_salva": arquivo.salvo.as_ref() == Some(&editada.cena()),
@@ -362,6 +502,9 @@ fn estado(world: &mut World) -> Value {
             match &reg.situacao {
                 crate::exportar::SituacaoDoBuild::EmAndamento => {
                     info["estado"] = json!("em_andamento");
+                    if let Some((_, baixado, total)) = build.download_em_andamento() {
+                        info["baixando_modelo"] = json!({ "bytes": baixado, "total": total });
+                    }
                 }
                 crate::exportar::SituacaoDoBuild::Concluido(exe) => {
                     info["estado"] = json!("concluido");
@@ -414,8 +557,9 @@ fn arredondado(v: f32) -> f64 {
     (f64::from(v) * 1000.0).round() / 1000.0
 }
 
-fn nome_do_tipo(objeto: &Objeto) -> String {
-    let tipo = format!("{:?}", objeto.tipo);
+/// "Caixa", "LuzPontual": como o tipo se chama no arquivo.
+pub(super) fn nome_do_tipo(tipo: &Tipo) -> String {
+    let tipo = format!("{tipo:?}");
     let fim = tipo.find([' ', '(', '{']).unwrap_or(tipo.len());
     tipo[..fim].to_string()
 }
@@ -430,6 +574,8 @@ fn componentes(o: &Objeto) -> Vec<&'static str> {
         ("particulas", o.particulas.is_some()),
         ("logica", o.logica.is_some()),
         ("visual", o.visual.is_some()),
+        ("navegacao", o.navegacao.is_some()),
+        ("no_osso", o.no_osso.is_some()),
         ("prefab", o.prefab.is_some()),
     ]
     .into_iter()
@@ -448,7 +594,7 @@ fn objetos(world: &mut World) -> Result<Value, String> {
                 "id": id,
                 "nome": o.nome,
                 "pai": o.pai,
-                "tipo": nome_do_tipo(o),
+                "tipo": nome_do_tipo(&o.tipo),
                 "posicao": o.posicao,
                 "componentes": componentes(o),
             })
@@ -479,10 +625,45 @@ fn objeto(world: &mut World, id: Option<u32>, nome: Option<&str>) -> Result<Valu
     let atual = onde_esta(world, entidade, objeto);
     let mut saida = serde_json::to_value(&atual).map_err(|e| e.to_string())?;
     saida["id"] = json!(id);
-    saida["tipo_nome"] = json!(nome_do_tipo(objeto));
+    saida["tipo_nome"] = json!(nome_do_tipo(&objeto.tipo));
     if let Some(pai) = objeto.pai {
         saida["pai_nome"] = json!(cena.0.iter().find(|o| o.0 == pai).map(|o| &o.1.nome));
     }
+    if let Tipo::Modelo { arquivo } = &objeto.tipo {
+        // O arquivo carrega aos poucos: sem ele não há nomes a mostrar.
+        let animacoes = world
+            .get_resource::<Clipes>()
+            .and_then(|c| c.0.get(arquivo).cloned());
+        let ossos = ossos(world, entidade);
+        saida["modelo"] = json!({
+            "carregado": ossos.is_some(),
+            "animacoes": animacoes.iter().flat_map(|a| a.iter())
+                .map(|a| json!({ "nome": a.nome, "quadros": quadros_de(a.duracao) }))
+                .collect::<Vec<_>>(),
+            "ossos": ossos.unwrap_or_default(),
+        });
+    }
+    if let Some(limites) = world.get::<Limites>(entidade) {
+        saida["caixa"] = json!({
+            "centro": limites.centro.to_array(),
+            "tamanho": (limites.meia * 2.0).to_array(),
+        });
+    }
+    let fontes = eventos::Fontes {
+        tipo: &objeto.tipo,
+        scripts: &objeto.scripts,
+        animacao: objeto.animacao.as_ref(),
+        agente: objeto
+            .navegacao
+            .as_ref()
+            .is_some_and(|n| n.agente.is_some()),
+        som: objeto.audio.is_some(),
+        logica: objeto.logica.as_ref(),
+        rede: objeto.rede.is_some(),
+    };
+    let raiz = &world.resource::<Projeto>().raiz;
+    let disponiveis = eventos::disponiveis(&fontes, raiz, world.resource::<ConfigDoProjeto>());
+    saida["eventos_disponiveis"] = disponiveis.into_iter().map(|e| e.0).collect();
     if let Some(transform) = world.get::<Transform>(entidade) {
         let (y, x, z) = transform.rotation.to_euler(EulerRot::YXZ);
         // A ordem do Inspetor e dos scripts; `rotacao` é a do arquivo (XYZ).

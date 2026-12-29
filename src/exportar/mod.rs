@@ -144,6 +144,8 @@ struct DownloadModelo {
 #[derive(Resource, Default)]
 pub struct EstadoDoBuild {
     tarefa: Option<Build>,
+    /// O build que começa quando o modelo terminar de baixar.
+    depois_de_baixar: Option<BuildPedido>,
     ultimo: Option<RegistroDoBuild>,
     avisado: bool,
     download: Option<DownloadModelo>,
@@ -152,14 +154,85 @@ pub struct EstadoDoBuild {
     /// Sobrescreve a pasta de modelos (usado em testes sem tocar em `~/.config`).
     #[cfg(test)]
     pub modelos_raiz: Option<PathBuf>,
+    /// Outro índice, nos testes.
+    #[cfg(test)]
+    pub indice: Option<String>,
     /// Nos testes, permite exercitar o caminho cruzado também no CI do Windows.
     #[cfg(test)]
     pub forcar_cruzado: bool,
 }
 
+/// O que o build precisa saber.
+#[derive(Clone)]
+pub struct BuildPedido {
+    pub assets: PathBuf,
+    pub destino: PathBuf,
+    pub destino_exibicao: String,
+    pub nome: String,
+    pub icone: String,
+    pub orientacao_android: crate::config::OrientacaoAndroid,
+    pub plataforma: Plataforma,
+    /// Servidor dedicado, sem janela.
+    pub servidor: bool,
+}
+
 impl EstadoDoBuild {
     pub fn em_andamento(&self) -> bool {
-        self.tarefa.is_some()
+        self.tarefa.is_some() || self.depois_de_baixar.is_some()
+    }
+
+    /// Verdadeiro se a plataforma não usa modelo ou o desta versão já está bom.
+    fn tem_modelo(&self, plataforma: Plataforma) -> bool {
+        #[cfg(test)]
+        let raiz = self.modelos_raiz.as_deref();
+        #[cfg(not(test))]
+        let raiz: Option<&Path> = None;
+        modelos::nome_pacote(plataforma).is_none_or(|pacote| {
+            pasta_modelo(raiz, pacote)
+                .is_some_and(|pasta| modelos::validar_modelo(plataforma, &pasta).is_ok())
+        })
+    }
+
+    /// Como `iniciar`, baixando antes o modelo desta versão se ele faltar.
+    pub fn iniciar_baixando(&mut self, pedido: BuildPedido) -> Result<(), String> {
+        self.atualizar();
+        if self.em_andamento() {
+            return Err("um build já está em andamento".into());
+        }
+        #[cfg(target_os = "windows")]
+        let nativo = pedido.plataforma == Plataforma::Windows;
+        #[cfg(not(target_os = "windows"))]
+        let nativo = false;
+        if nativo || self.tem_modelo(pedido.plataforma) {
+            return self.iniciar_pedido(pedido);
+        }
+        if pedido.servidor && !pedido.plataforma.tem_servidor() {
+            return Err("o servidor dedicado só é gerado para este sistema ou Windows".into());
+        }
+        conferir_destino(&pedido.destino, &pedido.assets)?;
+        self.baixar_modelo(pedido.plataforma)?;
+        self.avisado = false;
+        self.ultimo = Some(RegistroDoBuild {
+            plataforma: pedido.plataforma,
+            destino_exibicao: pedido.destino_exibicao.clone(),
+            situacao: SituacaoDoBuild::EmAndamento,
+        });
+        self.depois_de_baixar = Some(pedido);
+        Ok(())
+    }
+
+    pub fn iniciar_pedido(&mut self, p: BuildPedido) -> Result<(), String> {
+        self.iniciar(
+            p.assets,
+            p.destino,
+            p.destino_exibicao,
+            p.nome,
+            p.icone,
+            p.orientacao_android,
+            p.plataforma,
+            None,
+            p.servidor,
+        )
     }
 
     pub fn ultimo(&self) -> Option<&RegistroDoBuild> {
@@ -238,6 +311,9 @@ impl EstadoDoBuild {
         if modelos::nome_pacote(plataforma).is_none() {
             return Err("esta plataforma não usa modelo de exportação".into());
         }
+        #[cfg(test)]
+        let indice = self.indice.clone().unwrap_or_else(indice_url);
+        #[cfg(not(test))]
         let indice = indice_url();
         #[cfg(test)]
         let modelos_raiz = self.modelos_raiz.clone();
@@ -309,8 +385,18 @@ impl EstadoDoBuild {
                     "a tarefa de download parou inesperadamente".into(),
                 )),
             };
+            let erro = resultado.as_ref().err().map(|(_, erro)| erro.clone());
             self.ultimo_download = Some(resultado);
             self.aviso_download_lido = false;
+            if let Some(pedido) = self.depois_de_baixar.take() {
+                let comecou = match erro {
+                    Some(erro) => Err(format!("não foi possível baixar o modelo: {erro}")),
+                    None => self.iniciar_pedido(pedido),
+                };
+                if let (Err(erro), Some(registro)) = (comecou, &mut self.ultimo) {
+                    registro.situacao = SituacaoDoBuild::Erro(erro);
+                }
+            }
         }
     }
 

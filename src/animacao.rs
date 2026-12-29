@@ -27,7 +27,7 @@ pub use maquina::{CamadaDeOsso, Condicao, DA_ENGINE, Mistura, Operador, Parametr
 use posar::{Grafos, posar, seguir_ossos};
 pub use posar::{MAXIMO_DE_CAMADAS, NoLugar, NoOsso, ossos_de};
 pub use propria::{Chave, Propria, Valores};
-pub use raiz::Trilho;
+pub use raiz::{Trilho, ler_buffers};
 
 /// Quadros por segundo em que os eventos são marcados.
 pub const QUADROS: f64 = 60.0;

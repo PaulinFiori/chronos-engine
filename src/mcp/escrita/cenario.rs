@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::*;
+use super::{objetos::procurar, *};
 use crate::{
     guardados::{Dados, Guardados},
     luz::{Luz, PedidoDeLuz, Qualidade},
@@ -135,6 +135,7 @@ fn guardar<T: Dados>(
         caminho: arquivo.to_string(),
         antes,
         depois: Some(depois),
+        ..default()
     };
     concluir(world, vec![troca], mensagem)
 }

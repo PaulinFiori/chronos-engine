@@ -40,7 +40,7 @@ pub enum Aba {
 #[derive(Resource, Default)]
 pub struct AreaDaVista(pub Option<egui::Rect>);
 
-#[derive(Component)]
+#[derive(Component, Clone, Debug, PartialEq)]
 pub struct CameraDoEditor {
     alvo: Vec3,
     giro: f32,
@@ -51,8 +51,49 @@ pub struct CameraDoEditor {
 }
 
 impl CameraDoEditor {
+    pub fn nova(modo_2d: bool) -> Self {
+        Self {
+            alvo: if modo_2d {
+                Vec3::ZERO
+            } else {
+                Vec3::new(0.0, 0.8, 0.0)
+            },
+            giro: 0.5,
+            inclinacao: -0.45,
+            distancia: 11.0,
+            modo_2d,
+            altura_2d: 12.0,
+        }
+    }
+
     pub fn altura_2d(&self) -> Option<f32> {
         self.modo_2d.then_some(self.altura_2d)
+    }
+
+    /// Vira-se para um alvo (centro e tamanho); o que não se diz fica como está.
+    /// Ângulos em graus.
+    pub fn olhar(
+        &mut self,
+        alvo: Option<(Vec3, f32)>,
+        distancia: Option<f32>,
+        giro: Option<f32>,
+        inclinacao: Option<f32>,
+    ) {
+        if let Some((centro, tamanho)) = alvo {
+            self.alvo = centro;
+            self.distancia = (tamanho * 2.2).clamp(2.0, 200.0);
+            self.altura_2d = (tamanho * 2.0).clamp(2.0, 200.0);
+        }
+        if let Some(distancia) = distancia {
+            self.distancia = distancia.clamp(0.1, 1000.0);
+            self.altura_2d = self.distancia;
+        }
+        if let Some(giro) = giro {
+            self.giro = giro.to_radians();
+        }
+        if let Some(inclinacao) = inclinacao {
+            self.inclinacao = inclinacao.clamp(-89.0, 89.0).to_radians();
+        }
     }
 
     pub fn transform(&self) -> Transform {
@@ -76,18 +117,7 @@ pub fn criar_camera(
     gizmos.config_mut::<Frente>().0.depth_bias = -1.0;
     gizmos.config_mut::<Frente>().0.line.width = 4.0;
     let modo_2d = config.modo_2d;
-    let camera = CameraDoEditor {
-        alvo: if modo_2d {
-            Vec3::ZERO
-        } else {
-            Vec3::new(0.0, 0.8, 0.0)
-        },
-        giro: 0.5,
-        inclinacao: -0.45,
-        distancia: 11.0,
-        modo_2d,
-        altura_2d: 12.0,
-    };
+    let camera = CameraDoEditor::nova(modo_2d);
     let fundo = Color::srgb_u8(32, 35, 42);
     let mut entidade = commands.spawn((
         Camera3d::default(),
@@ -158,7 +188,7 @@ pub fn ajustar_cameras(
 
 /// Centro e meia medida da caixa do objeto, nas medidas dele. `None` para o
 /// que só tem ícone.
-fn caixa(tipo: &Tipo, limites: Option<&Limites>) -> Option<(Vec3, Vec3)> {
+pub(crate) fn caixa(tipo: &Tipo, limites: Option<&Limites>) -> Option<(Vec3, Vec3)> {
     let meia = match *tipo {
         Tipo::Plano { tamanho, .. } => Vec3::new(tamanho / 2.0, 0.01, tamanho / 2.0),
         Tipo::Capsula {

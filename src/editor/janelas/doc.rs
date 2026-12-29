@@ -103,7 +103,7 @@ const SECOES_DOC: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Áudio",
-                "Importe .ogg, .wav, .mp3 ou .flac e adicione uma Fonte de áudio (grupo do mixer, volume, tom, entrada/saída e Som 3D). O mixer fica em Arquivo > Configurações do projeto.",
+                "Importe .ogg, .wav, .mp3 ou .flac e adicione uma Fonte de áudio (grupo do mixer, volume, tom, entrada/saída e Som 3D). O mixer fica em Editar > Configurações do projeto.",
             ),
             (
                 "Animação",

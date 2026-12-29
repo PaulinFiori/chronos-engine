@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.10.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.11.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,13 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.11.0
+
+- O MCP faz o que o editor faz: todos os componentes (inclusive Rede), cenas,
+  arquivos, importação de pastas que você liberar, jogar e exportar.
+- Projetos-modelo ao criar um projeto e tutorial dentro do editor.
+- Janela do MCP com as pastas liberadas em cartões.
 
 ## O que tem
 
@@ -70,7 +77,13 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   Linux; ver limites no
   [roteiro](docs/novas_features.md).
 - **Acesso para IAs (MCP)**: uma IA lê o projeto, edita a cena e os scripts e
-  controla o Play, com a sua permissão. Ainda não faz tudo o que o editor faz.
+  controla o Play, com a sua permissão: objetos e todos os componentes (inclusive Rede), cenas,
+  arquivos, importação (só das pastas que você liberar), jogar segurando ações e
+  clicando nos menus, capturar a vista e exportar.
+- **Projetos-modelo** ao criar um projeto, no editor, no Hub ou com
+  `--projeto-modelo`: Vazio 3D, Vazio 2D, Aventura 3D e Plataforma 2D.
+- **Tutorial** dentro do editor (**Ajuda > Tutorial**) e em
+  [docs/tutorial.md](docs/tutorial.md): do zero até o jogo exportado.
 - **Build do jogo** para o sistema atual, **Windows (x86_64)** a partir do Linux
   (via `cargo-xwin` ou modelo `.exe` dos Releases), **Web (WASM)** (`index.html`,
   WebAssembly e `assets.pak`) e **Android (APK ARM64)** (`NativeActivity` em
@@ -119,6 +132,13 @@ cargo run -- --jogo --projeto testes/arena --hospedar
 cargo run -- --jogo --projeto testes/arena --entrar 127.0.0.1
 ```
 
+Os projetos-modelo também servem de demonstração:
+
+```sh
+cargo run -- --novo-projeto /tmp/aventura --projeto-modelo aventura-3d
+cargo run -- --projeto /tmp/aventura
+```
+
 ## Compilar pelo código
 
 É preciso o [Rust](https://rustup.rs) estável. No Debian e no Ubuntu, instale
@@ -154,6 +174,7 @@ A API completa está em *Ajuda > API dos scripts*, no editor, e em
 
 ## Documentação
 
+- [docs/tutorial.md](docs/tutorial.md): o primeiro jogo, passo a passo.
 - [AGENTS.md](AGENTS.md): mapa do código, formatos de arquivo, regras da
   arquitetura e como publicar uma versão.
 - [docs/novas_features.md](docs/novas_features.md): o que está feito e o que está

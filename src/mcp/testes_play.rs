@@ -295,3 +295,84 @@ fn um_avanco_interrompido_ou_atrasado_responde_com_o_que_andou() {
         Err(mpsc::TryRecvError::Disconnected)
     ));
 }
+
+/// Conta o que o jogador faz.
+const JOGA: &str = "fn ao_iniciar(obj) { obj.apertos = 0; obj.soltas = 0; obj.girou = 0.0; obj }
+fn atualizar(obj, dt, jogo) {
+    obj.andando = jogo.acao.frente;
+    if jogo.apertou_acao.pular { obj.apertos += 1; }
+    if jogo.soltou_acao.pular { obj.soltas += 1; }
+    obj.girou += jogo.mouse.dx;
+    obj.mirando = jogo.mouse.esquerdo;
+    obj.ponteiro = jogo.mouse.x;
+    obj.eixo = jogo.controle.lx;
+    obj
+}";
+
+fn variaveis(t: &mut Teste) -> Value {
+    t.dados("ler_objeto", json!({ "id": 0 }))["play"]["variaveis"].clone()
+}
+
+#[test]
+fn a_ia_joga_segurando_acoes_e_entradas() {
+    let mut t = jogavel();
+    gravar(&t, "scripts/anda.rhai", JOGA);
+    t.dados("jogar", json!({ "pausado": true }));
+    t.dados("avancar", json!({}));
+    let r = t.dados(
+        "avancar",
+        json!({ "quadros": 5, "segurar": ["frente", "pular", "lstick_direita"],
+                "mouse": { "dx": 2, "x": 40 } }),
+    );
+    assert!(mensagens(&r).contains("segurando"), "{r}");
+    let v = variaveis(&mut t);
+    assert_eq!(
+        (&v["andando"], &v["apertos"], &v["soltas"]),
+        (&json!(true), &json!(1), &json!(0)),
+        "{v}"
+    );
+    assert_eq!((&v["girou"], &v["ponteiro"]), (&json!(10.0), &json!(40.0)));
+    assert_eq!(v["eixo"], 1.0);
+
+    // O que se repete continua segurado; o resto é solto, e o script vê.
+    t.dados(
+        "avancar",
+        json!({ "quadros": 3, "segurar": ["frente", "pular"] }),
+    );
+    assert_eq!(variaveis(&mut t)["apertos"], 1);
+    t.dados(
+        "avancar",
+        json!({ "quadros": 2, "segurar": ["mouse_esquerdo"] }),
+    );
+    let v = variaveis(&mut t);
+    assert_eq!(
+        (&v["andando"], &v["soltas"], &v["mirando"]),
+        (&json!(false), &json!(1), &json!(true)),
+        "{v}"
+    );
+    t.dados("avancar", json!({ "segurar": ["pular"] }));
+    assert_eq!(variaveis(&mut t)["apertos"], 2);
+    t.dados("avancar", json!({}));
+    assert_eq!(variaveis(&mut t)["soltas"], 2);
+
+    // Nada pedido errado anda um quadro sequer.
+    let antes = t.mundo.resource::<Jogo>().passos();
+    for (pedido, motivo) in [
+        (json!({ "segurar": ["voar"] }), "voar"),
+        (json!({ "segurar": "frente" }), "lista"),
+        (json!({ "mouse": { "z": 1 } }), "z"),
+        (json!({ "clicar": "Ninguém" }), "Ninguém"),
+    ] {
+        let erro = t.recusa("avancar", pedido);
+        assert!(erro.contains(motivo), "{erro}");
+    }
+    assert_eq!(t.mundo.resource::<Jogo>().passos(), antes);
+
+    // Quem continua o jogo joga com os aparelhos dele.
+    t.dados("avancar", json!({ "segurar": ["frente"] }));
+    t.dados("pausar", json!({ "pausado": false }));
+    t.dados("pausar", json!({ "pausado": true }));
+    assert_eq!(variaveis(&mut t)["andando"], false);
+    let entradas = t.mundo.resource::<crate::entrada::Entradas>();
+    assert_eq!(entradas.simulada(), None);
+}

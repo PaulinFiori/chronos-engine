@@ -29,6 +29,8 @@ mod luz;
 mod mapa;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod mcp;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod modelos_de_projeto;
 mod navegacao;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod obj;
@@ -236,8 +238,14 @@ fn preparar() -> Result<Option<Abertura>, String> {
             nome,
             modo_2d,
             versionamento,
+            modelo,
         } => {
-            projeto::criar_projeto(&pasta, nome.as_deref(), modo_2d, versionamento)?;
+            match modelo {
+                Some(chave) => {
+                    modelos_de_projeto::criar(&pasta, nome.as_deref(), &chave, versionamento)?
+                }
+                None => projeto::criar_projeto(&pasta, nome.as_deref(), modo_2d, versionamento)?,
+            }
             // Sem o `git`, o projeto fica criado e o painel oferece iniciar depois.
             if versionamento == Some(versionamento::TipoDeProvedor::Git)
                 && let Err(erro) = versionamento::git::Git::new(&pasta).iniciar()
@@ -245,6 +253,7 @@ fn preparar() -> Result<Option<Abertura>, String> {
                 eprintln!("Aviso: {erro}");
             }
         }
+        Comando::ProjetosModelo => print!("{}", modelos_de_projeto::listar()),
         Comando::Instalar(destino) => {
             let atual = std::env::current_exe().map_err(|e| e.to_string())?;
             let pasta = inicio::instalar(&atual, &destino)?;

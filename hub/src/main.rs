@@ -48,6 +48,8 @@ enum Janela {
         versao: String,
         modo_2d: bool,
         versionamento: Versionamento,
+        /// Chave do projeto-modelo; `None` num editor que não os tem.
+        modelo: Option<String>,
     },
     AdicionarProjeto(String),
     AdicionarEditor(String),
@@ -66,6 +68,8 @@ struct Hub {
     mensagem: String,
     abertos: Vec<Child>,
     versoes: versoes::Versoes,
+    /// Os modelos de cada versão, perguntados ao editor uma vez.
+    modelos: std::collections::HashMap<String, Vec<dados::Modelo>>,
 }
 
 impl Hub {
@@ -88,6 +92,7 @@ impl Hub {
             lista,
             arquivo,
             aba,
+            modelos: Default::default(),
             mensagem: aviso.unwrap_or_default(),
             ..default()
         };
@@ -674,6 +679,7 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                         versao: hub.lista.padrao.clone(),
                         modo_2d: false,
                         versionamento: Versionamento::Nenhum,
+                        modelo: None,
                     };
                 }
                 let adicionar = egui::Button::new("Adicionar do disco...")
@@ -1093,6 +1099,27 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
         return;
     }
     let mut janela = std::mem::take(&mut hub.janela);
+    let mut modelos = Vec::new();
+    if let Janela::Novo {
+        versao,
+        modo_2d,
+        modelo,
+        ..
+    } = &mut janela
+    {
+        if let Some(editor) = hub.lista.editor(versao) {
+            modelos = hub
+                .modelos
+                .entry(editor.versao.clone())
+                .or_insert_with(|| dados::modelos(editor))
+                .clone();
+        }
+        match modelos.iter().find(|m| Some(&m.chave) == modelo.as_ref()) {
+            Some(escolhido) => *modo_2d = escolhido.modo_2d,
+            // Outro editor pode ter outros modelos.
+            None => *modelo = modelos.first().map(|m| m.chave.clone()),
+        }
+    }
     let (mut confirmar, mut cancelar) = (false, false);
     let modal = tema::modal("janela").show(ctx, |ui| {
         ui.set_width(tema::largura_modal(ctx, 460.0));
@@ -1122,6 +1149,7 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     versao,
                     modo_2d,
                     versionamento,
+                    modelo,
                 } => {
                     ui.label(egui::RichText::new("Nome").color(tema::paleta().fraco));
                     campo(ui, nome, "Meu Jogo");
@@ -1131,15 +1159,23 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     );
                     campo_de_caminho(ui, onde, "~/Jogos", &[("Escolher...", Alvo::Pasta)]);
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Tipo").color(tema::paleta().fraco));
-                        tema::segmentos(
-                            ui,
-                            modo_2d,
-                            &[(false, "3D"), (true, "2D")],
-                            tema::paleta().destaque,
-                        );
-                    });
+                    if modelos.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Tipo").color(tema::paleta().fraco));
+                            tema::segmentos(
+                                ui,
+                                modo_2d,
+                                &[(false, "3D"), (true, "2D")],
+                                tema::paleta().destaque,
+                            );
+                        });
+                    } else {
+                        ui.label(egui::RichText::new("Começar de").color(tema::paleta().fraco));
+                        for m in &modelos {
+                            ui.radio_value(modelo, Some(m.chave.clone()), &m.titulo)
+                                .on_hover_text(&m.descricao);
+                        }
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Versionamento").color(tema::paleta().fraco));
@@ -1243,10 +1279,17 @@ fn concluir(lista: &mut Lista, janela: &Janela) -> Result<(), String> {
             versao,
             modo_2d,
             versionamento,
+            modelo,
         } => {
             let editor = lista.editor(versao).ok_or("escolha um editor")?;
-            let onde = dados::expandir(onde);
-            let pasta = dados::criar_projeto(editor, &onde, nome, *modo_2d, *versionamento)?;
+            let pasta = dados::criar_projeto(
+                editor,
+                &dados::expandir(onde),
+                nome,
+                *modo_2d,
+                *versionamento,
+                modelo.as_deref(),
+            )?;
             lista.adicionar_projeto(&pasta)?;
         }
         Janela::AdicionarProjeto(caminho) => {
