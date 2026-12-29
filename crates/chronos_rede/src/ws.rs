@@ -78,9 +78,12 @@ fn config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(MAXIMO_DO_SERVIDOR + 1024))
         .max_frame_size(Some(MAXIMO_DO_SERVIDOR + 1024))
+        // Quem não lê o que recebe é desligado em vez de acumular memória.
+        .max_write_buffer_size(4 * MAXIMO_DO_SERVIDOR)
 }
 
-/// Roda até a conexão cair ou a fila de saída ser solta.
+/// Roda até a conexão cair ou a fila de saída ser solta. O socket não bloqueia:
+/// um prazo curto de leitura o Windows arredonda para cerca de meio segundo.
 fn conversar(
     mut ws: WebSocket<Box<dyn Fluxo>>,
     con: Con,
@@ -104,7 +107,13 @@ fn conversar(
                 // Pediram para fechar.
                 Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let _ = ws.close(None);
-                    let _ = ws.flush();
+                    // O socket não bloqueia: insiste um pouco para sair tudo.
+                    for _ in 0..100 {
+                        match ws.flush() {
+                            Err(e) if e_espera(&e) => std::thread::sleep(ESPERA),
+                            _ => break,
+                        }
+                    }
                     break 'fora "fechada";
                 }
             }
@@ -132,7 +141,7 @@ fn conversar(
             }
             Ok(Message::Close(_)) => break "o outro lado fechou",
             Ok(_) => {}
-            Err(e) if e_espera(&e) => {}
+            Err(e) if e_espera(&e) => std::thread::sleep(ESPERA),
             Err(_) => break "conexão perdida",
         }
     };
@@ -211,7 +220,7 @@ pub fn servidor(
                     let Ok(ws) = tungstenite::accept_with_config(fluxo, Some(config())) else {
                         return;
                     };
-                    let _ = cru.set_read_timeout(Some(ESPERA));
+                    let _ = cru.set_nonblocking(true);
                     let (saida, fila) = sync_channel(FILA);
                     if let Ok(mut f) = filas.lock() {
                         f.insert(con, saida);
@@ -295,7 +304,7 @@ pub fn cliente(url: &str) -> Result<PontaWs, String> {
         };
         let (ws, _) = tungstenite::client::client_with_config(url.as_str(), fluxo, Some(config()))
             .map_err(|e| format!("o servidor recusou o WebSocket: {e}"))?;
-        let _ = cru.set_read_timeout(Some(ESPERA));
+        let _ = cru.set_nonblocking(true);
         let _ = mandar.send(Evento::Conectou(0));
         Ok(ws)
     };
