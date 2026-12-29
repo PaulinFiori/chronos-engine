@@ -61,6 +61,7 @@ pub(super) fn executar_pedido_do_menu(
                 nome: String::new(),
                 onde: "~/Jogos".into(),
                 modo_2d: estado.config.modo_2d,
+                versionamento: None,
             };
         }
         Pedido::NovaCena if alterada => salve_antes(estado),

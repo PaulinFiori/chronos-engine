@@ -24,7 +24,7 @@ use bevy_egui::{
     egui::{self, Color32, Stroke, pos2, vec2},
 };
 
-use dados::{AoAbrir, Lista, agora};
+use dados::{AoAbrir, Lista, Versionamento, agora};
 use seletor::Alvo;
 use tema::Tema;
 
@@ -47,6 +47,7 @@ enum Janela {
         onde: String,
         versao: String,
         modo_2d: bool,
+        versionamento: Versionamento,
     },
     AdicionarProjeto(String),
     AdicionarEditor(String),
@@ -672,6 +673,7 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                         onde: "~/Jogos".into(),
                         versao: hub.lista.padrao.clone(),
                         modo_2d: false,
+                        versionamento: Versionamento::Nenhum,
                     };
                 }
                 let adicionar = egui::Button::new("Adicionar do disco...")
@@ -793,6 +795,14 @@ fn projetos(ui: &mut egui::Ui, hub: &mut Hub) -> Option<usize> {
                                             tema::paleta().selecao,
                                             tema::paleta().destaque,
                                         );
+                                        if let Some(versao) = &resumo.versionamento {
+                                            tema::selo(
+                                                ui,
+                                                versao,
+                                                tema::paleta().botao,
+                                                tema::paleta().prefab,
+                                            );
+                                        }
                                         let quando =
                                             dados::ha_quanto_tempo(projeto.aberto, agora());
                                         tema::selo(
@@ -1111,6 +1121,7 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                     onde,
                     versao,
                     modo_2d,
+                    versionamento,
                 } => {
                     ui.label(egui::RichText::new("Nome").color(tema::paleta().fraco));
                     campo(ui, nome, "Meu Jogo");
@@ -1126,6 +1137,20 @@ fn janelas(ctx: &egui::Context, hub: &mut Hub) {
                             ui,
                             modo_2d,
                             &[(false, "3D"), (true, "2D")],
+                            tema::paleta().destaque,
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Versionamento").color(tema::paleta().fraco));
+                        tema::segmentos(
+                            ui,
+                            versionamento,
+                            &[
+                                (Versionamento::Nenhum, "Nenhum"),
+                                (Versionamento::Git, "Git"),
+                                (Versionamento::Plastic, "Plastic SCM"),
+                            ],
                             tema::paleta().destaque,
                         );
                     });
@@ -1217,9 +1242,11 @@ fn concluir(lista: &mut Lista, janela: &Janela) -> Result<(), String> {
             onde,
             versao,
             modo_2d,
+            versionamento,
         } => {
             let editor = lista.editor(versao).ok_or("escolha um editor")?;
-            let pasta = dados::criar_projeto(editor, &dados::expandir(onde), nome, *modo_2d)?;
+            let onde = dados::expandir(onde);
+            let pasta = dados::criar_projeto(editor, &onde, nome, *modo_2d, *versionamento)?;
             lista.adicionar_projeto(&pasta)?;
         }
         Janela::AdicionarProjeto(caminho) => {

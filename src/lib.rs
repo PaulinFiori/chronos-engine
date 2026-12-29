@@ -46,6 +46,8 @@ mod testes_menus;
 mod trechos;
 mod ui;
 mod vegetacao;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod versionamento;
 mod vibracao;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod vigia;
@@ -204,7 +206,16 @@ fn preparar() -> Result<bool, String> {
             pasta,
             nome,
             modo_2d,
-        } => projeto::criar_projeto(&pasta, nome.as_deref(), modo_2d)?,
+            versionamento,
+        } => {
+            projeto::criar_projeto(&pasta, nome.as_deref(), modo_2d, versionamento)?;
+            // Sem o `git`, o projeto fica criado e o painel oferece iniciar depois.
+            if versionamento == Some(versionamento::TipoDeProvedor::Git)
+                && let Err(erro) = versionamento::git::Git::new(&pasta).iniciar()
+            {
+                eprintln!("Aviso: {erro}");
+            }
+        }
         Comando::Instalar(destino) => {
             let atual = std::env::current_exe().map_err(|e| e.to_string())?;
             let pasta = inicio::instalar(&atual, &destino)?;

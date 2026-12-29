@@ -25,6 +25,8 @@ pub struct Painel {
     /// Janela de nome aberta: onde criar, o quê, e o texto digitado.
     criando: Option<(PathBuf, Item, String)>,
     excluindo: Option<PathBuf>,
+    /// O projeto usa Plastic SCM: os arquivos podem ser travados.
+    pub travas: bool,
     /// Script mostrado no inspetor: caminho, data da última mudança e texto.
     previa: Option<(PathBuf, Option<SystemTime>, String)>,
 }
@@ -58,6 +60,8 @@ pub enum Pedido {
     Editar(PathBuf),
     /// Abrir o arquivo no editor externo.
     Externo(PathBuf),
+    /// Travar (ou destravar) no Plastic SCM.
+    Travar(PathBuf, bool),
 }
 
 pub fn desenhar(
@@ -258,6 +262,14 @@ fn interagir(
             if ui.button("Abrir no editor externo").clicked() {
                 *pedido = Some(Pedido::Externo(caminho.to_path_buf()));
                 ui.close();
+            }
+        }
+        if painel.travas && item != Some(Item::Pasta) {
+            for (rotulo, travar) in [("Travar (Plastic)", true), ("Destravar (Plastic)", false)] {
+                if ui.button(rotulo).clicked() {
+                    *pedido = Some(Pedido::Travar(caminho.to_path_buf(), travar));
+                    ui.close();
+                }
             }
         }
         if ui.button("Excluir").clicked() {

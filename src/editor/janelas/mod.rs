@@ -19,6 +19,7 @@ use crate::{
     fisica::GerarColisor,
     mcp::Mcp,
     projeto::{Item, Projeto},
+    versionamento::TipoDeProvedor,
 };
 
 pub use dialogos::{alterar_as_outras, cena_mudou_fora};
@@ -33,6 +34,7 @@ pub enum Janela {
         nome: String,
         onde: String,
         modo_2d: bool,
+        versionamento: Option<TipoDeProvedor>,
     },
     /// O nome digitado.
     NovaCena(String),
@@ -173,8 +175,15 @@ pub fn desenhar(ctx: &egui::Context, janela: &mut Janela, dados: Contexto<'_>) -
                 nome,
                 onde,
                 modo_2d,
+                versionamento,
             } => {
-                fechar |= dialogos::novo_projeto(ui, ctx, nome, onde, modo_2d, console);
+                let campos = dialogos::NovoProjeto {
+                    nome,
+                    onde,
+                    modo_2d,
+                    versionamento,
+                };
+                fechar |= dialogos::novo_projeto(ui, ctx, campos, console);
             }
             Janela::NovaCena(nome) => {
                 let (f, r) = dialogos::nova_cena(ui, nome, projeto, console);

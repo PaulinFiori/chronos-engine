@@ -7,16 +7,29 @@ use crate::{
     console::Console,
     fisica::GerarColisor,
     projeto::{Item, Projeto},
+    versionamento::TipoDeProvedor,
 };
+
+/// Os campos da janela Novo projeto.
+pub(super) struct NovoProjeto<'a> {
+    pub nome: &'a mut String,
+    pub onde: &'a mut String,
+    pub modo_2d: &'a mut bool,
+    pub versionamento: &'a mut Option<TipoDeProvedor>,
+}
 
 pub(super) fn novo_projeto(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
-    nome: &mut String,
-    onde: &mut String,
-    modo_2d: &mut bool,
+    campos: NovoProjeto<'_>,
     console: &mut Console,
 ) -> bool {
+    let NovoProjeto {
+        nome,
+        onde,
+        modo_2d,
+        versionamento,
+    } = campos;
     let mut fechar = false;
     fechar |= tema::cabecalho_modal(
         ui,
@@ -51,6 +64,16 @@ pub(super) fn novo_projeto(
                     tema::paleta().destaque,
                 );
             });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Versionamento").color(tema::paleta().fraco));
+                let opcoes = [
+                    (None, "Nenhum"),
+                    (Some(TipoDeProvedor::Git), "Git"),
+                    (Some(TipoDeProvedor::Plastic), "Plastic SCM"),
+                ];
+                tema::segmentos(ui, versionamento, &opcoes, tema::paleta().destaque);
+            });
         });
     let nome_limpo = nome.trim();
     let valido = !nome_limpo.is_empty()
@@ -60,22 +83,31 @@ pub(super) fn novo_projeto(
     tema::rodape_modal(ui, |ui| {
         if tema::botao_destaque(ui, "Criar", valido).clicked() {
             let pasta = expandir(onde.trim()).join(nome_limpo);
-            match crate::projeto::criar_projeto(&pasta, Some(nome_limpo), *modo_2d) {
+            let tipo = *versionamento;
+            match crate::projeto::criar_projeto(&pasta, Some(nome_limpo), *modo_2d, tipo) {
                 Ok(()) => {
                     console.escrever(format!(
                         "Projeto {} criado em {}",
                         if *modo_2d { "2D" } else { "3D" },
                         pasta.display()
                     ));
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe)
-                            .arg("--projeto")
-                            .arg(&pasta)
-                            .env_remove("CHRONOS_CENA")
-                            .env_remove("CHRONOS_PROJETO")
-                            .env_remove("CHRONOS_SCREENSHOT")
-                            .spawn();
-                    }
+                    // O `git init` fica fora da interface, antes do novo editor.
+                    std::thread::spawn(move || {
+                        if tipo == Some(TipoDeProvedor::Git)
+                            && let Err(erro) = crate::versionamento::git::Git::new(&pasta).iniciar()
+                        {
+                            crate::versionamento::avisar(format!("Aviso: {erro}"));
+                        }
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe)
+                                .arg("--projeto")
+                                .arg(&pasta)
+                                .env_remove("CHRONOS_CENA")
+                                .env_remove("CHRONOS_PROJETO")
+                                .env_remove("CHRONOS_SCREENSHOT")
+                                .spawn();
+                        }
+                    });
                     fechar = true;
                 }
                 Err(erro) => console.escrever(format!("Erro: {erro}")),

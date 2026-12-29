@@ -10,6 +10,8 @@ use std::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::versionamento::TipoDeProvedor;
 use crate::{
     cena::Tipo,
     config::{ARQUIVO_DO_PROJETO, ConfigDoProjeto},
@@ -57,8 +59,15 @@ pub fn abrir_pasta(pasta: &Path) -> Result<(), String> {
 }
 
 /// Projeto novo, com câmera, luz/chão (3D) ou câmera ortográfica (2D) e as pastas.
-/// Só numa pasta nova ou vazia.
-pub fn criar_projeto(pasta: &Path, nome: Option<&str>, modo_2d: bool) -> Result<(), String> {
+/// Só numa pasta nova ou vazia. Grava o arquivo de ignorados do versionamento;
+/// o repositório do Git quem inicia é `versionamento::git`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn criar_projeto(
+    pasta: &Path,
+    nome: Option<&str>,
+    modo_2d: bool,
+    versionamento: Option<TipoDeProvedor>,
+) -> Result<(), String> {
     let erro = |e: std::io::Error| e.to_string();
     if fs::read_dir(pasta).is_ok_and(|mut itens| itens.next().is_some()) {
         return Err(format!("a pasta não está vazia: {}", pasta.display()));
@@ -93,7 +102,12 @@ pub fn criar_projeto(pasta: &Path, nome: Option<&str>, modo_2d: bool) -> Result<
     };
     let cena = if modo_2d { CENA_NOVA_2D } else { CENA_NOVA };
     fs::write(assets.join(&config.cena_inicial), cena).map_err(erro)?;
-    fs::write(pasta.join(".gitignore"), "/build\n/.lixeira\n").map_err(erro)?;
+    // Sem versionamento escolhido o `.gitignore` continua sendo gravado.
+    let ignorados = match versionamento {
+        Some(TipoDeProvedor::Plastic) => "ignore.conf",
+        Some(TipoDeProvedor::Git) | None => ".gitignore",
+    };
+    crate::versionamento::garantir_ignorados(&pasta.join(ignorados))?;
     config.gravar(&Projeto { raiz: assets })
 }
 
@@ -681,7 +695,7 @@ mod testes {
     fn um_projeto_novo_abre_e_nao_sobrescreve() {
         let pasta = std::env::temp_dir().join(format!("chronos-novo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&pasta);
-        criar_projeto(&pasta, Some("Meu RPG"), false).unwrap();
+        criar_projeto(&pasta, Some("Meu RPG"), false, None).unwrap();
         let projeto = Projeto {
             raiz: pasta.join("assets"),
         };
@@ -690,13 +704,16 @@ mod testes {
         assert!(!config.modo_2d);
         assert_eq!(config.versao_do_editor, inicio::VERSAO);
         assert!(crate::cena::ler(&projeto.raiz.join(&config.cena_inicial)).is_ok());
-        assert!(criar_projeto(&pasta, None, false).is_err());
+        assert!(criar_projeto(&pasta, None, false, None).is_err());
         fs::remove_dir_all(&pasta).unwrap();
 
         // Projeto 2D: grava modo_2d e cria cena com câmera ortográfica.
         let pasta_2d = std::env::temp_dir().join(format!("chronos-novo-2d-{}", std::process::id()));
         let _ = fs::remove_dir_all(&pasta_2d);
-        criar_projeto(&pasta_2d, Some("Plataforma"), true).unwrap();
+        let plastic = Some(TipoDeProvedor::Plastic);
+        criar_projeto(&pasta_2d, Some("Plataforma"), true, plastic).unwrap();
+        assert!(pasta_2d.join("ignore.conf").is_file());
+        assert!(!pasta_2d.join(".gitignore").exists());
         let proj_2d = Projeto {
             raiz: pasta_2d.join("assets"),
         };

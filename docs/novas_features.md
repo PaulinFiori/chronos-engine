@@ -549,6 +549,17 @@ interface única de provedores.
 
 ### Como é hoje
 
+O versionamento está no editor (painel `Versionamento`, barra de status e
+"Novo projeto") e no Hub. O provedor Git é testado com o `git` de verdade; o do
+Plastic foi escrito a partir da ajuda do `cm` 11 e **ainda não foi usado com um
+servidor**.
+
+Ficou de fora: detectar um repositório numa pasta acima do projeto; juntar ramos
+(merge) e resolver conflitos pelo editor; escolher trechos de um arquivo no
+commit; diff visual de cenas e imagens; histórico de um arquivo só; configurar o
+Git LFS; nome e e-mail do Git pelo editor; senha ou frase de SSH (use um agente);
+ferramentas MCP de versionamento.
+
 - Cenas, prefabs, materiais, idiomas e `projeto.ron` já são texto puro (RON),
   amigáveis a diff e histórico.
 - Projetos novos já nascem com `.gitignore` (`/build` e `/.lixeira`).
@@ -584,26 +595,26 @@ a interface e reaproveitando SSH, credenciais e organizações já configurados:
 ### Fases
 
 **Fase 1 — Base e Git local**
-- [ ] Criar a abstração de provedor (`src/versionamento/`) e detecção automática
+- [x] Criar a abstração de provedor (`src/versionamento/`) e detecção automática
   por `.git/` ou `.plastic/`.
-- [ ] Adicionar o painel encaixável `Versionamento` com status dos arquivos,
+- [x] Adicionar o painel encaixável `Versionamento` com status dos arquivos,
   diff de texto, commit, reverter arquivo e histórico local.
-- [ ] Exibir ramo e contagem de pendências na barra de status do Editor.
-- [ ] Permitir inicializar repositório Git pelo painel e no modal "Novo projeto".
+- [x] Exibir ramo e contagem de pendências na barra de status do Editor.
+- [x] Permitir inicializar repositório Git pelo painel e no modal "Novo projeto".
 
 **Fase 2 — Ramos, remoto e Hub**
-- [ ] Listar, criar e trocar ramos com proteção para cena e scripts não salvos.
-- [ ] Configurar remoto (`origin`), `push`, `pull` e `fetch`, exibindo commits
+- [x] Listar, criar e trocar ramos com proteção para cena e scripts não salvos.
+- [x] Configurar remoto (`origin`), `push`, `pull` e `fetch`, exibindo commits
   à frente/atrás e aviso de conflitos.
-- [ ] Alertar antes do commit sobre binários grandes (sugerindo Git LFS).
-- [ ] Exibir selo de provedor/ramo nos cartões do Chronos Hub.
+- [x] Alertar antes do commit sobre binários grandes (sugerindo Git LFS).
+- [x] Exibir selo de provedor/ramo nos cartões do Chronos Hub.
 
 **Fase 3 — Plastic SCM (`cm`)**
-- [ ] Implementar o provedor `cm`: status (pending changes), check-in
+- [x] Implementar o provedor `cm`: status (pending changes), check-in
   (changesets), histórico, branches e update/switch.
-- [ ] Gerar `ignore.conf` (`/build` e `/.lixeira`) e permitir inicializar ou
+- [x] Gerar `ignore.conf` (`/build` e `/.lixeira`) e permitir inicializar ou
   conectar um workspace Plastic.
-- [ ] Gerenciar **locks** (travar/destravar arquivos e indicar quem travou) no
+- [x] Gerenciar **locks** (travar/destravar arquivos e indicar quem travou) no
   painel Projeto e no painel Versionamento.
 
 ### Pontos de atenção
@@ -629,12 +640,12 @@ a interface e reaproveitando SSH, credenciais e organizações já configurados:
 5. **Áudio, visual e mundo** (fases 2 a 4).
 6. **Jogos 2D** (fase 5, seção 6).
 7. **Produção, plataformas e rede** (fases 6 e 7).
-8. **Versionamento (Git e Plastic SCM)** (seção 8).
+8. ~~Versionamento (Git e Plastic SCM) (seção 8).~~ Feito.
 
 ## A decidir
 
 - Se o C# voltar: o Rhai continua junto ou sai? Eventos, variáveis no Inspetor
   e depurador teriam de ser refeitos em parte.
 - O `ChronosEdge` passa a ser o primeiro projeto criado pelo Hub?
-- Ao criar um projeto novo, gerar sempre `.gitignore` e `ignore.conf` juntos ou
-  apenas o arquivo do provedor escolhido?
+- Decidido: projeto novo leva o arquivo de ignorados do provedor escolhido; sem
+  versionamento, só o `.gitignore`, como antes.

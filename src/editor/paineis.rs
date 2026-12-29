@@ -24,11 +24,12 @@ pub enum Painel {
     Animador,
     Traducoes,
     Desempenho,
+    Versionamento,
 }
 
 impl Painel {
     /// Os que podem ser fechados, na ordem do menu Janela. A vista fica sempre.
-    pub const FECHAVEIS: [Self; 10] = [
+    pub const FECHAVEIS: [Self; 11] = [
         Self::Hierarquia,
         Self::Inspetor,
         Self::Projeto,
@@ -39,6 +40,7 @@ impl Painel {
         Self::Animador,
         Self::Traducoes,
         Self::Desempenho,
+        Self::Versionamento,
     ];
 
     pub fn nome(self) -> &'static str {
@@ -54,6 +56,7 @@ impl Painel {
             Self::Animador => "Animador",
             Self::Traducoes => "Traduções",
             Self::Desempenho => "Desempenho",
+            Self::Versionamento => "Versionamento",
         }
     }
 }
@@ -140,7 +143,7 @@ impl Layout {
             Painel::Script | Painel::Animador | Painel::Traducoes => Some(Painel::Vista),
             Painel::Eventos | Painel::Controle => Some(Painel::Inspetor),
             Painel::Projeto => Some(Painel::Console),
-            Painel::Console | Painel::Desempenho => Some(Painel::Projeto),
+            Painel::Console | Painel::Desempenho | Painel::Versionamento => Some(Painel::Projeto),
             _ => None,
         };
         if let Some(onde) = par.and_then(|p| self.dock.find_tab(&p))
@@ -302,7 +305,8 @@ impl TabViewer for Visor<'_> {
             | Painel::Controle
             | Painel::Animador
             | Painel::Traducoes
-            | Painel::Desempenho => [false, false],
+            | Painel::Desempenho
+            | Painel::Versionamento => [false, false],
         }
     }
 

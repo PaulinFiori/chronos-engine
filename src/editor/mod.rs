@@ -39,6 +39,7 @@ pub(crate) mod selecao;
 pub(crate) use chronos_ui::seletor;
 pub use chronos_ui::tema;
 mod traducoes;
+mod versionamento;
 pub(crate) mod vista;
 
 use bevy::{
@@ -253,6 +254,8 @@ struct Estado<'w, 's> {
     traducoes: ResMut<'w, crate::idioma::Traducoes>,
     desempenho: ResMut<'w, crate::registro::Desempenho>,
     extensoes: Local<'s, extensoes::Gerenciador>,
+    versionamento: Local<'s, versionamento::Painel>,
+    mudancas_de_fora: MessageReader<'w, 's, MudouFora>,
     arquivo: ResMut<'w, ArquivoDaCena>,
     teclado: Res<'w, ButtonInput<KeyCode>>,
     pedidos: MessageWriter<'w, PedidoDeCena>,
@@ -507,6 +510,9 @@ fn desenhar_editor(
     let mut editar = None;
     let mut pedido_do_codigo = None;
     let mut pedido_de_evento = None;
+    let contexto_de_versao = acompanhar_versionamento(&mut estado, alterada, janela_app.focused);
+    // Enquanto os arquivos do projeto são trocados, nada de salvar nem jogar.
+    let trocando_arquivos = estado.versionamento.gerente.mexendo_no_disco();
     // O ponto de parada só vale durante o Play.
     let parada = estado.scripts.parada().filter(|_| estado.jogo.rodando());
     if estado.codigo.parar(parada, &estado.projeto) {
@@ -514,6 +520,7 @@ fn desenhar_editor(
     }
     let acoes: Vec<String> = estado.config.acoes.iter().map(|a| a.nome.clone()).collect();
     let mut solto = None;
+    let mut salvar_para_versionar = false;
     let mut virar_prefab = Vec::new();
     let ctrl = estado
         .teclado
@@ -532,11 +539,14 @@ fn desenhar_editor(
         comando = Some(Comando::Salvar);
     }
     // Os scripts salvam também durante o Play, e valem na hora.
-    if ctrl && apertou_s {
+    if ctrl && apertou_s && !trocando_arquivos {
         salvar_scripts(&mut estado);
     }
     let apertou = |tecla| estado.teclado.just_pressed(tecla);
-    let livre = !estado.janela.aberta() && estado.perguntas.is_empty() && !estado.arquivo.recusou;
+    let livre = !estado.janela.aberta()
+        && !estado.versionamento.com_janela()
+        && estado.perguntas.is_empty()
+        && !estado.arquivo.recusou;
     if editando && !digitando && livre {
         if ctrl && (apertou(KeyCode::KeyY) || shift && apertou(KeyCode::KeyZ)) {
             comando = Some(Comando::Refazer);
@@ -715,7 +725,11 @@ fn desenhar_editor(
                 }
             }
         }
+        Painel::Versionamento => {
+            salvar_para_versionar |= estado.versionamento.desenhar(ui, contexto_de_versao);
+        }
         Painel::Projeto => {
+            estado.painel.travas = estado.versionamento.plastic();
             let mut grade = estado.preferencias.projeto_em_grade;
             let pedido = arquivos::desenhar(
                 ui,
@@ -746,6 +760,11 @@ fn desenhar_editor(
                 Some(arquivos::Pedido::Selecionar) => estado.selecionado.limpar(),
                 Some(arquivos::Pedido::Abrir(caminho)) => abrir = Some(caminho),
                 Some(arquivos::Pedido::Editar(caminho)) => editar = Some(caminho),
+                Some(arquivos::Pedido::Travar(caminho, travar)) => {
+                    estado
+                        .versionamento
+                        .travar(&caminho, travar, &mut estado.console);
+                }
                 Some(arquivos::Pedido::Externo(caminho)) => externo::abrir_e_avisar(
                     &estado.preferencias.editor_externo,
                     &caminho,
@@ -1225,6 +1244,14 @@ fn desenhar_editor(
     if let Some(resposta) = resposta {
         executar_resposta_da_janela(resposta, &mut estado, &retrato, &mut abrir, &mut comando);
     }
+    estado.versionamento.janelas(ctx, contexto_de_versao);
+    if salvar_para_versionar && editando {
+        comando = Some(Comando::Salvar);
+    }
+    if trocando_arquivos {
+        comando = None;
+        abrir = None;
+    }
     if let Some(caminho) = abrir.filter(|_| editando) {
         if alterada {
             salve_antes(&mut estado);
@@ -1313,6 +1340,7 @@ fn desenhar_editor(
         || estado.arrasto.ativo()
         || estado.janela.aberta()
         || estado.painel.com_janela()
+        || estado.versionamento.com_janela()
         || !estado.perguntas.is_empty()
         || *estado.salvar_de_novo;
     let mut perguntando = false;
@@ -1350,6 +1378,7 @@ fn desenhar_editor(
     // Com uma janela ou um menu abertos, o cursor não fica preso.
     let sem_nada_por_cima = !estado.janela.aberta()
         && !estado.painel.com_janela()
+        && !estado.versionamento.com_janela()
         && estado.perguntas.is_empty()
         && !egui::Popup::is_any_open(ctx);
     estado.jogo.area_do_jogo = estado
@@ -1374,6 +1403,7 @@ fn desenhar_editor(
     let janela_aberta = perguntando
         || estado.janela.aberta()
         || estado.painel.com_janela()
+        || estado.versionamento.com_janela()
         || !estado.perguntas.is_empty();
     let arrastando = !mouse_solto || estado.arrasto.ativo() || *estado.salvar_de_novo;
     estado.mcp.ocupado = if janela_aberta {
@@ -1394,6 +1424,45 @@ fn desenhar_editor(
         !matches!(janela_app.mode, bevy::window::WindowMode::Windowed),
     );
     Ok(())
+}
+
+/// Mantém o versionamento em dia e, quando ele troca arquivos, relê o projeto.
+fn acompanhar_versionamento(
+    estado: &mut Estado,
+    alterada: bool,
+    com_foco: bool,
+) -> versionamento::Contexto {
+    let scripts_alterados = estado.codigo.alterado();
+    let sinais = versionamento::Sinais {
+        nao_salvo: alterada || scripts_alterados,
+        versao: estado.versao.0,
+        com_foco,
+        mudou_fora: estado.mudancas_de_fora.read().count() > 0,
+    };
+    let pasta = estado.projeto.raiz.parent().unwrap_or(&estado.projeto.raiz);
+    let concluida = estado
+        .versionamento
+        .atualizar(pasta, sinais, &mut estado.console);
+    if let Some(concluida) = concluida {
+        // Um `pull` com conflito falha, mas já mexeu nos arquivos. A cena quem
+        // relê é o vigia, que recusa um arquivo inválido.
+        if concluida.resultado.mudou_o_disco {
+            estado.versao.0 += 1;
+            estado.scripts.limpar();
+        }
+        if !concluida.resultado.sucesso {
+            estado.layout.mostrar(Painel::Console);
+        }
+    }
+    versionamento::Contexto {
+        bloqueio: crate::versionamento::bloqueio(
+            estado.jogo.rodando(),
+            alterada,
+            scripts_alterados,
+        ),
+        cena_alterada: alterada,
+        scripts_alterados,
+    }
 }
 
 /// Barra inferior de status com a última mensagem do Console e indicadores técnicos.
@@ -1451,6 +1520,17 @@ fn desenhar_barra_de_status(
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let modo_txt = if estado.config.modo_2d { "2D" } else { "3D" };
                     tema::selo(ui, modo_txt, cores.selecao, cores.destaque);
+                    if let Some(selo) = estado.versionamento.selo() {
+                        let texto = egui::RichText::new(selo).size(11.5).color(cores.fraco);
+                        if ui
+                            .add(egui::Label::new(texto).sense(egui::Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Ramo e arquivos pendentes. Clique para abrir")
+                            .clicked()
+                        {
+                            estado.layout.mostrar(Painel::Versionamento);
+                        }
+                    }
                     if estado.jogo.rodando() {
                         ui.label(
                             egui::RichText::new(format!("{:.0} FPS", estado.desempenho.fps))

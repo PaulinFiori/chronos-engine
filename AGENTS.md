@@ -32,7 +32,7 @@ cargo fmt --all                 # antes de terminar
 ```
 
 Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
-`--novo-projeto <pasta> [--nome X] [--2d]` e `--instalar <pasta>` (copia o próprio
+`--novo-projeto <pasta> [--nome X] [--2d] [--versionamento nenhum|git|plastic]` e `--instalar <pasta>` (copia o próprio
 executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release).
 
 ## Mapa do código
@@ -166,6 +166,12 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/editor/desempenho.rs` | Painel Desempenho: gráfico de quadros, FPS, scripts, contagens, memória e CSV |
 | `src/editor/extensoes.rs` | Extensões do editor em `assets/extensoes/*.rhai`, menu e execução com desfazer |
 | `src/editor/historico.rs` | Desfazer e refazer, da cena e dos arquivos mudados pela IA |
+| `src/editor/versionamento.rs` | Painel Versionamento: alterações, diff, commit, ramos, histórico e travas |
+| `src/versionamento/mod.rs` | `Provedor` (trait), tipos, detecção, bloqueios, ignorados e binários grandes, sem interface |
+| `src/versionamento/comando.rs` | Roda `git` e `cm` sem terminal e com prazo |
+| `src/versionamento/git.rs` | Provedor Git |
+| `src/versionamento/plastic.rs` | Provedor Plastic SCM (`cm`), com os parsers e o diff |
+| `src/versionamento/tarefas.rs` | `Gerente`: operações em outra thread e o retrato do repositório |
 | `fontes/` | Noto Sans e Noto Sans Mono (OFL), embutidas em `chronos_ui` |
 
 ## Dados
@@ -192,6 +198,7 @@ assets/projeto.ron        nome, cena inicial, modo_2d, icone, orientacao_android
                           gravidade, janela, mapa de entrada, scripts globais, eventos declarados
                           e versão do editor
 build/                    saída do build (fora do Git)
+.gitignore, ignore.conf   ignorados do Git ou do Plastic (`/build` e `/.lixeira`)
 testes/cena.ron           cena fixa dos testes (no formato antigo, de propósito)
 testes/2d                 câmera ortográfica, sprites em camadas, animação por folha,
                           tilemap, física 2D e gatilho; `heroi.rhai` anda e pula;
@@ -365,6 +372,25 @@ terminar.
   `diferem`, `mesclar`, `aplicar`) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
+
+## Versionamento
+
+- O projeto é a pasta que tem `assets/`. `.git` nela é Git; `.plastic/` é
+  Plastic SCM. Um repositório que esteja só numa pasta acima não é detectado.
+- Nenhum comando roda na thread da interface: peça uma `Operacao` ao `Gerente`
+  (uma por vez). O estado é relido ao abrir o painel, depois de cada operação,
+  ao salvar, ao a janela ganhar foco e quando o vigia avisa.
+- Trocar ou criar ramo, `pull`/`update` e reverter são recusados no Play e com
+  cena ou script não salvos (`versionamento::bloqueio`). Enquanto rodam, o
+  editor não salva nem dá Play; depois relê os arquivos (o vigia relê a cena e
+  recusa um arquivo inválido, como um com marcas de conflito).
+- Reverter guarda na `.lixeira` a versão que seria perdida.
+- Operação nova: variante em `Operacao`, método no `Provedor` e, se mudar
+  arquivos, entrada em `mexe_no_disco`.
+- O Hub não usa este módulo: lê o ramo direto de `.git/HEAD` e
+  `.plastic/plastic.selector`.
+- Os testes do Git usam o `git` instalado; os do Plastic não usam o `cm`.
+- `CHRONOS_PAINEL=Versionamento` abre o painel nas capturas.
 
 ## Mudanças feitas fora do editor
 

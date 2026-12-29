@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::versionamento::TipoDeProvedor;
+
 /// Arquivo que diz qual é o editor instalado numa pasta.
 pub const ARQUIVO_DO_EDITOR: &str = "editor.ron";
 pub const VERSAO: &str = env!("CARGO_PKG_VERSION");
@@ -21,6 +23,7 @@ pub enum Comando {
         pasta: PathBuf,
         nome: Option<String>,
         modo_2d: bool,
+        versionamento: Option<TipoDeProvedor>,
     },
     Instalar(PathBuf),
 }
@@ -30,6 +33,7 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
     let mut comando = Comando::Editor { projeto: None };
     let mut nome_pedido = None;
     let mut modo_2d_pedido = false;
+    let mut versionamento_pedido = None;
     while let Some(argumento) = argumentos.next() {
         let mut valor = || {
             argumentos
@@ -48,17 +52,26 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
                     pasta: valor()?.into(),
                     nome: None,
                     modo_2d: false,
+                    versionamento: None,
                 }
             }
             "--nome" => nome_pedido = Some(valor()?),
             "--2d" => modo_2d_pedido = true,
+            "--versionamento" => versionamento_pedido = TipoDeProvedor::de_argumento(&valor()?)?,
             "--instalar" => comando = Comando::Instalar(valor()?.into()),
             outro => return Err(format!("argumento desconhecido: {outro}")),
         }
     }
-    if let Comando::NovoProjeto { nome, modo_2d, .. } = &mut comando {
+    if let Comando::NovoProjeto {
+        nome,
+        modo_2d,
+        versionamento,
+        ..
+    } = &mut comando
+    {
         *nome = nome_pedido;
         *modo_2d = modo_2d_pedido;
+        *versionamento = versionamento_pedido;
     }
     Ok(comando)
 }
@@ -109,6 +122,7 @@ mod testes {
                 pasta: "/b".into(),
                 nome: Some("Jogo".into()),
                 modo_2d: false,
+                versionamento: None,
             })
         );
         assert_eq!(
@@ -117,8 +131,19 @@ mod testes {
                 pasta: "/c".into(),
                 nome: Some("Plataforma".into()),
                 modo_2d: true,
+                versionamento: None,
             })
         );
+        assert_eq!(
+            de(&["--novo-projeto", "/d", "--versionamento", "git"]),
+            Ok(Comando::NovoProjeto {
+                pasta: "/d".into(),
+                nome: None,
+                modo_2d: false,
+                versionamento: Some(TipoDeProvedor::Git),
+            })
+        );
+        assert!(de(&["--versionamento", "svn"]).is_err());
         assert!(de(&["--projeto"]).is_err());
         assert!(de(&["--outra"]).is_err());
     }

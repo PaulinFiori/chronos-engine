@@ -91,6 +91,54 @@ pub struct Resumo {
     pub versao: String,
     pub sumiu: bool,
     pub modo_2d: bool,
+    /// `Git · main`, quando há versionamento.
+    pub versionamento: Option<String>,
+}
+
+/// O que o projeto novo ganha de controle de versão.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Versionamento {
+    #[default]
+    Nenhum,
+    Git,
+    Plastic,
+}
+
+/// Provedor e ramo lidos direto dos arquivos, sem rodar `git` nem `cm`: a lista
+/// não trava.
+pub fn ler_versionamento(pasta: &Path) -> Option<String> {
+    let git = pasta.join(".git");
+    if git.exists() {
+        // Numa árvore de trabalho extra, `.git` é um arquivo que aponta a pasta.
+        let pasta_do_git = if git.is_dir() {
+            git
+        } else {
+            let texto = fs::read_to_string(&git).ok()?;
+            pasta.join(texto.trim().strip_prefix("gitdir: ")?)
+        };
+        let head = fs::read_to_string(pasta_do_git.join("HEAD")).unwrap_or_default();
+        let ramo = head.trim().strip_prefix("ref: refs/heads/");
+        return Some(match ramo {
+            Some(ramo) => format!("Git · {ramo}"),
+            None => "Git".into(),
+        });
+    }
+    let plastic = pasta.join(".plastic");
+    if !plastic.is_dir() {
+        return None;
+    }
+    let seletor = fs::read_to_string(plastic.join("plastic.selector")).unwrap_or_default();
+    // `br "/main"` ou `smartbranch "/main"`.
+    let ramo = seletor.lines().find_map(|linha| {
+        let mut partes = linha.trim().splitn(2, ' ');
+        matches!(partes.next()?, "br" | "branch" | "smartbranch" | "sbr")
+            .then(|| partes.next())?
+            .map(|r| r.trim().trim_matches('"'))
+    });
+    Some(match ramo {
+        Some(ramo) => format!("Plastic · {ramo}"),
+        None => "Plastic".into(),
+    })
 }
 
 impl Lista {
@@ -149,6 +197,7 @@ impl Lista {
             versao: projeto.versao.clone().unwrap_or(config.versao_do_editor),
             sumiu: !assets.is_dir(),
             modo_2d: config.modo_2d,
+            versionamento: ler_versionamento(&projeto.pasta),
         }
     }
 
@@ -235,6 +284,7 @@ pub fn criar_projeto(
     onde: &Path,
     nome: &str,
     modo_2d: bool,
+    versionamento: Versionamento,
 ) -> Result<PathBuf, String> {
     let nome = nome.trim();
     if nome.is_empty() || nome.starts_with('.') || nome.contains(['/', '\\']) {
@@ -253,7 +303,26 @@ pub fn criar_projeto(
     if modo_2d {
         argumentos.push("--2d".as_ref());
     }
-    rodar(&editor.executavel, &argumentos, Duration::from_secs(30))?;
+    // Só vai quando escolhido: um editor antigo não conhece o argumento.
+    let escolhido = match versionamento {
+        Versionamento::Nenhum => None,
+        Versionamento::Git => Some("git"),
+        Versionamento::Plastic => Some("plastic"),
+    };
+    if let Some(escolhido) = escolhido {
+        argumentos.push("--versionamento".as_ref());
+        argumentos.push(escolhido.as_ref());
+    }
+    rodar(&editor.executavel, &argumentos, Duration::from_secs(30)).map_err(|erro| {
+        if erro.contains("argumento desconhecido: --versionamento") {
+            format!(
+                "o editor {} não cria versionamento; escolha Nenhum ou um editor mais novo",
+                editor.versao
+            )
+        } else {
+            erro
+        }
+    })?;
     Ok(pasta)
 }
 
@@ -410,6 +479,28 @@ mod testes {
         let lido = ler_editor(&base).unwrap();
         assert_eq!(lido.versao, "0.3.0");
         assert_eq!(lido.executavel, base.join("chronos_engine"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn o_versionamento_sai_dos_arquivos() {
+        let base = pasta("versionamento");
+        assert_eq!(ler_versionamento(&base), None);
+        fs::create_dir(base.join(".plastic")).unwrap();
+        fs::write(
+            base.join(".plastic/plastic.selector"),
+            "repository \"jogo@org@cloud\"\n  path \"/\"\n    br \"/main/fase\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ler_versionamento(&base).as_deref(),
+            Some("Plastic · /main/fase")
+        );
+        fs::create_dir(base.join(".git")).unwrap();
+        fs::write(base.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(ler_versionamento(&base).as_deref(), Some("Git · main"));
+        fs::write(base.join(".git/HEAD"), "0123abc\n").unwrap();
+        assert_eq!(ler_versionamento(&base).as_deref(), Some("Git"));
         fs::remove_dir_all(base).unwrap();
     }
 
