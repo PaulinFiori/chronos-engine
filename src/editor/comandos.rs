@@ -242,6 +242,7 @@ pub(super) fn executar_pedido_do_menu(
                 plataforma,
                 nome: estado.config.nome.clone(),
                 modelo: String::new(),
+                servidor: false,
             };
         }
         Pedido::Particulas(particulas) => {
@@ -327,6 +328,7 @@ pub(super) fn executar_resposta_da_janela(
             destino,
             plataforma,
             modelo,
+            servidor,
         } => {
             let inicial = estado.projeto.raiz.join(&estado.config.cena_inicial);
             if inicial.is_file() {
@@ -340,6 +342,7 @@ pub(super) fn executar_resposta_da_janela(
                     estado.config.orientacao_android,
                     plataforma,
                     modelo,
+                    servidor,
                 ) {
                     Ok(()) => {
                         estado.console.escrever(format!(

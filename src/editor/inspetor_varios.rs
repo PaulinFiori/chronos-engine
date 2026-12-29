@@ -9,7 +9,8 @@ use bevy_egui::egui;
 use super::{
     Objetos,
     inspetor::{self, Angulos, secao},
-    inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_visual, selecao, tema,
+    inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_rede, inspetor_visual,
+    selecao, tema,
 };
 use crate::{
     animacao::{Animacao, Clipes},
@@ -20,6 +21,7 @@ use crate::{
     parentesco::Pai,
     particulas::Particulas,
     projeto::{Item, Projeto},
+    rede::comp::NaRede,
     visual::Visual,
 };
 
@@ -36,6 +38,7 @@ struct Retrato {
     particulas: Option<Particulas>,
     navegacao: Option<Nav>,
     visual: Option<Visual>,
+    rede: Option<NaRede>,
 }
 
 /// `selecionados` tem o principal por último.
@@ -66,6 +69,7 @@ pub fn desenhar(
             particulas: o.13.cloned(),
             navegacao: o.14.1.cloned(),
             visual: o.14.2.cloned(),
+            rede: o.14.3.cloned(),
         })
         .collect();
     let principal = retratos.last()?;
@@ -126,6 +130,7 @@ pub fn desenhar(
             editar_particulas(ui, commands, &retratos, projeto);
             editar_sombras(ui, commands, &retratos);
             editar_navegacao(ui, commands, &retratos, &nomes);
+            editar_rede(ui, commands, &retratos);
             editar_fisicas(ui, commands, &retratos, &nomes, modo_2d);
         });
     fonte
@@ -659,6 +664,7 @@ fn editar_fisicas(
             particulas: retratos.iter().all(|r| r.particulas.is_some()),
             animacao: true,
             navegacao: retratos.iter().all(|r| r.navegacao.is_some()),
+            rede: retratos.iter().all(|r| r.rede.is_some()),
             pode_prender: false,
         },
         modo_2d,
@@ -684,6 +690,9 @@ fn editar_fisicas(
         }
         if mudanca.navegacao && retrato.navegacao.is_none() {
             entidade.insert(Nav::default());
+        }
+        if mudanca.rede && retrato.rede.is_none() {
+            entidade.insert(NaRede::default());
         }
     }
 }
@@ -716,6 +725,30 @@ fn editar_navegacao(
         match &nova {
             Some(nova) => entidade.insert(nova.clone()),
             None => entidade.remove::<Nav>(),
+        };
+    }
+}
+
+/// Rede com os mesmos ajustes muda junto.
+fn editar_rede(ui: &mut egui::Ui, commands: &mut Commands, retratos: &[Retrato]) {
+    let Some(principal) = &retratos[retratos.len() - 1].rede else {
+        return;
+    };
+    if retratos.iter().any(|r| r.rede.as_ref() != Some(principal)) {
+        if retratos.iter().all(|r| r.rede.is_some()) {
+            ui.separator();
+            ui.weak("Rede: os ajustes são diferentes. Selecione um por vez.");
+        }
+        return;
+    }
+    let Some(nova) = inspetor_rede::desenhar(ui, principal) else {
+        return;
+    };
+    for retrato in retratos {
+        let mut entidade = commands.entity(retrato.entidade);
+        match &nova {
+            Some(nova) => entidade.insert(nova.clone()),
+            None => entidade.remove::<NaRede>(),
         };
     }
 }

@@ -4,8 +4,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use bevy::{
-    ecs::system::SystemParam, input::gamepad::GamepadRumbleRequest, prelude::*,
-    window::PrimaryWindow,
+    ecs::system::SystemParam, input::gamepad::GamepadRumbleRequest, input::keyboard::KeyboardInput,
+    prelude::*, window::PrimaryWindow,
 };
 use rhai::Dynamic;
 
@@ -25,10 +25,14 @@ use crate::{
     parentesco::Pai,
     particulas::Emissores,
     projeto::Projeto,
+    rede::{
+        FilaDaRede,
+        comp::{IdDeRede, MundoDaRede},
+    },
     salvar::{self, Dado, ObjetoSalvo},
     scripts::{
         Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Interacao, Pedido, Scripts,
-        mapa_das_opcoes, para_dynamic,
+        mapa_das_opcoes, para_dynamic, rede::mapa_da_rede,
     },
     trechos::Trechos,
     vibracao::{self, Vibracoes},
@@ -212,7 +216,10 @@ pub struct JogoPlugin;
 
 impl Plugin for JogoPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Jogo>()
+        app.add_message::<KeyboardInput>()
+            .init_resource::<MundoDaRede>()
+            .init_resource::<FilaDaRede>()
+            .init_resource::<Jogo>()
             .init_resource::<Scripts>()
             .init_resource::<Console>()
             .init_resource::<Passo>()
@@ -320,6 +327,7 @@ fn chamar_global(
 }
 
 /// Guarda o que foi apertado até um passo do jogo ver.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn juntar_entradas(
     jogo: Res<Jogo>,
     mut entradas: ResMut<Entradas>,
@@ -328,10 +336,25 @@ pub(crate) fn juntar_entradas(
     controles: Query<(Entity, &Gamepad, Option<&Name>)>,
     janela: Query<&Window, With<PrimaryWindow>>,
     config: Option<Res<ConfigDoProjeto>>,
+    teclas: Option<MessageReader<KeyboardInput>>,
 ) {
     // Fora do Play (ou pausado) não há passo para ver os toques.
     if !jogo.deve_avancar() {
         entradas.consumir();
+    }
+    for tecla in teclas
+        .into_iter()
+        .flat_map(|mut t| t.read().cloned().collect::<Vec<_>>())
+    {
+        if tecla.state.is_pressed()
+            && jogo.deve_avancar()
+            && let Some(texto) = &tecla.text
+            && entradas.digitado.len() < 64
+        {
+            entradas
+                .digitado
+                .extend(texto.chars().filter(|c| !c.is_control()));
+        }
     }
     // Em segundo plano, o controle é de outro programa.
     let em_foco = janela.iter().next().is_none_or(|j| j.focused);
@@ -406,6 +429,9 @@ struct AmbienteSimulacao<'w, 's> {
     passo: ResMut<'w, Passo>,
     mundo: ResMut<'w, Mundo>,
     desempenho: Option<ResMut<'w, crate::registro::Desempenho>>,
+    rede: ResMut<'w, FilaDaRede>,
+    mundo_da_rede: ResMut<'w, MundoDaRede>,
+    commands: Commands<'w, 's>,
 }
 
 fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
@@ -420,6 +446,9 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
         mut passo,
         mut mundo,
         mut desempenho,
+        mut rede,
+        mut mundo_da_rede,
+        mut commands,
     } = env;
     passo.0 = None;
     if !jogo.deve_avancar() {
@@ -428,8 +457,10 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     let inicio_scripts = bevy::platform::time::Instant::now();
     jogo.quadros_pedidos = jogo.quadros_pedidos.saturating_sub(1);
     jogo.passos += 1;
-    if std::mem::take(&mut jogo.comecou) {
+    let primeiro_passo = std::mem::take(&mut jogo.comecou);
+    if primeiro_passo {
         scripts.reiniciar();
+        *mundo_da_rede = MundoDaRede::default();
         let nome = controles.config.as_deref().map(|c| c.nome.clone());
         let pasta = nome.and_then(|n| salvar::pasta_de_dados(&n));
         if let Ok(mut progresso) = scripts.progresso.write()
@@ -465,6 +496,12 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     let mut jogadores = HashMap::new();
     let mut ordem: Vec<_> = atores.iter().map(|a| (a.1.0, a.0)).collect();
     ordem.sort_unstable();
+    // Os objetos da cena têm, na rede, a posição deles no arquivo.
+    if primeiro_passo {
+        for (i, &(_, entidade)) in (0..).zip(&ordem) {
+            commands.entity(entidade).insert(IdDeRede(i));
+        }
+    }
     for &(_, entidade) in &ordem {
         let Ok((_, _, nome, transform, _, logica)) = atores.get(entidade) else {
             continue;
@@ -556,6 +593,9 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
         entrada.com_idiomas("", &[]);
     }
     entrada.com_fps(desempenho.as_deref().map_or(0.0, |d| d.fps));
+    entrada.com_rede(scripts.rede(|r| mapa_da_rede(r)));
+    let nomes_das_acoes: Vec<String> = comandos.acoes.iter().map(|a| a.nome.clone()).collect();
+    rede.local = entrada.resumo_das_acoes(&nomes_das_acoes);
     controles.entradas.consumir();
     // O jogador de cada objeto que emite, para o `ao_apertar` ser só do dele.
     let jogador_do_nome: HashMap<String, u8> = ordem
@@ -743,6 +783,33 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
             estado,
         );
     }
+    // O movimento, que numa partida em rede também roda em quem controla o
+    // objeto, e o que só mostra, que roda em todas as máquinas.
+    for funcao in ["mover", "apresentar"] {
+        for &(_, entidade) in &ordem {
+            if !continuam.contains(&entidade) {
+                continue;
+            }
+            let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade) else {
+                continue;
+            };
+            let estado = mundo.estados.entry(entidade).or_default();
+            chamar_nos_scripts(
+                &mut scripts,
+                &projeto,
+                &mut console,
+                Dono {
+                    objeto: entidade,
+                    nome: nome.as_str(),
+                },
+                usados,
+                funcao,
+                &passo_do_tempo,
+                &mut transform,
+                estado,
+            );
+        }
+    }
 
     // Eventos de tecla: `ao_apertar:pular`.
     let mut avisados = BTreeSet::new();
@@ -821,6 +888,8 @@ pub fn despachar(
         mut trechos,
         mapas,
         mut mapas_play,
+        mut rede,
+        mut mundo_da_rede,
     } = extras;
     if passo.0.is_none() {
         return;
@@ -829,6 +898,7 @@ pub fn despachar(
     let mut ocupados: BTreeSet<String> = por_nome.keys().cloned().collect();
     let mut destruidos: Vec<Entity> = Vec::new();
     let mut proxima_cena = None;
+    let mut base_da_cena = None;
 
     for _ in 0..RODADAS_DE_EVENTOS {
         // O que se marcou para destruir ainda avisa antes de sumir.
@@ -887,7 +957,57 @@ pub fn despachar(
                         chamadas.push((alvo, funcao.clone(), extras));
                     }
                 }
-                Pedido::TrocarCena(arquivo) => proxima_cena = Some(arquivo),
+                // Quem segue um anfitrião só troca de cena quando ele manda.
+                Pedido::TrocarCena(arquivo) => {
+                    if !mundo_da_rede.cliente {
+                        proxima_cena = Some(arquivo);
+                    }
+                }
+                Pedido::CenaDaRede { arquivo, base } => {
+                    proxima_cena = Some(arquivo);
+                    base_da_cena = Some(base);
+                }
+                Pedido::Rede(pedido) => rede.pedidos.push(pedido),
+                Pedido::DaRede { funcao, args } => {
+                    for arquivo in config.iter().flat_map(|c| &c.scripts_globais) {
+                        chamar_global(&mut scripts, &projeto, &mut console, arquivo, funcao, &args);
+                    }
+                    let mut ordem: Vec<_> = atores.iter().map(|a| (a.1.0, a.0)).collect();
+                    ordem.sort_unstable();
+                    for (_, entidade) in ordem {
+                        let Ok((_, _, nome, mut transform, usados, _)) = atores.get_mut(entidade)
+                        else {
+                            continue;
+                        };
+                        let estado = mundo.estados.entry(entidade).or_default();
+                        chamar_nos_scripts(
+                            &mut scripts,
+                            &projeto,
+                            &mut console,
+                            Dono {
+                                objeto: entidade,
+                                nome: nome.as_str(),
+                            },
+                            usados,
+                            funcao,
+                            &args,
+                            &mut transform,
+                            estado,
+                        );
+                        if scripts
+                            .ligacoes
+                            .iter()
+                            .any(|(de, l)| de == nome.as_str() && l.evento == funcao)
+                        {
+                            scripts.pedir(Pedido::Emitir {
+                                origem: nome.to_string(),
+                                evento: funcao.into(),
+                                outro: nome.to_string(),
+                                args: args.clone(),
+                            });
+                        }
+                    }
+                }
                 Pedido::Trecho(nome, dentro) => {
                     if let Some(trechos) = &mut trechos {
                         trechos.forcados.insert(nome, dentro);
@@ -958,6 +1078,9 @@ pub fn despachar(
                     if let (Some(opcoes), Some(config)) = (&mut opcoes, &config) {
                         opcoes.ajustar(ajuste, config);
                     }
+                }
+                Pedido::SalvarJogo(_) | Pedido::CarregarJogo(_) if mundo_da_rede.cliente => {
+                    console.escrever("Só o anfitrião salva e carrega o jogo.");
                 }
                 Pedido::SalvarJogo(espaco) => {
                     let cena = jogo.cena_do_play.clone().or_else(|| {
@@ -1162,7 +1285,13 @@ pub fn despachar(
                         &mut ocupados,
                         &mut scripts.prefabs_bons,
                     ) {
-                        Ok(total) => scripts.proximo_numero += total,
+                        Ok(total) => {
+                            scripts.proximo_numero += total;
+                            // No cliente, quem cria com número é o anfitrião.
+                            if !mundo_da_rede.cliente {
+                                mundo_da_rede.criou(&arquivo, &nome, posicao, primeiro, total);
+                            }
+                        }
                         Err(erro) => console.escrever(format!("Erro ao criar {arquivo}: {erro}")),
                     }
                 }
@@ -1368,7 +1497,11 @@ pub fn despachar(
                     }
                 });
                 // Números que a cena aberta no editor não usa: o Parar troca tudo.
+                if let Some(base) = base_da_cena {
+                    scripts.proximo_numero = base;
+                }
                 let primeiro = scripts.proximo_numero;
+                mundo_da_rede.nova_cena(primeiro);
                 let fora = carregado
                     .as_ref()
                     .map_or_else(BTreeSet::new, |s| destruidos_de(&nova, &s.destruidos));
@@ -1380,6 +1513,7 @@ pub fn despachar(
                     objeto.pai = objeto.pai.map(|p| primeiro + p);
                     let salvo = carregado.as_ref().and_then(|s| s.objetos.get(&objeto.nome));
                     let entidade = cena::criar(&mut commands, primeiro + i as u32, objeto.clone());
+                    commands.entity(entidade).insert(IdDeRede(i as u32));
                     let Some(salvo) = salvo else {
                         continue;
                     };
@@ -1418,6 +1552,8 @@ pub(crate) struct Extras<'w, 's> {
     logicas: Query<'w, 's, &'static Logica>,
     mapas: Option<Res<'w, Mapas>>,
     mapas_play: Option<ResMut<'w, MapasNoPlay>>,
+    rede: ResMut<'w, FilaDaRede>,
+    mundo_da_rede: ResMut<'w, MundoDaRede>,
 }
 
 /// Os controles clicáveis e sprites começam com o valor da cena (ou da opção) no `obj`.
@@ -1558,6 +1694,8 @@ fn destruidos_de(cena: &cena::Cena, nomes: &[String]) -> BTreeSet<usize> {
 #[cfg(test)]
 pub fn preparar_passo_de_teste(world: &mut World) {
     world.init_resource::<Time>();
+    world.init_resource::<FilaDaRede>();
+    world.init_resource::<MundoDaRede>();
     world.init_resource::<Passo>();
     world.init_resource::<MouseAcumulado>();
     world.init_resource::<Entradas>();

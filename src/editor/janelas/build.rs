@@ -10,6 +10,7 @@ pub(super) struct Estado<'a> {
     pub plataforma: &'a mut exportar::Plataforma,
     pub nome: &'a str,
     pub modelo: &'a mut String,
+    pub servidor: &'a mut bool,
 }
 
 fn formatar_mb(bytes: u64) -> String {
@@ -132,6 +133,7 @@ pub(super) fn desenhar(
         plataforma,
         nome,
         modelo,
+        servidor,
     } = estado;
     let pasta = &mut **pasta;
     let plataforma = &mut **plataforma;
@@ -302,6 +304,14 @@ pub(super) fn desenhar(
                     },
                 );
             }
+            if plataforma.tem_servidor() {
+                ui.add_space(8.0);
+                ui.checkbox(servidor, "Servidor dedicado (sem janela)")
+                    .on_hover_text(
+                        "O jogo abre sem tela, hospeda na porta configurada em Multiplayer \
+                         e escreve o Console no terminal.",
+                    );
+            }
         });
     let preenchido = !pasta.trim().is_empty();
     let mut construir = enter;
@@ -337,6 +347,7 @@ pub(super) fn desenhar(
                     destino,
                     plataforma: *plataforma,
                     modelo: modelo_escolhido,
+                    servidor: **servidor && plataforma.tem_servidor(),
                 });
             }
             Err(erro) => console.escrever(format!("Erro: {erro}")),

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::versionamento::TipoDeProvedor;
+use crate::{rede::comp::Partida, versionamento::TipoDeProvedor};
 
 /// Arquivo que diz qual é o editor instalado numa pasta.
 pub const ARQUIVO_DO_EDITOR: &str = "editor.ron";
@@ -26,6 +26,12 @@ pub enum Comando {
         versionamento: Option<TipoDeProvedor>,
     },
     Instalar(PathBuf),
+    /// Roda o projeto como jogo, sem editor: para testar o multiplayer e como
+    /// servidor dedicado.
+    Jogo {
+        projeto: Option<PathBuf>,
+        partida: Partida,
+    },
 }
 
 pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Comando, String> {
@@ -34,6 +40,8 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
     let mut nome_pedido = None;
     let mut modo_2d_pedido = false;
     let mut versionamento_pedido = None;
+    let mut jogo = false;
+    let mut partida = Partida::default();
     while let Some(argumento) = argumentos.next() {
         let mut valor = || {
             argumentos
@@ -59,8 +67,17 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
             "--2d" => modo_2d_pedido = true,
             "--versionamento" => versionamento_pedido = TipoDeProvedor::de_argumento(&valor()?)?,
             "--instalar" => comando = Comando::Instalar(valor()?.into()),
-            outro => return Err(format!("argumento desconhecido: {outro}")),
+            "--jogo" => jogo = true,
+            outro => {
+                if !partida.argumento(outro, &mut valor)? {
+                    return Err(format!("argumento desconhecido: {outro}"));
+                }
+                jogo = true;
+            }
         }
+    }
+    if jogo && let Comando::Editor { projeto } = comando {
+        return Ok(Comando::Jogo { projeto, partida });
     }
     if let Comando::NovoProjeto {
         nome,
@@ -105,6 +122,24 @@ mod testes {
 
     fn de(texto: &[&str]) -> Result<Comando, String> {
         interpretar(texto.iter().map(|t| t.to_string()))
+    }
+
+    #[test]
+    fn os_argumentos_de_rede_viram_um_jogo_sem_editor() {
+        let comando = de(&["--projeto", "/a", "--servidor", "--porta", "5000"]);
+        let partida = Partida {
+            servidor: true,
+            porta: Some(5000),
+            ..Default::default()
+        };
+        assert_eq!(
+            comando,
+            Ok(Comando::Jogo {
+                projeto: Some("/a".into()),
+                partida,
+            })
+        );
+        assert!(de(&["--porta", "x"]).is_err());
     }
 
     #[test]

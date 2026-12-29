@@ -23,6 +23,7 @@ use crate::{
     navegacao::Nav,
     parentesco::{Pai, descende},
     particulas::Particulas,
+    rede::comp::NaRede,
     ui::{
         Ancora,
         elementos::{Alinhamento, Direcao},
@@ -1017,6 +1018,7 @@ pub struct Copiado {
     no_osso: Option<NoOsso>,
     navegacao: Option<Nav>,
     visual: Option<Visual>,
+    rede: Option<NaRede>,
 }
 
 /// Gira o conjunto em volta da vertical, pelo primeiro objeto (a raiz).
@@ -1054,7 +1056,7 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
             logica,
             animacao,
             particulas,
-            (no_osso, nav, visual),
+            (no_osso, nav, visual, rede),
         )) = objetos.get(ramo[i])
             && *tipo != Tipo::Camera
         {
@@ -1079,6 +1081,7 @@ pub fn copiar(objetos: &Objetos, alvos: &[Entity]) -> Vec<Copiado> {
                 no_osso: no_osso.cloned(),
                 navegacao: nav.cloned(),
                 visual: visual.cloned(),
+                rede: rede.cloned(),
             });
         }
         i += 1;
@@ -1147,6 +1150,7 @@ pub fn do_prefab(caminho: &Path) -> Result<Vec<Copiado>, String> {
             no_osso: o.no_osso,
             navegacao: o.navegacao,
             visual: o.visual,
+            rede: o.rede,
         })
         .collect())
 }
@@ -1231,6 +1235,9 @@ fn colar(
         }
         if let Some(no_osso) = &copiado.no_osso {
             novo.insert(no_osso.clone());
+        }
+        if let Some(rede) = &copiado.rede {
+            novo.insert(rede.clone());
         }
         if let Some(nav) = &copiado.navegacao {
             novo.insert(nav.clone());
@@ -1393,6 +1400,7 @@ mod testes {
             particulas: None,
             no_osso: None,
             navegacao: None,
+            rede: None,
             visual: None,
             prefab: None,
             logica: None,

@@ -13,6 +13,7 @@ use crate::{
     navegacao::Nav,
     parentesco,
     particulas::Particulas,
+    rede::comp::NaRede,
     ui::{
         Ancora,
         elementos::{Alinhamento, Aparencia, Direcao, Opcao, aparencia_padrao, e_sim, sim},
@@ -68,6 +69,9 @@ pub struct Objeto {
     /// Agente, obstáculo, salto e área da navegação.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navegacao: Option<Nav>,
+    /// Sincronização no multiplayer. Ausente nas cenas antigas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rede: Option<NaRede>,
     /// Variáveis do Inspetor, grupos e ligações de eventos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logica: Option<Logica>,

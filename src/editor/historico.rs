@@ -205,6 +205,7 @@ mod testes {
                 visual: None,
                 no_osso: None,
                 navegacao: None,
+                rede: None,
                 prefab: None,
                 logica: None,
             },

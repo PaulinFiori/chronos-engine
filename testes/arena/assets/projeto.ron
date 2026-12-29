@@ -1,0 +1,4 @@
+(
+    nome: "Arena em rede",
+    cena_inicial: "cenas/principal.ron",
+)

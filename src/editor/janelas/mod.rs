@@ -55,6 +55,7 @@ pub enum Janela {
         plataforma: exportar::Plataforma,
         nome: String,
         modelo: String,
+        servidor: bool,
     },
     /// Acesso para IAs.
     Mcp,
@@ -97,6 +98,7 @@ pub enum Resposta {
         destino: PathBuf,
         plataforma: exportar::Plataforma,
         modelo: Option<PathBuf>,
+        servidor: bool,
     },
 }
 
@@ -226,6 +228,7 @@ pub fn desenhar(ctx: &egui::Context, janela: &mut Janela, dados: Contexto<'_>) -
                 plataforma,
                 nome,
                 modelo,
+                servidor,
             } => {
                 let (f, r) = build::desenhar(
                     ui,
@@ -235,6 +238,7 @@ pub fn desenhar(ctx: &egui::Context, janela: &mut Janela, dados: Contexto<'_>) -
                         plataforma,
                         nome,
                         modelo,
+                        servidor,
                     },
                     projeto,
                     console,

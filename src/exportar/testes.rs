@@ -342,6 +342,7 @@ fn android_valida_modelo_elf_arm64_pacote_e_manifesto() {
         34,
         crate::config::OrientacaoAndroid::Horizontal,
         true,
+        false,
     );
     assert!(xml.contains("package=\"br.chronos.a_b\""));
     assert!(xml.contains("android:label=\"A &amp; B &lt;2D&gt;\""));
@@ -355,6 +356,7 @@ fn android_valida_modelo_elf_arm64_pacote_e_manifesto() {
         "br.chronos.jogo",
         34,
         crate::config::OrientacaoAndroid::Vertical,
+        false,
         false,
     );
     assert!(xml_sem_icone.contains("android:screenOrientation=\"sensorPortrait\""));
@@ -418,4 +420,38 @@ fn android_valida_modelo_elf_arm64_pacote_e_manifesto() {
     assert_eq!(exib, "build/Meu_Jogo-android");
 
     fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn android_so_pede_internet_quando_o_projeto_usa_a_rede() {
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(super::android::projeto_usa_rede(
+        &engine.join("testes/arena/assets")
+    ));
+    assert!(!super::android::projeto_usa_rede(
+        &engine.join("testes/menus/assets")
+    ));
+    let manifesto = |usa| {
+        super::android::gerar_manifesto_android(
+            "x",
+            "br.chronos.x",
+            35,
+            Default::default(),
+            false,
+            usa,
+        )
+    };
+    assert!(manifesto(true).contains("android.permission.INTERNET"));
+    assert!(!manifesto(false).contains("uses-permission"));
+}
+
+#[test]
+fn o_marcador_do_servidor_entra_e_sai_do_build() {
+    let pasta = std::env::temp_dir().join(format!("chronos-servidor-{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    super::marcar_servidor(&pasta, true).unwrap();
+    assert!(pasta.join(super::MARCADOR_DE_SERVIDOR).is_file());
+    super::marcar_servidor(&pasta, false).unwrap();
+    assert!(!pasta.join(super::MARCADOR_DE_SERVIDOR).exists());
+    std::fs::remove_dir_all(&pasta).unwrap();
 }

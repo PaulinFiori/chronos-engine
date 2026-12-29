@@ -1,15 +1,16 @@
 [package]
 name = "chronos_engine"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
 # O Chronos Hub é um programa separado. `cargo run` continua abrindo o editor.
 [workspace]
-members = ["crates/chronos_ui", "hub"]
+members = ["crates/chronos_rede", "crates/chronos_ui", "hub"]
 
 [dependencies]
 avian3d = "0.8"
+chronos_rede = { path = "crates/chronos_rede" }
 bevy = { version = "0.20.1", features = ["jpeg", "webp", "bmp", "tga", "wav", "mp3", "flac"] }
 rhai = { version = "1.27.0", features = ["sync", "debugging"] }
 ron = "0.12.3"
@@ -47,8 +48,11 @@ wasm-bindgen = "0.2.131"
 web-sys = { version = "0.3", features = ["Window", "Storage", "console"] }
 
 # Sem otimização o Bevy fica muito lento em debug.
+# Reduz símbolos DWARF para evitar que target/debug cresça para 100+ GB.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = 0

@@ -335,6 +335,12 @@ impl Entrada {
         jogo.insert("apertou".into(), Dynamic::from(apertadas_agora));
         jogo.insert("mouse".into(), Dynamic::from(MapaLeitura::de(mouse)));
         jogo.insert("toques".into(), toques.into());
+        let digitado = if comandos.teclado {
+            comandos.entradas.digitado.clone()
+        } else {
+            String::new()
+        };
+        jogo.insert("digitado".into(), digitado.into());
         jogo.insert("controles".into(), controles.into());
         jogo.insert("escala".into(), numero(escala));
         jogo.insert("objetos".into(), Dynamic::from(MapaLeitura::de(posicoes)));
@@ -371,6 +377,100 @@ impl Entrada {
             })
             .and_then(|v| v.as_float().ok())
             .map_or(0.0, |v| v as f32)
+    }
+
+    /// O que as ações valem agora, na ordem do mapa de entrada, para a rede.
+    pub fn resumo_das_acoes(&self, nomes: &[String]) -> chronos_rede::protocolo::EntradaDoPasso {
+        let ler = |mapa: &str, nome: &str| {
+            self.mapa.get(mapa).and_then(|m| {
+                m.read_lock::<MapaLeitura>()
+                    .and_then(|m| m.0.get(nome).cloned())
+            })
+        };
+        let logico =
+            |mapa: &str, nome: &str| ler(mapa, nome).and_then(|v| v.as_bool().ok()) == Some(true);
+        let mut passo = chronos_rede::protocolo::EntradaDoPasso::default();
+        for (i, nome) in nomes.iter().enumerate().take(64) {
+            let bit = 1u64 << i;
+            if logico("acao", nome) {
+                passo.seguradas |= bit;
+                let v = ler("valor", nome)
+                    .and_then(|v| v.as_float().ok())
+                    .unwrap_or(1.0);
+                passo.valores.push((v.clamp(0.0, 1.0) * 255.0) as u8);
+            }
+            if logico("apertou_acao", nome) {
+                passo.apertadas |= bit;
+            }
+            if logico("soltou_acao", nome) {
+                passo.soltas |= bit;
+            }
+        }
+        let mouse = |eixo: &str| ler("mouse", eixo).and_then(|v| v.as_float().ok());
+        passo.mouse = (
+            mouse("dx").unwrap_or(0.0) as f32,
+            mouse("dy").unwrap_or(0.0) as f32,
+        );
+        passo
+    }
+
+    /// As partes do `jogo` de quem é controlado por outra máquina.
+    pub fn mapa_remoto(nomes: &[String], passo: &chronos_rede::protocolo::EntradaDoPasso) -> Map {
+        let (mut acao, mut apertou, mut soltou, mut valor) =
+            (Map::new(), Map::new(), Map::new(), Map::new());
+        let mut seguradas = passo.valores.iter();
+        for (i, nome) in nomes.iter().enumerate().take(64) {
+            let bit = 1u64 << i;
+            let segurada = passo.seguradas & bit != 0;
+            let v = if segurada {
+                f64::from(seguradas.next().copied().unwrap_or(255)) / 255.0
+            } else {
+                0.0
+            };
+            let chave: rhai::Identifier = nome.as_str().into();
+            acao.insert(chave.clone(), segurada.into());
+            apertou.insert(chave.clone(), (passo.apertadas & bit != 0).into());
+            soltou.insert(chave.clone(), (passo.soltas & bit != 0).into());
+            valor.insert(chave, Dynamic::from_float(v));
+        }
+        let mut mouse = Map::new();
+        for (chave, v) in [
+            ("x", 0.0),
+            ("y", 0.0),
+            ("dx", passo.mouse.0),
+            ("dy", passo.mouse.1),
+            ("rolagem", 0.0),
+        ] {
+            mouse.insert(chave.into(), Dynamic::from_float(f64::from(v)));
+        }
+        for &(nome, _) in BOTOES {
+            mouse.insert(nome.trim_start_matches("mouse_").into(), false.into());
+        }
+        let mut mapa = Map::new();
+        for (chave, m) in [
+            ("acao", acao),
+            ("apertou_acao", apertou),
+            ("soltou_acao", soltou),
+            ("valor", valor),
+            ("mouse", mouse),
+        ] {
+            mapa.insert(chave.into(), Dynamic::from(MapaLeitura::de(m)));
+        }
+        mapa.insert("tecla".into(), Dynamic::from(TECLAS_SOLTAS.clone()));
+        mapa.insert("apertou".into(), Dynamic::from(TECLAS_SOLTAS.clone()));
+        mapa.insert(
+            "controle".into(),
+            Dynamic::from(CONTROLE_DESCONECTADO.clone()),
+        );
+        mapa.insert("toques".into(), Array::new().into());
+        mapa.insert("digitado".into(), "".into());
+        mapa
+    }
+
+    /// `jogo.rede`.
+    pub fn com_rede(&mut self, rede: Map) {
+        let mapa = Arc::make_mut(&mut self.mapa);
+        mapa.insert("rede".into(), Dynamic::from(MapaLeitura::de(rede)));
     }
 
     /// `jogo.pausado`, `jogo.espaco`, `jogo.opcoes`, `jogo.idioma` e `jogo.idiomas`.
@@ -540,6 +640,19 @@ pub enum Pedido {
     Visual(crate::visual::Ajuste),
     /// Força um Trecho a entrar ou sair.
     Trecho(String, bool),
+    /// O que um script pediu à rede.
+    Rede(super::rede::PedidoDeRede),
+    /// Um acontecimento da rede: chama a função em todos que a têm e emite o
+    /// evento de mesmo nome.
+    DaRede {
+        funcao: &'static str,
+        args: Vec<Dynamic>,
+    },
+    /// O anfitrião mandou carregar esta cena, numerada a partir de `base`.
+    CenaDaRede {
+        arquivo: String,
+        base: u32,
+    },
     /// Muda um bloco num Mapa de blocos durante o Play (temporário, volta no Parar).
     MudarBloco {
         mapa: String,

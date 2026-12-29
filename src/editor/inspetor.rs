@@ -4,8 +4,8 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 
 use super::{
-    Objetos, hierarquia, inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_varios,
-    inspetor_visual, pincel::Pintura, tema,
+    Objetos, hierarquia, inspetor_fisica, inspetor_navegacao, inspetor_particulas, inspetor_rede,
+    inspetor_varios, inspetor_visual, pincel::Pintura, tema,
 };
 use crate::{
     animacao::{Animacao, Clipes, NoOsso, Previa},
@@ -19,6 +19,7 @@ use crate::{
     parentesco::descende,
     particulas::{Particulas, PreviaDeParticulas},
     projeto::{Item, Projeto},
+    rede::comp::NaRede,
     scripts::DoObjeto,
     ui::{
         Ancora,
@@ -135,7 +136,7 @@ pub fn desenhar(
         logica,
         animacao,
         particulas,
-        (no_osso, nav, visual),
+        (no_osso, nav, visual, no_rede),
     )) = selecionado.and_then(|e| objetos.get_mut(e).ok())
     else {
         tema::estado_vazio(
@@ -330,12 +331,22 @@ pub fn desenhar(
                 };
             }
 
+            if let Some(rede) = no_rede
+                && let Some(nova) = inspetor_rede::desenhar(ui, rede)
+            {
+                match nova {
+                    Some(nova) => commands.entity(entidade).insert(nova),
+                    None => commands.entity(entidade).remove::<NaRede>(),
+                };
+            }
+
             let tem_audio = audio.is_some();
             let componentes = inspetor_fisica::Componentes {
                 audio: tem_audio,
                 particulas: particulas.is_some(),
                 animacao: animacao.is_some() || matches!(*tipo, Tipo::Modelo { .. }),
                 navegacao: nav.is_some(),
+                rede: no_rede.is_some(),
                 pode_prender: ossos_do_pai.is_some() && no_osso.is_none(),
             };
             let mudanca =
@@ -350,6 +361,9 @@ pub fn desenhar(
             }
             if mudanca.navegacao {
                 commands.entity(entidade).insert(Nav::default());
+            }
+            if mudanca.rede {
+                commands.entity(entidade).insert(NaRede::default());
             }
             if mudanca.preso {
                 let osso = ossos_do_pai.and_then(|o| o.first()).cloned();

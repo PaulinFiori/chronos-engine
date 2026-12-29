@@ -23,6 +23,7 @@ mod inspetor_fisica;
 mod inspetor_logica;
 mod inspetor_navegacao;
 mod inspetor_particulas;
+mod inspetor_rede;
 mod inspetor_varios;
 mod inspetor_visual;
 mod interface;
@@ -34,6 +35,7 @@ mod pincel;
 pub(crate) mod prefab;
 mod realce;
 mod recarregar;
+mod rede;
 mod script;
 pub(crate) mod selecao;
 pub(crate) use chronos_ui::seletor;
@@ -73,6 +75,7 @@ use crate::{
     parentesco::Pai,
     particulas::{Particulas, PreviaDeParticulas},
     projeto::{Item, Projeto},
+    rede::comp::NaRede,
     scripts::Scripts,
     ui::Desenhados,
     vigia::MudouFora,
@@ -116,6 +119,8 @@ impl Plugin for EditorPlugin {
             )
             .add_systems(Update, (recarregar::arquivos, sair_do_play))
             .add_systems(EguiPrimaryContextPass, desenhar_editor)
+            .init_resource::<rede::Janelas>()
+            .add_systems(Update, rede::acompanhar_play)
             .configure_sets(
                 PreUpdate,
                 ControleDoCursor.before(EguiPreUpdateSet::ProcessInput),
@@ -194,6 +199,7 @@ pub(crate) type Objetos<'w, 's> = Query<
             Option<&'static NoOsso>,
             Option<&'static Nav>,
             Option<&'static Visual>,
+            Option<&'static NaRede>,
         ),
     ),
     Without<CameraDoEditor>,
@@ -242,6 +248,8 @@ struct Estado<'w, 's> {
     conflito_aberto: Local<'s, bool>,
     preferencias: ResMut<'w, Preferencias>,
     config: ResMut<'w, ConfigDoProjeto>,
+    rede: Res<'w, crate::rede::Rede>,
+    fila_da_rede: ResMut<'w, crate::rede::FilaDaRede>,
     escala: Local<'s, f32>,
     build: ResMut<'w, exportar::EstadoDoBuild>,
     /// O `projeto.ron` de quando as configurações foram abertas.
@@ -394,6 +402,7 @@ fn desenhar_editor(
                         plataforma,
                         nome: nome_projeto,
                         modelo: String::new(),
+                        servidor: false,
                     };
                 }
                 "sobre" => *estado.janela = janelas::Janela::Sobre,
@@ -725,6 +734,15 @@ fn desenhar_editor(
                 }
             }
         }
+        Painel::Rede => rede::desenhar(
+            ui,
+            &mut estado.preferencias,
+            &estado.rede,
+            &mut estado.fila_da_rede,
+            &estado.scripts,
+            estado.jogo.rodando(),
+            &mut estado.console,
+        ),
         Painel::Versionamento => {
             salvar_para_versionar |= estado.versionamento.desenhar(ui, contexto_de_versao);
         }

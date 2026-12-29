@@ -21,6 +21,7 @@ use crate::{
     navegacao::Nav,
     particulas::Particulas,
     projeto::{Item, Projeto},
+    rede::comp::NaRede,
     visual::Visual,
 };
 
@@ -134,6 +135,7 @@ pub struct Parte {
     visual: Option<Visual>,
     no_osso: Option<NoOsso>,
     navegacao: Option<Nav>,
+    rede: Option<NaRede>,
     /// Quando esta parte é a raiz de um prefab aninhado: arquivo e modelo dele.
     aninhado: Option<(String, Modelo)>,
 }
@@ -276,6 +278,7 @@ pub fn modelo(lista: &Lista, instancia: &Instancia, proximo: u32) -> Modelo {
                 visual: objeto.visual.clone(),
                 no_osso: objeto.no_osso.clone(),
                 navegacao: objeto.navegacao.clone(),
+                rede: objeto.rede.clone(),
                 aninhado,
             };
             Some((parte, dados))
@@ -336,6 +339,7 @@ pub fn diferem(a: &Modelo, b: &Modelo) -> bool {
                     || x.visual != y.visual
                     || x.no_osso != y.no_osso
                     || x.navegacao != y.navegacao
+                    || x.rede != y.rede
                     || !mesmo_aninhado(&x.aninhado, &y.aninhado)
             })
         })
@@ -379,6 +383,7 @@ pub fn mesclar(antigo: &Modelo, novo: &Modelo, copia: &Modelo) -> Modelo {
             manter!(visual, |a, b| a == b);
             manter!(no_osso, |a, b| a == b);
             manter!(navegacao, |a, b| a == b);
+            manter!(rede, |a, b| a == b);
             junta.aninhado = match (&antes.aninhado, &novo.aninhado, &minha.aninhado) {
                 (Some((aa, ma)), Some((an, mn)), Some((am, mm))) if aa == an && an == am => {
                     Some((an.clone(), mesclar(ma, mn, mm)))
@@ -466,6 +471,7 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
             visual: None,
             no_osso: None,
             navegacao: None,
+            rede: None,
             prefab: None,
             logica: None,
         };
@@ -515,6 +521,7 @@ pub fn aplicar(lista: &mut Lista, instancia: &Instancia, modelo: &Modelo, conhec
         objeto.visual = dados.visual.clone();
         objeto.no_osso = dados.no_osso.clone();
         objeto.navegacao = dados.navegacao.clone();
+        objeto.rede = dados.rede.clone();
         objeto.fisica = dados.fisica.clone();
         for junta in objeto.fisica.iter_mut().flat_map(|f| &mut f.juntas) {
             let parte = junta.com.as_deref().and_then(|c| c.strip_prefix('#'));
@@ -609,6 +616,7 @@ fn em_cena(arquivo: &str, modelo: &Modelo, raiz: &Transform) -> Result<Cena, Str
         visual: None,
         no_osso: None,
         navegacao: None,
+        rede: None,
         logica: None,
         prefab: Some(DoPrefab {
             arquivo: arquivo.to_string(),
@@ -950,6 +958,7 @@ mod testes {
             visual: None,
             no_osso: None,
             navegacao: None,
+            rede: None,
             prefab: None,
             logica: None,
         }

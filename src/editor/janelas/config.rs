@@ -3,6 +3,7 @@
 use bevy_egui::egui;
 
 use super::{Resposta, tema};
+use crate::rede::comp::{ConfigDaRede, JOGADORES_MAXIMOS};
 use crate::{
     audio::{Grupo, Volumes},
     config::{ConfigDoProjeto, Preferencias},
@@ -234,6 +235,8 @@ pub(super) fn configuracoes(
                             navegacao(ui, &mut c.navegacao);
                         });
                         ui.add_space(8.0);
+                        tema::secao_modal(ui, "Multiplayer", |ui| multiplayer(ui, &mut c.rede));
+                        ui.add_space(8.0);
                         tema::secao_modal(ui, "Scripts globais", |ui| {
                             scripts_globais(ui, &mut c.scripts_globais, projeto);
                         });
@@ -373,6 +376,49 @@ fn eventos_do_projeto(ui: &mut egui::Ui, eventos: &mut Vec<String>) {
 }
 
 /// O tamanho do inimigo que a área navegável considera.
+fn multiplayer(ui: &mut egui::Ui, r: &mut ConfigDaRede) {
+    egui::Grid::new("multiplayer")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Porta");
+            ui.add(egui::DragValue::new(&mut r.porta).range(1024..=65535));
+            ui.end_row();
+            ui.label("Máximo de jogadores");
+            ui.add(egui::DragValue::new(&mut r.max_jogadores).range(1..=JOGADORES_MAXIMOS));
+            ui.end_row();
+            ui.label("Envios por segundo");
+            ui.add(egui::DragValue::new(&mut r.taxa).range(5..=60))
+                .on_hover_text("Quantas vezes por segundo o anfitrião manda o que mudou");
+            ui.end_row();
+            ui.label("Atraso da interpolação");
+            ui.add(
+                egui::DragValue::new(&mut r.atraso_ms)
+                    .range(0..=500)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+            ui.label("Guardar a vaga de quem cai");
+            ui.add(
+                egui::DragValue::new(&mut r.reconexao)
+                    .range(0..=600)
+                    .suffix(" s"),
+            );
+            ui.end_row();
+            ui.label("Entrar no meio da partida");
+            ui.checkbox(&mut r.entrar_no_meio, "");
+            ui.end_row();
+            ui.label("Servidor começa quando todos prontos");
+            ui.checkbox(&mut r.iniciar_quando_prontos, "");
+            ui.end_row();
+            ui.label("Servidor de encontro");
+            ui.add(
+                egui::TextEdit::singleline(&mut r.encontro).hint_text("encontro.exemplo.com:41800"),
+            )
+            .on_hover_text("Dá códigos de sala. Vazio: só rede local e endereço direto.");
+            ui.end_row();
+        });
+}
+
 fn navegacao(ui: &mut egui::Ui, n: &mut ConfigDaNavegacao) {
     ui.horizontal_wrapped(|ui| {
         for (nome, valor, faixa) in [

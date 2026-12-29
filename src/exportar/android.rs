@@ -1,5 +1,6 @@
 //! Exportação Android (APK ARM64 via `cargo-ndk` + Android SDK, sem Gradle).
 
+use crate::config::ConfigDoProjeto;
 use std::{
     fs,
     io::Read,
@@ -234,12 +235,33 @@ pub fn pacote_id_android(nome: &str) -> String {
     format!("br.chronos.{sufixo}")
 }
 
+/// O jogo pede a internet só se o projeto usa o multiplayer: um script que
+/// abre ou procura uma sala, ou as configurações dele mudadas.
+pub(super) fn projeto_usa_rede(assets: &Path) -> bool {
+    let projeto = crate::projeto::Projeto {
+        raiz: assets.to_path_buf(),
+    };
+    if ConfigDoProjeto::carregar(&projeto).rede != Default::default() {
+        return true;
+    }
+    fs::read_dir(assets.join("scripts")).is_ok_and(|itens| {
+        itens.flatten().any(|item| {
+            fs::read_to_string(item.path()).is_ok_and(|texto| {
+                ["hospedar(", "entrar(", "procurar_salas("]
+                    .iter()
+                    .any(|chamada| texto.contains(chamada))
+            })
+        })
+    })
+}
+
 pub(super) fn gerar_manifesto_android(
     nome: &str,
     pacote: &str,
     api_alvo: u32,
     orientacao: crate::config::OrientacaoAndroid,
     tem_icone: bool,
+    usa_rede: bool,
 ) -> String {
     let rotulo = escapar_html(if nome.trim().is_empty() {
         "Chronos Engine"
@@ -247,6 +269,11 @@ pub(super) fn gerar_manifesto_android(
         nome.trim()
     });
     let orient = orientacao.atributo();
+    let permissoes = if usa_rede {
+        "    <uses-permission android:name=\"android.permission.INTERNET\" />\n\n"
+    } else {
+        ""
+    };
     let icone_attr = if tem_icone {
         "\n        android:icon=\"@mipmap/ic_launcher\"\n        android:roundIcon=\"@mipmap/ic_launcher\""
     } else {
@@ -263,7 +290,7 @@ pub(super) fn gerar_manifesto_android(
         android:minSdkVersion="{ANDROID_API_MINIMA}"
         android:targetSdkVersion="{api_alvo}" />
 
-    <uses-feature
+{permissoes}    <uses-feature
         android:glEsVersion="0x00030000"
         android:required="true" />
 
@@ -525,6 +552,7 @@ pub(super) fn montar_apk_em(
             sdk.api_alvo,
             orientacao,
             res_zip.is_some(),
+            projeto_usa_rede(assets),
         ),
     )
     .map_err(erro)?;

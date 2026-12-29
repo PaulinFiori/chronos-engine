@@ -1,0 +1,5 @@
+(
+    nome: "Cartas em rede",
+    cena_inicial: "cenas/principal.ron",
+    scripts_globais: ["scripts/regras.rhai"],
+)

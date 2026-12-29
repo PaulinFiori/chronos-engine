@@ -34,7 +34,7 @@ teclas! {
     "0" => Digit0, "1" => Digit1, "2" => Digit2, "3" => Digit3, "4" => Digit4,
     "5" => Digit5, "6" => Digit6, "7" => Digit7, "8" => Digit8, "9" => Digit9,
     "espaco" => Space, "shift" => ShiftLeft, "ctrl" => ControlLeft, "alt" => AltLeft,
-    "enter" => Enter, "tab" => Tab, "esc" => Escape,
+    "enter" => Enter, "tab" => Tab, "esc" => Escape, "apagar" => Backspace,
     "cima" => ArrowUp, "baixo" => ArrowDown, "esquerda" => ArrowLeft, "direita" => ArrowRight,
 }
 
@@ -254,6 +254,8 @@ pub struct Entradas {
     soltas: HashSet<Cow<'static, str>>,
     /// Usadas pela interface: não valem até serem soltas.
     engolidas: HashSet<Cow<'static, str>>,
+    /// O texto digitado desde o último passo (`jogo.digitado`).
+    pub digitado: String,
     pub conectado: bool,
     /// Do primeiro controle que conta aqui.
     pub marca: Marca,
@@ -346,6 +348,7 @@ impl Entradas {
     pub fn consumir(&mut self) {
         self.apertadas.clear();
         self.soltas.clear();
+        self.digitado.clear();
         for jogador in &mut self.jogadores {
             jogador.consumir();
         }

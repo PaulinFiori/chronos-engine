@@ -37,6 +37,8 @@ pub enum Consulta {
     /// As últimas mensagens do Console.
     Console(usize),
     Vista,
+    /// A sessão de rede do Play.
+    Rede,
     /// Uma ferramenta que altera o projeto.
     Alterar {
         ferramenta: String,
@@ -83,6 +85,7 @@ pub fn atender(world: &mut World, pedido: Pedido) {
         },
         Consulta::Estado => Ok(estado(world)),
         Consulta::Objetos => objetos(world),
+        Consulta::Rede => Ok(rede(world)),
         Consulta::Objeto { id, nome } => objeto(world, id, nome.as_deref()),
         Consulta::Console(ultimas) => Ok(console(world, ultimas)),
         Consulta::Alterar {
@@ -202,6 +205,85 @@ fn mapa_de(mapa: &rhai::Map) -> Value {
         .map(|(chave, valor)| (chave.to_string(), de_dynamic(valor)))
         .collect();
     Value::Object(itens)
+}
+
+/// Sessão, jogadores, estado compartilhado e tráfego. Dos segredos saem só as
+/// chaves de cada jogador, não os valores.
+fn rede(world: &mut World) -> Value {
+    let (condicao, trafego) = world
+        .get_resource::<crate::rede::Rede>()
+        .map(|r| r.controle.ler())
+        .unwrap_or_default();
+    let Some(scripts) = world.get_resource::<Scripts>() else {
+        return json!({ "ativa": false });
+    };
+    scripts.rede(|r| {
+        let jogadores: Vec<Value> = r
+            .jogadores
+            .iter()
+            .map(|j| {
+                json!({
+                    "id": j.id, "nome": j.nome, "pronto": j.pronto, "bot": j.bot,
+                    "conectado": j.conectado, "ping_ms": j.ping_ms,
+                })
+            })
+            .collect();
+        let estado: serde_json::Map<String, Value> = r
+            .estado
+            .iter()
+            .map(|(chave, valor)| (chave.clone(), valor_em_json(valor)))
+            .collect();
+        let privados: serde_json::Map<String, Value> = r
+            .privados
+            .iter()
+            .map(|(j, chaves)| {
+                let chaves: Vec<&String> = chaves.keys().collect();
+                (j.to_string(), json!(chaves))
+            })
+            .collect();
+        json!({
+            "ativa": r.ativa,
+            "modo": r.modo,
+            "conectado": r.conectado,
+            "eu": r.eu,
+            "iniciada": r.iniciada,
+            "sala": r.nome_da_sala,
+            "codigo": r.codigo,
+            "erro": r.erro,
+            "ping_ms": r.ping,
+            "jogadores": jogadores,
+            "estado": estado,
+            "chaves_privadas": privados,
+            "trafego": {
+                "bytes_enviados": trafego.enviados,
+                "bytes_recebidos": trafego.recebidos,
+                "pacotes_enviados": trafego.pacotes_enviados,
+                "pacotes_recebidos": trafego.pacotes_recebidos,
+            },
+            "simulacao": {
+                "atraso_ms": condicao.atraso_ms,
+                "variacao_ms": condicao.variacao_ms,
+                "perda": condicao.perda,
+            },
+        })
+    })
+}
+
+fn valor_em_json(valor: &chronos_rede::Valor) -> Value {
+    use chronos_rede::Valor as V;
+    match valor {
+        V::Nada => Value::Null,
+        V::Logico(b) => json!(b),
+        V::Inteiro(n) => json!(n),
+        V::Real(n) => json!(n),
+        V::Texto(t) => json!(t),
+        V::Lista(itens) => itens.iter().map(valor_em_json).collect(),
+        V::Mapa(mapa) => Value::Object(
+            mapa.iter()
+                .map(|(c, v)| (c.clone(), valor_em_json(v)))
+                .collect(),
+        ),
+    }
 }
 
 fn estado(world: &mut World) -> Value {

@@ -381,7 +381,7 @@ fn o_protocolo_atende_a_revisao_atual_e_a_antiga() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(nomes.len(), 29);
+    assert_eq!(nomes.len(), 30);
     for ferramenta in r["result"]["tools"].as_array().unwrap() {
         let nome = ferramenta["name"].as_str().unwrap();
         let anotacoes = &ferramenta["annotations"];
@@ -653,4 +653,21 @@ fn vista_copia(v: &super::mundo::Vista) -> super::mundo::Vista {
         area: v.area,
         modo: v.modo.clone(),
     }
+}
+
+#[test]
+fn estado_da_rede_nao_entrega_o_conteudo_dos_segredos() {
+    let mut t = Teste::novo();
+    t.mundo.resource::<crate::scripts::Scripts>().rede(|r| {
+        r.ativa = true;
+        r.modo = "anfitriao";
+        r.privados.entry(2).or_default().insert(
+            "mao".into(),
+            chronos_rede::Valor::Texto("as de copas".into()),
+        );
+    });
+    let rede = t.dados("estado_da_rede", json!({}));
+    assert_eq!(rede["modo"], "anfitriao");
+    assert_eq!(rede["chaves_privadas"]["2"][0], "mao");
+    assert!(!rede.to_string().contains("copas"));
 }

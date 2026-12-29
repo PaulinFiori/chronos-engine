@@ -26,6 +26,7 @@ use crate::{
     parentesco::{self, Pai},
     particulas::Particulas,
     projeto::Projeto,
+    rede::comp::NaRede,
     visual::Visual,
 };
 
@@ -193,6 +194,7 @@ pub type DadosDaCena<'w, 's> = Query<
             Option<&'static NoOsso>,
             Option<&'static Nav>,
             Option<&'static Visual>,
+            Option<&'static NaRede>,
         ),
     ),
 >;
@@ -335,6 +337,10 @@ pub fn restaurar(commands: &mut Commands, objetos: &DadosDaCena, retrato: &Insta
             Some(nav) => alvo.insert(nav.clone()),
             None => alvo.remove::<Nav>(),
         };
+        match &objeto.rede {
+            Some(rede) => alvo.insert(rede.clone()),
+            None => alvo.remove::<NaRede>(),
+        };
         match &objeto.visual {
             Some(visual) => alvo.insert(visual.clone()),
             None => alvo.remove::<Visual>(),
@@ -416,6 +422,9 @@ pub fn criar(commands: &mut Commands, ordem: u32, objeto: Objeto) -> Entity {
     }
     if let Some(nav) = objeto.navegacao {
         entidade.insert(nav);
+    }
+    if let Some(rede) = objeto.rede {
+        entidade.insert(rede);
     }
     if let Some(logica) = objeto.logica {
         entidade.insert(logica);
@@ -544,7 +553,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                 logica,
                 animacao,
                 particulas,
-                (no_osso, nav, visual),
+                (no_osso, nav, visual, rede),
             )| {
                 let mut objeto = Objeto {
                     nome: nome.to_string(),
@@ -563,6 +572,7 @@ pub fn capturar(objetos: &DadosDaCena) -> Instantaneo {
                     particulas: particulas.cloned(),
                     no_osso: no_osso.cloned(),
                     navegacao: nav.cloned(),
+                    rede: rede.cloned(),
                     prefab: prefab.cloned(),
                     logica: logica.filter(|l| !l.vazia()).cloned(),
                     visual: visual.filter(|v| !v.vazio()).cloned(),

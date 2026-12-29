@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.9.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.10.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -61,6 +61,14 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   e áreas com custo.
 - **Controle**: todos os botões, vibração, até 4 jogadores e um painel de teste.
 - **Interface do jogo**: Canvas, imagens e textos.
+- **Multiplayer**: hospedar e entrar pela
+  rede local, por endereço ou por código de sala; servidor dedicado; salas com
+  senha, bots, queda e reconexão; autoridade no anfitrião, informação secreta,
+  objetos sincronizados, interpolação e predição; teste com até 4 janelas a
+  partir do Play e painel de rede. Os Releases também trazem o
+  `chronos-encontro`, o servidor dos códigos de sala. Testado só numa máquina
+  Linux; ver limites no
+  [roteiro](docs/novas_features.md).
 - **Acesso para IAs (MCP)**: uma IA lê o projeto, edita a cena e os scripts e
   controla o Play, com a sua permissão. Ainda não faz tudo o que o editor faz.
 - **Build do jogo** para o sistema atual, **Windows (x86_64)** a partir do Linux
@@ -79,7 +87,7 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   modelos de exportação (Web, Android e Windows), em interface unificada com o
   tema da engine.
 
-O que ainda falta (rede/multiplayer e mais) está no [roteiro](docs/novas_features.md).
+O que ainda falta está no [roteiro](docs/novas_features.md).
 
 ## Demonstrações
 
@@ -100,6 +108,16 @@ cargo run -- --projeto testes/agentes
 | `testes/colisor` | caixa de dano e corpo côncavo |
 | `testes/agentes` | patrulha, perseguição, salto e obstáculo |
 | `testes/controle` | dois jogadores (precisa de controles) |
+| `testes/cartas` | rede por turnos: 4 jogadores, mãos secretas e bots |
+| `testes/arena` | rede em tempo real: movimento com predição e uma moeda |
+
+Para as de rede, abra duas vezes com `--jogo`, ou escolha os **Jogadores no
+Play** no painel Rede do editor:
+
+```sh
+cargo run -- --jogo --projeto testes/arena --hospedar
+cargo run -- --jogo --projeto testes/arena --entrar 127.0.0.1
+```
 
 ## Compilar pelo código
 

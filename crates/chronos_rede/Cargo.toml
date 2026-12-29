@@ -1,0 +1,27 @@
+[package]
+name = "chronos_rede"
+version = "0.10.0"
+edition = "2024"
+license = "MIT OR Apache-2.0 OR MPL-2.0"
+
+# Sem Bevy: o protocolo, as salas e os transportes também servem ao servidor de
+# encontro.
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+sha2 = "0.11.3"
+getrandom = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+webpki-roots = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2.131"
+web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "ErrorEvent"] }

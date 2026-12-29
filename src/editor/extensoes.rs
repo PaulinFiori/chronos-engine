@@ -542,6 +542,7 @@ pub fn executar(
                         visual: None,
                         no_osso: None,
                         navegacao: None,
+                        rede: None,
                         prefab: None,
                         logica: None,
                     },
@@ -582,6 +583,7 @@ mod testes {
             visual: None,
             no_osso: None,
             navegacao: None,
+            rede: None,
             prefab: None,
             logica: None,
         }

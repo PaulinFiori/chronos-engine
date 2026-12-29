@@ -7,7 +7,48 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 89] = [
+pub const DA_ENGINE: [&str; 130] = [
+    "sortear",
+    "embaralhar",
+    "hospedar",
+    "entrar",
+    "sair_da_rede",
+    "procurar_salas",
+    "pronto",
+    "iniciar_partida",
+    "expulsar",
+    "adicionar_bot",
+    "nome_do_jogador",
+    "na_rede",
+    "tem_autoridade",
+    "sou_anfitriao",
+    "quem_sou",
+    "jogadores",
+    "eh_bot",
+    "quem_manda",
+    "eh_meu",
+    "meu",
+    "definir_dono",
+    "definir_estado",
+    "estado",
+    "definir_privado",
+    "privado",
+    "privado_de",
+    "enviar",
+    "enviar_a_todos",
+    "enviar_para",
+    "mover",
+    "apresentar",
+    "ao_receber",
+    "ao_mudar_estado",
+    "ao_mudar_privado",
+    "ao_jogador_entrar",
+    "ao_jogador_sair",
+    "ao_jogador_cair",
+    "ao_jogador_voltar",
+    "ao_conectar",
+    "ao_desconectar",
+    "ao_iniciar_partida",
     "traduzir",
     "traduzir_com",
     "idioma",
@@ -139,7 +180,22 @@ const DO_OBJ: [&str; 39] = [
     "quadro_da_animacao",
     "animacao_tempo_real",
 ];
-const DO_JOGO: [&str; 20] = [
+const DO_REDE: [&str; 11] = [
+    "ativa",
+    "modo",
+    "conectado",
+    "eu",
+    "iniciada",
+    "codigo",
+    "ping",
+    "erro",
+    "sala",
+    "jogadores",
+    "salas",
+];
+const DO_JOGO: [&str; 22] = [
+    "rede",
+    "digitado",
     "fps",
     "idioma",
     "idiomas",
@@ -234,6 +290,7 @@ pub fn sugerir(
             lista
         }
         Some("jogo") => textos(&DO_JOGO),
+        Some("jogo.rede") => textos(&DO_REDE),
         // Os valores globais que este script já usa.
         Some("jogo.global") => texto
             .match_indices("global.")

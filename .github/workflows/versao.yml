@@ -67,6 +67,9 @@ jobs:
           # O pacote do editor é o que o `--instalar` cria.
           target/release/chronos_engine$exe --instalar editor-pacote
           tar -czf "saida/chronos-editor-$versao-${{ matrix.plataforma }}.tar.gz" -C "editor-pacote/$versao" .
+          # O servidor de encontro, para quem for dar códigos de sala.
+          tar -czf "saida/chronos-encontro-$versao-${{ matrix.plataforma }}.tar.gz" \
+            -C target/release "chronos_encontro$exe"
           # O Hub vai sozinho: no primeiro uso ele baixa o editor do índice.
           cp "target/release/chronos_hub$exe" hub-pacote/
           if [ "$RUNNER_OS" = "Windows" ]; then

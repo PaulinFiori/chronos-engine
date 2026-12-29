@@ -35,6 +35,16 @@ Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
 `--novo-projeto <pasta> [--nome X] [--2d] [--versionamento nenhum|git|plastic]` e `--instalar <pasta>` (copia o próprio
 executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release).
 
+Para rede: `--jogo` (abre o projeto como jogo, sem editor), `--hospedar`,
+`--servidor` (dedicado, sem janela; o Console sai no terminal), `--entrar
+<endereço|código>`, `--apelido`, `--senha`, `--porta` e `--bots N`. O jogo
+exportado entende os mesmos, menos `--jogo`.
+
+```sh
+cargo run -- --jogo --projeto testes/cartas --hospedar
+cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos de sala
+```
+
 ## Mapa do código
 
 | Arquivo | Responsabilidade |
@@ -85,6 +95,15 @@ executável para `<pasta>/<versão>/` com um `editor.ron`; use um build release)
 | `src/animacao/propria.rs` | Animações de quadros-chave feitas no editor |
 | `src/animacao/raiz.rs` | Movimento da raiz, lido do glTF |
 | `src/config.rs` | Configurações do projeto e preferências do editor |
+| `crates/chronos_rede/` | Rede sem Bevy: protocolo, salas, cliente, QUIC, WebSocket, descoberta, encontro e o programa `chronos_encontro` |
+| `src/rede/mod.rs` | `RedePlugin`: a sessão do Play, pedidos dos scripts e a ordem no passo |
+| `src/rede/anfitriao.rs` | Quem manda: jogadores, comandos, o que mudou e o que é de cada um |
+| `src/rede/seguidor.rs` | Quem entrou: aplica a cena e os retratos, interpola e envia comandos |
+| `src/rede/comp.rs` | `NaRede`, `ConfigDaRede`, objetos criados e argumentos da linha de comando |
+| `src/rede/pontas.rs` | Qual transporte abre para cada endereço |
+| `src/scripts/rede.rs` | API Rhai de rede, `sortear` e `embaralhar` |
+| `src/editor/rede.rs` | Painel Rede e as janelas extras do Play |
+| `src/editor/inspetor_rede.rs` | Seção Rede do Inspetor |
 | `src/arquivos.rs` | Leitura unificada de `assets/` (disco no desktop, `assets.pak` `CPAK` na Web e Android) |
 | `src/exportar/mod.rs` | Build do jogo (`Plataforma`, `EstadoDoBuild`, despacho e validação) |
 | `src/exportar/windows.rs` | Validação de modelo `.exe`, resolução de executável e build nativo ou cruzado (`cargo-xwin`) |
@@ -194,7 +213,7 @@ assets/vegetacao/*.ron    espécies e mudas de uma Vegetação
 assets/mapas/*.ron        grade, paleta/folha e blocos de um Mapa de blocos 2D
 assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
 assets/modelos/           modelos `.glb`/`.gltf` (`.obj` é convertido para `.glb` ao importar)
-assets/projeto.ron        nome, cena inicial, modo_2d, icone, orientacao_android, idioma_padrao,
+assets/projeto.ron        rede (porta, máximo, taxa, encontro…), nome, cena inicial, modo_2d, icone, orientacao_android, idioma_padrao,
                           gravidade, janela, mapa de entrada, scripts globais, eventos declarados
                           e versão do editor
 build/                    saída do build (fora do Git)
@@ -228,6 +247,10 @@ testes/controle           dois jogadores, cada um com seu controle, e vibração
 testes/eventos            gatilho que abre uma porta, sem nenhum script
 testes/colisor            caixa de dano num osso e corpo dinâmico côncavo, sem
                           script; o `ponte.gltf` sai de `ferramentas/ponte_de_teste.py`
+testes/cartas             vazas para 4 com mãos secretas e bots; as regras são um
+                          script global
+testes/arena              até 4 bonecos com predição, moeda e um bot, tudo por
+                          script
 testes/fisica             projeto com escada, paredes e rampas de 30° e 55°; o
                           `percurso.glb` sai de `ferramentas/percurso_de_teste.py`
 .lixeira/                 itens excluídos pelo editor (fora do Git)
@@ -274,7 +297,7 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Saem os pacotes `chronos-hub-*` (só o Hub, para baixar à mão; sem editor nenhum,
+Saem também os `chronos-encontro-*` (o servidor de encontro), os pacotes `chronos-hub-*` (só o Hub, para baixar à mão; sem editor nenhum,
 ele instala o mais novo do índice ao abrir),
 `chronos-editor-*`, `chronos-modelo-*` (modelos de exportação `web` e `android`,
 compilados no job paralelo `modelos`) e o `versoes.ron` (`ferramentas/indice.py`).
@@ -372,6 +395,44 @@ terminar.
   `diferem`, `mesclar`, `aplicar`) e no teste do histórico.
 - Mudar o formato da cena exige continuar lendo o antigo
   (veja `Objeto::atualizar_formato`).
+
+## Rede
+
+- A engine só dá salas, jogadores, mensagens e sincronização; regra de jogo é
+  script. A autoridade é do anfitrião ou do servidor dedicado, e se o anfitrião
+  sai a partida acaba.
+- `chronos_rede` não usa Bevy. Os sockets ficam em threads próprias; o jogo só
+  troca mensagens por filas (`Ponta`), sem bloquear o passo de 60 Hz.
+- Ordem do passo: a rede recebe antes dos scripts (`PassoDaRede`) e envia depois
+  do `FimDoPasso`.
+- Tudo o que chega é conferido: tamanho por mensagem (16 KiB do cliente, 1 MiB
+  do servidor), profundidade e itens dos valores, 150 mensagens e 32 KiB por
+  segundo por jogador, prazo para entrar e expulsão de quem insiste em pacote
+  inválido. O cliente só manda comandos e mensagens; o script confere a jogada.
+- Quem entra informa `versao_do_jogo` (cenas, prefabs, scripts, ações e versão da
+  engine). Se diferir, é recusado: mude o jogo e todos precisam do build novo.
+- Segredo (`definir_privado`) só é enviado ao dono.
+- Segurança do caminho: QUIC é sempre criptografado, mas só há certeza de quem
+  está do outro lado quando o endereço traz a impressão (`ip:porta#...`, o
+  "Copiar convite") ou num nome público de servidor de encontro. O anfitrião
+  também ouve WebSocket **sem TLS** (`ws://`), para navegadores na rede local.
+  Pelo código de sala o tráfego passa pelo encontro, que consegue lê-lo, segredos
+  inclusive: use um encontro em que você confie.
+- Objeto sincronizado é o que tem `rede: Some((...))`. No cliente, os scripts
+  dele só apresentam (`NO_CLIENTE` em `scripts/mod.rs`); o resto é do anfitrião.
+  Objetos criados no jogo têm id a partir de 1.000.000.
+- Predição só com Character Controller; os demais corpos são interpolados e, no
+  cliente, cinemáticos.
+- No navegador só há WebSocket: um endereço simples vira `ws://host:porta`, não
+  dá para hospedar (só pelo encontro) nem procurar salas, e uma página `https`
+  exige `wss://`.
+- Portas: a do jogo (41800, UDP e TCP) e 41801 a 41808 para a descoberta na rede
+  local. Pela internet, sem encontro, é preciso abrir a porta no roteador.
+- **Jogadores no Play** (painel Rede, `jogadores_no_play` nas preferências): o
+  editor hospeda e abre `--jogo --entrar` para os outros, e fecha no Parar.
+- O build pede `INTERNET` no Android só se o projeto usa rede
+  (`android::projeto_usa_rede`). Build de servidor dedicado (Linux e Windows)
+  grava `chronos_servidor` ao lado do jogo.
 
 ## Versionamento
 
@@ -552,7 +613,8 @@ terminar.
   jogo não são salvos. Gravação por arquivo temporário e renomeação; um arquivo
   corrompido não é sobrescrito.
 - `opcoes.ron`: volume, tela cheia, sincronização, resolução e teclas trocadas.
-  O volume vale na hora; janela, resolução e sincronização só no build. A
+  O volume vale na hora; janela, resolução e sincronização só no build. Na Web a
+  resolução não vale: o jogo ocupa a página. A
   resolução vale em janela (o Wayland não deixa mudar o modo de vídeo).
 - Trocar uma tecla substitui as do mesmo aparelho (teclado/mouse ou controle);
   Esc cancela.
@@ -829,15 +891,15 @@ configuração. A porta e o token ficam em `mcp.ron`, ao lado das preferências,
 não mudam entre sessões.
 
 Leem: `estado`, `listar_objetos`, `ler_objeto`, `listar_arquivos`,
-`ler_arquivo`, `ler_console`, `erros_dos_scripts`, `capturar_vista` e
-`api_dos_scripts`.
+`ler_arquivo`, `ler_console`, `erros_dos_scripts`, `capturar_vista`,
+`api_dos_scripts` e `estado_da_rede` (dos segredos, só os nomes das chaves).
 
 Alteram: `criar_objeto`, `mudar_objeto`, `excluir_objetos`, `criar_prefab`,
 `escrever_arquivo`, `editar_arquivo`, `excluir_arquivo`, `abrir_cena`,
 `salvar_cena`, `configurar_projeto`, `editar_terreno`,
 `editar_vegetacao`, `editar_mapa`, `executar_extensao`, `calcular_luz` e
 `exportar_jogo` (os dois últimos rodam em segundo plano, sem entrar no desfazer;
-`exportar_jogo` grava só dentro de `build/` do projeto usando o modelo padrão ou
+`exportar_jogo` (aceita `servidor`) grava só dentro de `build/` do projeto usando o modelo padrão ou
 compilação pelo código-fonte e reporta andamento/erro em `estado.build`).
 
 Controlam o Play: `jogar`, `pausar`, `avancar` e `parar`.
@@ -1208,6 +1270,80 @@ jogo.idioma;                                // ex.: "pt-BR"
 jogo.idiomas;                               // ex.: ["en", "pt-BR"]
 ```
 
+### Sorteio
+
+```rhai
+let dado = sortear(1, 6);           // inteiro, com as duas pontas
+let cartas = embaralhar([1, 2, 3]); // devolve a lista em outra ordem
+```
+
+Numa partida em rede, sorteie só com `tem_autoridade()`.
+
+### Multiplayer
+
+O anfitrião (ou o servidor dedicado) manda em tudo; quem entra envia os
+comandos e recebe o resultado. Sem sessão, a máquina é o jogador 1 e tem a
+autoridade, então o mesmo script roda sozinho ou em rede.
+
+```rhai
+hospedar();                                    // ou um mapa de opções:
+hospedar(#{ nome: "Mesa", senha: "", maximo: 4, porta: 41800,
+            anunciar: true, encontro: false });
+entrar("192.168.0.10");                        // endereço, `#impressão` ou código
+entrar("K7QM2P", "senha");
+procurar_salas();                              // resultado em jogo.rede.salas
+sair_da_rede();
+pronto(true);  iniciar_partida();  nome_do_jogador("Bia");
+expulsar(3);   adicionar_bot();                // expulsar também tira um bot
+```
+
+- **Quem é quem**: `quem_sou()` (1 a 32; 0 no servidor dedicado), `jogadores()`
+  (`id`, `nome`, `pronto`, `bot`, `conectado`, `ping`), `eh_bot(j)`,
+  `na_rede()`, `tem_autoridade()`, `sou_anfitriao()`.
+- **Donos**: `quem_manda()` (este objeto) ou `quem_manda("Nome")`, `meu()`,
+  `eh_meu("Nome")` e, só com autoridade, `definir_dono("Nome", j)`.
+- **Leitura**: `jogo.rede` traz `ativa`, `modo` (`"anfitriao"`, `"cliente"`,
+  `"servidor"`), `conectado`, `eu`, `iniciada`, `codigo`, `ping`, `erro`,
+  `sala`, `jogadores` e `salas` (`endereco`, `nome`, `jogadores`, `maximo`,
+  `senha`). `jogo.digitado` é o texto digitado no quadro, para campos de
+  endereço ou chat (`jogo.apertou.apagar` apaga).
+- **Estado compartilhado**: `definir_estado("turno", 2)` (só com autoridade) e
+  `estado("turno")`, igual em todas as máquinas; `()` apaga.
+- **Informação privada**: `definir_privado(j, "mao", cartas)` (só com
+  autoridade) envia apenas ao jogador `j`. Ele lê com `privado("mao")`; o
+  anfitrião lê de qualquer um com `privado_de(j, "mao")`. Quem hospeda enxerga
+  tudo: só o servidor dedicado impede isso.
+- **Mensagens**: `enviar("jogar", carta)` vai a quem tem autoridade;
+  `enviar_para(j, nome, valor)` e `enviar_a_todos(nome, valor)` partem dela.
+  Chegam em `fn ao_receber(obj, nome, valor, de, jogo)`. O valor pode ser
+  número, texto, lista ou mapa. **Confira no script** se a jogada vale: o
+  cliente pode mandar qualquer coisa.
+
+**Objetos sincronizados** (componente **Rede**: quem controla, posição,
+animação, predição, "só com jogador" e variáveis). No cliente, neles só rodam
+`ao_iniciar`, `apresentar`, `ao_destruir` e os eventos de rede e de interface.
+
+```rhai
+fn mover(obj, dt, jogo) { obj }        // movimento: jogo é o do dono do objeto
+fn atualizar(obj, dt, jogo) { obj }    // regras: só com autoridade
+fn apresentar(obj, dt, jogo) { obj }   // o que se mostra: em todas as máquinas
+```
+
+Com **Predição no dono**, `mover` também roda na máquina dele, que anda na hora
+e é corrigida pelo anfitrião (use com Character Controller; não dispare nada
+dentro de `mover`). `visivel`, `cor`, `texto`, `preenchimento` e as demais
+variáveis de aparência são sincronizadas sozinhas. `criar` e `destruir` feitos
+com autoridade valem para todos quando o prefab tem o componente Rede. Scripts
+globais rodam em todas as máquinas: proteja as regras com `tem_autoridade()`.
+
+Eventos (também na aba Eventos): `ao_jogador_entrar(obj, j, jogo)`,
+`ao_jogador_sair`, `ao_jogador_cair` (a vaga fica guardada),
+`ao_jogador_voltar`, `ao_conectar(obj)`, `ao_desconectar(obj, motivo, jogo)`,
+`ao_iniciar_partida(obj)`, `ao_mudar_estado(obj, chave, valor, jogo)` e
+`ao_mudar_privado(obj, chave, valor, jogo)`. `trocar_cena` feito pelo anfitrião
+leva todos junto; quem entra no meio recebe a cena e o estado. Se o anfitrião
+sai, a partida acaba para todos.
+
 ### Depuração (pontos de parada)
 
 No painel **Script**, clique à esquerda do número de uma linha para criar um ponto de parada. Quando a execução passar ali durante o Play, o jogo pausa e destaca o código: **F9** volta, **F10** avança, **F11** entra na função e **F12** continua. Os valores exibidos são somente para leitura.
@@ -1236,7 +1372,8 @@ Junto dele: `CHRONOS_CLICAR=Jogar,Pausar` (clica nesses elementos, um a cada
 `CHRONOS_ANIMADOR=1:0` (no painel Animador: camada, sendo 0 a base, e
 transição ou caixa), `CHRONOS_PONTO=7` (ponto de parada no script aberto), `CHRONOS_MARCADOR=3`,
 `CHRONOS_DOBRAR=5` (dobra o bloco da linha), `CHRONOS_BUSCAR=obj` (busca nos arquivos), `CHRONOS_AJUDA=raio` (F1),
-`CHRONOS_JANELA=configuracoes` (ou `mcp`), `CHRONOS_MCP=41737` (abre com o MCP
+`CHRONOS_CAPTURA_NO_QUADRO=600` (captura mais tarde que o quadro 180),
+`CHRONOS_PAINEL=Rede`, `CHRONOS_JANELA=configuracoes` (ou `mcp`), `CHRONOS_MCP=41737` (abre com o MCP
 ligado nessa porta), `CHRONOS_PINCEL=pintar`, `CHRONOS_LUZ=1` (calcula a luz), `CHRONOS_FERRAMENTA=escalar` (ou
 `mover`, `girar`), `CHRONOS_TEMA=claro` (ou `escuro`; vale também no Hub). `CHRONOS_SELECIONAR` aceita nomes separados por vírgula. Para não tocar nos arquivos do usuário,
 aponte `CHRONOS_PROJETO` e `CHRONOS_CENA` para uma cópia de `assets/`, e `CHRONOS_PREFERENCIAS` para outro

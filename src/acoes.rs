@@ -12,7 +12,7 @@ use crate::{
     logica::{Ligacao, Logica},
     navegacao::Destino,
     particulas::Rajada,
-    scripts::{Pedido, Scripts},
+    scripts::{Pedido, Scripts, rede::PedidoDeRede},
     vibracao::Vibracao,
 };
 
@@ -75,10 +75,18 @@ pub enum AcaoPronta {
     Ativar(bool),
     /// Volta o volume, a janela e as teclas ao padrão do projeto.
     RestaurarOpcoes,
+    /// Abre uma sala com as configurações do projeto.
+    Hospedar,
+    /// Entra numa sala pelo endereço ou código.
+    EntrarNaSala(String),
+    SairDaRede,
+    /// Avisa que este jogador está pronto.
+    Pronto,
+    IniciarPartida,
 }
 
 /// Os tipos de ação, para a lista do editor, com valores de partida.
-pub fn modelos() -> [AcaoPronta; 32] {
+pub fn modelos() -> [AcaoPronta; 37] {
     [
         AcaoPronta::TocarSom,
         AcaoPronta::PararSom,
@@ -125,6 +133,11 @@ pub fn modelos() -> [AcaoPronta; 32] {
         AcaoPronta::ApagarSalvamento(0),
         AcaoPronta::Ativar(true),
         AcaoPronta::RestaurarOpcoes,
+        AcaoPronta::Hospedar,
+        AcaoPronta::EntrarNaSala(String::new()),
+        AcaoPronta::SairDaRede,
+        AcaoPronta::Pronto,
+        AcaoPronta::IniciarPartida,
     ]
 }
 
@@ -165,13 +178,22 @@ impl AcaoPronta {
             Self::Ativar(true) => "Ativar controle",
             Self::Ativar(false) => "Desativar controle",
             Self::RestaurarOpcoes => "Restaurar opções",
+            Self::Hospedar => "Rede: hospedar",
+            Self::EntrarNaSala(_) => "Rede: entrar",
+            Self::SairDaRede => "Rede: sair",
+            Self::Pronto => "Rede: estou pronto",
+            Self::IniciarPartida => "Rede: iniciar a partida",
         }
     }
 
     /// Como a ligação aparece na lista de eventos.
     pub fn descricao(&self) -> String {
         match self {
-            Self::Animar(x) | Self::Criar(x) | Self::TrocarCena(x) | Self::Emitir(x) => {
+            Self::Animar(x)
+            | Self::Criar(x)
+            | Self::TrocarCena(x)
+            | Self::Emitir(x)
+            | Self::EntrarNaSala(x) => {
                 format!("{} \"{x}\"", self.nome())
             }
             Self::EntrarSom(s) | Self::SairSom(s) => format!("{} ({s:.1} s)", self.nome()),
@@ -205,7 +227,7 @@ impl AcaoPronta {
     pub fn incompleta(&self) -> bool {
         matches!(
             self,
-            Self::Animar(x) | Self::Criar(x) | Self::TrocarCena(x) | Self::Emitir(x) | Self::AndarAte(x)
+            Self::Animar(x) | Self::Criar(x) | Self::TrocarCena(x) | Self::Emitir(x) | Self::AndarAte(x) | Self::EntrarNaSala(x)
                 if x.is_empty()
         )
     }
@@ -240,6 +262,16 @@ pub fn executar(
         posicao,
     } = alvo;
     match acao {
+        AcaoPronta::Hospedar => {
+            scripts.pedir(Pedido::Rede(PedidoDeRede::Hospedar(Default::default())))
+        }
+        AcaoPronta::EntrarNaSala(endereco) => scripts.pedir(Pedido::Rede(PedidoDeRede::Entrar {
+            endereco: endereco.clone(),
+            senha: String::new(),
+        })),
+        AcaoPronta::SairDaRede => scripts.pedir(Pedido::Rede(PedidoDeRede::Sair)),
+        AcaoPronta::Pronto => scripts.pedir(Pedido::Rede(PedidoDeRede::Pronto(true))),
+        AcaoPronta::IniciarPartida => scripts.pedir(Pedido::Rede(PedidoDeRede::Iniciar)),
         AcaoPronta::TocarSom => mundo.estados.entry(entidade).or_default().som = Some(true),
         AcaoPronta::PararSom => mundo.estados.entry(entidade).or_default().som = Some(false),
         AcaoPronta::EntrarSom(segundos) => {

@@ -2,6 +2,7 @@
 
 mod api;
 mod entrada;
+pub mod rede;
 #[cfg(test)]
 mod testes;
 
@@ -66,6 +67,8 @@ pub(super) struct Anfitriao {
     pub(super) jogadores: HashMap<Entity, u8>,
     /// Falhas de `salvar_valor` e companhia.
     pub(super) progresso: ProgressoPartilhado,
+    /// O que os scripts sabem da rede.
+    pub(super) rede: rede::VistaDaRede,
 }
 
 /// AST compilado e índice de funções `(nome, aridade)` compartilhados por `Arc`.
@@ -122,7 +125,32 @@ pub struct Scripts {
     pub globais_iniciados: Vec<String>,
     /// O salvamento, também lido pelas funções dos scripts.
     pub progresso: ProgressoPartilhado,
+    /// No cliente, os objetos sincronizados: o valor diz se o `mover` roda.
+    pub restritos: HashMap<Entity, bool>,
+    /// O `jogo` de quem é controlado por outra máquina (ou por um bot).
+    pub de_fora: HashMap<Entity, Map>,
 }
+
+/// O que roda num objeto sincronizado de quem não tem autoridade.
+const NO_CLIENTE: [&str; 17] = [
+    "ao_iniciar",
+    "apresentar",
+    "ao_destruir",
+    "ao_receber",
+    "ao_mudar_estado",
+    "ao_mudar_privado",
+    "ao_jogador_entrar",
+    "ao_jogador_sair",
+    "ao_jogador_cair",
+    "ao_jogador_voltar",
+    "ao_conectar",
+    "ao_desconectar",
+    "ao_iniciar_partida",
+    "ao_clicar",
+    "ao_mudar",
+    "ao_animacao",
+    "ao_terminar_animacao",
+];
 
 /// Longe dos números da cena, para o Parar nunca confundir um com o outro.
 const PRIMEIRO_CRIADO: u32 = 1_000_000;
@@ -180,6 +208,7 @@ fn montar_motor(
     registrar_declaracoes(&mut motor);
     registrar_globais(&mut motor);
     registrar_mapa_leitura(&mut motor);
+    rede::registrar_rede(&mut motor, anfitriao);
     motor
 }
 
@@ -228,6 +257,8 @@ impl Default for Scripts {
             globais: Globais::default(),
             globais_iniciados: Vec::new(),
             progresso,
+            restritos: HashMap::new(),
+            de_fora: HashMap::new(),
         }
     }
 }
@@ -285,6 +316,8 @@ impl Scripts {
         self.proximo_numero = PRIMEIRO_CRIADO;
         self.globais = Globais::default();
         self.globais_iniciados.clear();
+        self.restritos.clear();
+        self.de_fora.clear();
         self.pedido_de_trava();
         if let Ok(mut h) = self.anfitriao.write() {
             // O mapa é do cenário, não do que os scripts fizeram. As traduções
@@ -308,6 +341,8 @@ impl Scripts {
     /// Esquece o que era dos objetos da cena que saiu. Os globais ficam.
     pub fn trocar_de_cena(&mut self) {
         self.ligacoes.clear();
+        self.restritos.clear();
+        self.de_fora.clear();
         self.definir_alvos(Vec::new());
         if let Ok(mut h) = self.anfitriao.write() {
             h.pedidos.clear();
@@ -519,6 +554,12 @@ impl Scripts {
             .map_or(0, |h| h.jogadores.get(&objeto).copied().unwrap_or(0))
     }
 
+    /// A vista da rede que as funções dos scripts leem e escrevem.
+    pub fn rede<T>(&self, f: impl FnOnce(&mut rede::VistaDaRede) -> T) -> T {
+        let mut h = self.anfitriao.write().unwrap_or_else(|e| e.into_inner());
+        f(&mut h.rede)
+    }
+
     pub fn definir_objetos(&self, nomes: BTreeSet<String>, grupos: HashMap<String, Vec<String>>) {
         if let Ok(mut h) = self.anfitriao.write() {
             h.nomes = nomes;
@@ -702,6 +743,12 @@ impl Scripts {
         fisica: &mut DoObjeto,
         entrada: &Entrada,
     ) -> Result<bool, String> {
+        if let Some(pode_mover) = self.restritos.get(&dono.objeto)
+            && !NO_CLIENTE.contains(&chamada.funcao)
+            && !(*pode_mover && chamada.funcao == "mover")
+        {
+            return Ok(false);
+        }
         let depurando = self.tem_pontos.load(Ordering::Relaxed);
         let Some(programa) = self.programa(raiz, arquivo, depurando)? else {
             return Ok(false);
@@ -713,7 +760,15 @@ impl Scripts {
         self.entrar(dono.nome, dono.objeto, arquivo);
         let jogo = com_jogo.then(|| {
             let jogador = self.jogador_de(dono.objeto);
-            jogo_com_globais(entrada, &self.globais, jogador)
+            let jogo = jogo_com_globais(entrada, &self.globais, jogador);
+            match self.de_fora.get(&dono.objeto) {
+                Some(troca) => {
+                    let mut mapa = jogo.cast::<Map>();
+                    mapa.extend(troca.iter().map(|(k, v)| (k.clone(), v.clone())));
+                    mapa.into()
+                }
+                None => jogo,
+            }
         });
         let motor = if depurando {
             &self.motor_depurador

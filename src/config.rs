@@ -16,6 +16,7 @@ use crate::{
     entrada::{Acao, acoes_iniciais},
     fisica::GerarColisor,
     projeto::Projeto,
+    rede::comp::ConfigDaRede,
     ui::carregamento::Carregamento,
 };
 
@@ -76,6 +77,9 @@ pub struct ConfigDoProjeto {
     /// O volume de cada grupo de som, o equilíbrio que o jogo quer.
     #[serde(skip_serializing_if = "e_o_mixer_padrao")]
     pub mixer: Volumes,
+    /// Multiplayer. Fica fora do arquivo se nunca mudado.
+    #[serde(skip_serializing_if = "e_a_rede_padrao")]
+    pub rede: ConfigDaRede,
     /// Os eventos que o projeto declara, para escolher nas listas.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eventos: Vec<String>,
@@ -117,6 +121,10 @@ fn e_a_navegacao_padrao(n: &ConfigDaNavegacao) -> bool {
     *n == ConfigDaNavegacao::default()
 }
 
+fn e_a_rede_padrao(r: &ConfigDaRede) -> bool {
+    *r == ConfigDaRede::default()
+}
+
 fn e_o_carregamento_padrao(c: &Carregamento) -> bool {
     *c == Carregamento::default()
 }
@@ -138,6 +146,7 @@ impl Default for ConfigDoProjeto {
             scripts_globais: Vec::new(),
             mixer: Volumes::default(),
             eventos: Vec::new(),
+            rede: ConfigDaRede::default(),
             carregamento: Carregamento::default(),
             modo_2d: false,
             idioma_padrao: String::new(),
@@ -207,6 +216,8 @@ pub struct Preferencias {
     pub editor_externo: String,
     /// Cores da interface.
     pub tema: Tema,
+    /// Com 2 a 4, o Play hospeda e abre as outras janelas do jogo.
+    pub jogadores_no_play: u8,
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -225,6 +236,7 @@ impl Default for Preferencias {
             projeto_em_grade: false,
             editor_externo: String::new(),
             tema: Tema::default(),
+            jogadores_no_play: 1,
         }
     }
 }

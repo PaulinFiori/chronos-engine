@@ -87,6 +87,12 @@ pub fn lista() -> Vec<Value> {
             json!({}),
         ),
         ferramenta(
+            "estado_da_rede",
+            "Sessão de multiplayer do Play: modo, sala, código, jogadores e ping, estado \
+             compartilhado, chaves privadas de cada jogador (sem os valores) e tráfego.",
+            json!({}),
+        ),
+        ferramenta(
             "listar_objetos",
             "Objetos da cena aberta, com id, nome, pai, tipo, posição e componentes. \
              No Play, os valores são os de agora.",
@@ -329,6 +335,7 @@ pub fn lista() -> Vec<Value> {
             json!({
                 "plataforma": texto("\"nativo\" (padrão), \"windows\", \"web\" ou \"android\""),
                 "pasta": texto("nome simples da subpasta dentro de build/ (opcional)"),
+                "servidor": booleano("servidor dedicado sem janela (só nativo ou windows)"),
             }),
         ),
         ferramenta(
@@ -363,6 +370,7 @@ pub fn lista() -> Vec<Value> {
 pub fn chamar(nome: &str, argumentos: &Value, contexto: &Contexto) -> Option<Value> {
     let resultado = match nome {
         "estado" => consultar(contexto, Consulta::Estado),
+        "estado_da_rede" => consultar(contexto, Consulta::Rede),
         "listar_objetos" => consultar(contexto, Consulta::Objetos),
         "ler_objeto" => ler_objeto(argumentos, contexto),
         "listar_arquivos" => listar_arquivos(argumentos, contexto),

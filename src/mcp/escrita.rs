@@ -1337,7 +1337,12 @@ fn executar_extensao(world: &mut World, argumentos: &Argumentos) -> Result<Value
 }
 
 fn exportar_jogo(world: &mut World, argumentos: &Argumentos) -> Result<Value, String> {
-    so_estes(argumentos, &["plataforma", "pasta"])?;
+    so_estes(argumentos, &["plataforma", "pasta", "servidor"])?;
+    let servidor = match argumentos.get("servidor") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("\"servidor\" precisa ser verdadeiro ou falso".into()),
+    };
     let plataforma = match argumentos.get("plataforma") {
         None | Some(Value::Null) => crate::exportar::Plataforma::EsteSistema,
         Some(Value::String(s)) => crate::exportar::Plataforma::de_chave(s)?,
@@ -1377,6 +1382,7 @@ fn exportar_jogo(world: &mut World, argumentos: &Argumentos) -> Result<Value, St
             config.orientacao_android,
             plataforma,
             None,
+            servidor,
         )?;
     }
     avisar(

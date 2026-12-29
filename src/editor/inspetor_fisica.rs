@@ -23,6 +23,7 @@ pub struct Mudanca {
     pub animacao: bool,
     pub preso: bool,
     pub navegacao: bool,
+    pub rede: bool,
 }
 
 /// O que o objeto já tem, para o menu não oferecer de novo.
@@ -33,6 +34,7 @@ pub struct Componentes {
     pub animacao: bool,
     pub pode_prender: bool,
     pub navegacao: bool,
+    pub rede: bool,
 }
 
 pub fn desenhar(
@@ -47,6 +49,7 @@ pub fn desenhar(
     let mut animacao = false;
     let mut preso = false;
     let mut navegacao = false;
+    let mut rede = false;
     let mut particulas = None;
     let atual = atual.cloned().unwrap_or_default();
     let mut f = atual.clone();
@@ -167,6 +170,14 @@ pub fn desenhar(
                         ui.close();
                     }
                     if ui
+                        .add_enabled(!tem.rede, egui::Button::new("Rede"))
+                        .on_hover_text("Sincroniza o objeto no multiplayer")
+                        .clicked()
+                    {
+                        rede = true;
+                        ui.close();
+                    }
+                    if ui
                         .add_enabled(tem.pode_prender, egui::Button::new("Preso a um osso"))
                         .on_disabled_hover_text("Para objetos dentro de um Modelo 3D")
                         .clicked()
@@ -194,6 +205,7 @@ pub fn desenhar(
         animacao,
         preso,
         navegacao,
+        rede,
     }
 }
 

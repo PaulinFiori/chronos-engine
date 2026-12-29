@@ -34,6 +34,8 @@ use windows::{compilar, resolver_executavel};
 pub use windows::{conferir_modelo_windows, modelo_windows_padrao_valido};
 
 pub const MARCADOR: &str = "chronos_jogo";
+/// Ao lado do jogo: este build é um servidor dedicado.
+pub const MARCADOR_DE_SERVIDOR: &str = "chronos_servidor";
 pub const ALVO_WINDOWS: &str = "x86_64-pc-windows-msvc";
 pub const PACOTE_WINDOWS: &str = "windows-x86_64";
 pub const ALVO_WEB: &str = "wasm32-unknown-unknown";
@@ -100,6 +102,11 @@ impl Plataforma {
     /// Verdadeiro ao exportar para Windows fora do Windows.
     pub fn e_windows_cruzado(self) -> bool {
         matches!(self, Self::Windows) && !cfg!(windows)
+    }
+
+    /// Só os alvos de computador rodam como servidor dedicado.
+    pub fn tem_servidor(self) -> bool {
+        matches!(self, Self::EsteSistema | Self::Windows)
     }
 
     /// Verdadeiro quando o alvo é Web (`wasm32`).
@@ -171,10 +178,14 @@ impl EstadoDoBuild {
         orientacao_android: crate::config::OrientacaoAndroid,
         plataforma: Plataforma,
         modelo: Option<PathBuf>,
+        servidor: bool,
     ) -> Result<(), String> {
         self.atualizar();
         if self.em_andamento() {
             return Err("um build já está em andamento".into());
+        }
+        if servidor && !plataforma.tem_servidor() {
+            return Err("o servidor dedicado só é gerado para este sistema ou Windows".into());
         }
         conferir_destino(&destino, &assets)?;
         #[cfg(test)]
@@ -206,6 +217,7 @@ impl EstadoDoBuild {
             cruzado,
             modelo,
             modelos_raiz,
+            servidor,
         );
         self.tarefa = Some(tarefa);
         self.avisado = false;
@@ -478,6 +490,7 @@ fn iniciar_com(
     cruzado: bool,
     modelo: Option<PathBuf>,
     modelos_raiz: Option<PathBuf>,
+    servidor: bool,
 ) -> Build {
     std::thread::spawn(move || {
         let atual = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -527,8 +540,23 @@ fn iniciar_com(
             },
             compilar,
         )?;
-        empacotar(&executavel, &assets, &destino, &nome, plataforma)
+        let jogo = empacotar(&executavel, &assets, &destino, &nome, plataforma)?;
+        marcar_servidor(&destino, servidor)?;
+        Ok(jogo)
     })
+}
+
+/// O marcador faz o executável abrir como servidor dedicado, sem janela. Um
+/// build comum na mesma pasta o tira.
+fn marcar_servidor(destino: &Path, servidor: bool) -> Result<(), String> {
+    let marcador = destino.join(MARCADOR_DE_SERVIDOR);
+    if servidor {
+        fs::write(marcador, "").map_err(|e| e.to_string())
+    } else if marcador.is_file() {
+        fs::remove_file(marcador).map_err(|e| e.to_string())
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn pasta_tem_arquivos(pasta: &Path) -> bool {

@@ -316,7 +316,11 @@ fn aplicar_na_janela(
     janela.mode = if cheia {
         WindowMode::BorderlessFullscreen(MonitorSelection::Current)
     } else {
-        janela.resolution.set(largura as f32, altura as f32);
+        // No navegador quem manda no tamanho é a página: fixar a resolução
+        // cortaria o jogo em janelas menores.
+        if !cfg!(target_arch = "wasm32") {
+            janela.resolution.set(largura as f32, altura as f32);
+        }
         WindowMode::Windowed
     };
     *aplicado = Some(querido);

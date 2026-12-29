@@ -2,10 +2,11 @@
 //! corpo do Avian separado dele; ao parar, os corpos são descartados. Assim a
 //! cena editada nunca guarda estado da simulação.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use avian3d::{prelude::*, schedule::PhysicsSchedulePlugin};
 use bevy::{ecs::schedule::ScheduleLabel, ecs::system::SystemParam, prelude::*};
+use chronos_rede::protocolo::Proprio;
 use rhai::Dynamic;
 
 use super::{
@@ -101,7 +102,33 @@ pub struct Mundo {
     pub estados: HashMap<Entity, DoObjeto>,
     /// Pares (objeto, outro, é gatilho) que se tocavam no quadro anterior.
     toques: BTreeSet<(Entity, Entity, bool)>,
+    /// Rede: objetos que só seguem o que o anfitrião manda.
+    pub remotos: HashSet<Entity>,
+    /// Rede: os que esta máquina move na hora e o anfitrião corrige.
+    pub previstos: HashSet<Entity>,
+    /// Número da entrada deste passo.
+    pub seq: u32,
+    /// Onde o anfitrião diz que um previsto estava depois da entrada `u32`.
+    pub correcoes: Vec<(Entity, Proprio, u32)>,
+    previsoes: HashMap<Entity, VecDeque<PassoPrevisto>>,
 }
+
+/// O que um passo de um objeto previsto pediu e onde ele parou.
+#[derive(Debug, Clone, Copy)]
+struct PassoPrevisto {
+    seq: u32,
+    andar: Vec3,
+    /// O `vy` definido pelo script neste passo (um pulo).
+    vy: Option<f32>,
+    impulso_y: f32,
+    dt: f32,
+    posicao: Vec3,
+}
+
+/// Passos guardados para refazer: 2 segundos.
+const PASSOS_GUARDADOS: usize = 120;
+/// Diferença que não vale a correção, em metros.
+const TOLERANCIA: f32 = 0.03;
 
 impl Mundo {
     /// Descarta corpos, juntas e o estado de todos os objetos (troca de cena).
@@ -127,7 +154,7 @@ impl Plugin for FisicaPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    montar.before(PassoDoJogo),
+                    montar.before(PassoDoJogo).after(crate::rede::PassoDaRede),
                     (
                         ligar_colisores,
                         mover,
@@ -406,6 +433,7 @@ fn montar(
         let no_plano =
             projeto_2d || matches!(tipo, Tipo::Sprite { .. } | Tipo::MapaDeBlocos { .. });
         let tipo_do_corpo = match (fisica.personagem, fisica.corpo) {
+            _ if mundo.remotos.contains(objeto) => TipoDeCorpo::Cinematico,
             (Some(_), _) => TipoDeCorpo::Cinematico,
             (None, Some(corpo)) => corpo.tipo,
             // Colisor sem Rigidbody é cenário, a não ser que um script ou um
@@ -862,6 +890,8 @@ fn mover(
         .map(|c| c.0)
         .collect();
 
+    reconciliar(mundo, &mut cena, &corpos.p0(), &gatilhos, gravidade.0.y);
+
     // Colisor -> corpo, dos que um personagem pode empurrar.
     let empurraveis: HashMap<Entity, Entity> = mundo
         .ligacoes
@@ -879,9 +909,33 @@ fn mover(
         // O que segue um osso vai direto para onde o osso está.
         pedido.teleportar |= ligacao.de_osso;
 
+        // O que vem da rede não simula aqui: o corpo só acompanha.
+        if mundo.remotos.contains(&ligacao.objeto) {
+            let mut corpos = corpos.p1();
+            if let Ok((mut pos, mut rot, mut t)) = corpos.p0().get_mut(ligacao.corpo) {
+                let destino = objeto.translation;
+                let pf = if ligacao.no_plano {
+                    destino.with_z(0.0)
+                } else {
+                    destino
+                };
+                pos.0 = pf;
+                rot.0 = objeto.rotation;
+                t.translation = pf;
+                t.rotation = objeto.rotation;
+            }
+            if let Ok(mut forcas) = corpos.p1().get_mut(ligacao.corpo) {
+                *forcas.linear_velocity_mut() = Vec3::ZERO;
+            }
+            ligacao.ultima = *objeto;
+            continue;
+        }
+        let previsto = mundo.previstos.contains(&ligacao.objeto);
+
         if let Some(p) = ligacao.personagem {
             let dt = if p.ignora_camera_lenta { dt_real } else { dt };
             let z_visual = objeto.translation.z;
+            let vy_pedido = pedido.velocidade_mudou.then_some(estado.velocidade.y);
             let tocando_chao = estado.no_chao;
             if pedido.velocidade_mudou && estado.velocidade.y > 0.0 {
                 estado.no_chao = false;
@@ -966,6 +1020,20 @@ fn mover(
                 posicao
             };
             ligacao.ultima = *objeto;
+            if previsto {
+                let passos = mundo.previsoes.entry(ligacao.objeto).or_default();
+                passos.push_back(PassoPrevisto {
+                    seq: mundo.seq,
+                    andar,
+                    vy: vy_pedido,
+                    impulso_y: pedido.impulso.y,
+                    dt,
+                    posicao,
+                });
+                if passos.len() > PASSOS_GUARDADOS {
+                    passos.pop_front();
+                }
+            }
             let mut corpos = corpos.p1();
             let mut forcas = corpos.p1();
             for (colisor, normal) in empurrados {
@@ -1000,6 +1068,20 @@ fn mover(
             continue;
         }
 
+        if previsto {
+            let passos = mundo.previsoes.entry(ligacao.objeto).or_default();
+            passos.push_back(PassoPrevisto {
+                seq: mundo.seq,
+                andar: Vec3::ZERO,
+                vy: None,
+                impulso_y: 0.0,
+                dt,
+                posicao: objeto.translation,
+            });
+            if passos.len() > PASSOS_GUARDADOS {
+                passos.pop_front();
+            }
+        }
         let mut corpos = corpos.p1();
         let moveu = objeto.translation != ligacao.ultima.translation;
         let girou = objeto.rotation != ligacao.ultima.rotation;
@@ -1073,6 +1155,118 @@ fn mover(
                 }
             }
         }
+    }
+}
+
+/// Compara com o que o anfitrião viu e, se diferir, volta para lá e refaz os
+/// passos que ele ainda não tinha visto.
+fn reconciliar(
+    mundo: &mut Mundo,
+    cena: &mut Query<&mut Transform, With<NaCena>>,
+    fisica: &MoveAndSlide,
+    gatilhos: &HashSet<Entity>,
+    gravidade: f32,
+) {
+    for (entidade, host, visto) in std::mem::take(&mut mundo.correcoes) {
+        let Some(passos) = mundo.previsoes.get_mut(&entidade) else {
+            continue;
+        };
+        while passos.front().is_some_and(|p| p.seq < visto) {
+            passos.pop_front();
+        }
+        let Some(antes) = passos.front().copied().filter(|p| p.seq == visto) else {
+            continue;
+        };
+        let certo = Vec3::from(host.posicao);
+        let erro = (certo - antes.posicao).with_z(certo.z - antes.posicao.z);
+        let ligacao = mundo.ligacoes.iter_mut().find(|l| l.objeto == entidade);
+        let (Some(ligacao), Ok(mut objeto)) = (ligacao, cena.get_mut(entidade)) else {
+            continue;
+        };
+        let distancia = if ligacao.no_plano {
+            erro.truncate().length()
+        } else {
+            erro.length()
+        };
+        if distancia < TOLERANCIA {
+            continue;
+        }
+        // O que o script já andou neste passo continua valendo.
+        let deste_passo = objeto.translation - ligacao.ultima.translation;
+        let estado = mundo.estados.entry(entidade).or_default();
+        let z = objeto.translation.z;
+        let posicao = match ligacao.personagem {
+            Some(p) => {
+                let forma = capsula(p.raio, p.altura);
+                let filtro = filtro_de(ligacao, gatilhos);
+                let mut posicao = certo;
+                if ligacao.no_plano {
+                    posicao.z = 0.0;
+                }
+                let mut vy = host.velocidade[1];
+                let mut chao = host.no_chao;
+                for passo in passos.iter_mut().skip(1) {
+                    let tocando = chao;
+                    if let Some(novo) = passo.vy {
+                        vy = novo;
+                        if novo > 0.0 {
+                            chao = false;
+                        }
+                    }
+                    if p.gravidade {
+                        if chao && vy <= 0.0 {
+                            vy = 0.0;
+                        } else {
+                            vy += gravidade * passo.dt;
+                        }
+                    }
+                    vy += passo.impulso_y;
+                    let mut refazer = personagem::Passo {
+                        fisica,
+                        personagem: p,
+                        forma: &forma,
+                        filtro: &filtro,
+                        dt: passo.dt,
+                        tocados: Vec::new(),
+                    };
+                    if ligacao.no_plano && !p.gravidade {
+                        posicao = refazer.mover_livre_2d(posicao, passo.andar);
+                        chao = false;
+                    } else {
+                        let lado = if ligacao.no_plano {
+                            Vec3::new(passo.andar.x, 0.0, 0.0)
+                        } else {
+                            passo.andar * Vec3::new(1.0, 0.0, 1.0)
+                        };
+                        let apoiado = p.gravidade && tocando && vy <= 0.0 && passo.andar.y <= 0.0;
+                        let (nova, no_chao) =
+                            refazer.mover(posicao, lado, passo.andar.y + vy * passo.dt, apoiado);
+                        posicao = nova;
+                        chao = no_chao && vy <= 0.0;
+                        if ligacao.no_plano {
+                            posicao.z = 0.0;
+                        }
+                    }
+                    passo.posicao = posicao;
+                }
+                estado.velocidade.y = vy;
+                estado.no_chao = chao;
+                posicao
+            }
+            None => {
+                for passo in passos.iter_mut() {
+                    passo.posicao += erro;
+                }
+                ligacao.ultima.translation + erro
+            }
+        };
+        let posicao = if ligacao.no_plano {
+            posicao.with_z(z)
+        } else {
+            posicao
+        };
+        ligacao.ultima.translation = posicao;
+        objeto.translation = posicao + deste_passo;
     }
 }
 

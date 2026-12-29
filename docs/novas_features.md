@@ -479,7 +479,25 @@ com painéis egui próprios ou bibliotecas nativas (extensões são scripts Rhai
 
 - [x] Exportar para Windows a partir do Linux.
 - [x] Web e celular.
-- [ ] Multiplayer.
+- [x] Multiplayer (feito em 29/12/2026): `crates/chronos_rede` (QUIC e
+  WebSocket), salas, servidor de encontro com código de sala, descoberta na rede
+  local, servidor dedicado, autoridade no anfitrião, segredos por jogador,
+  objetos sincronizados, interpolação, predição do Character Controller, painel
+  Rede, Play com várias janelas, ações prontas, API Rhai, MCP `estado_da_rede` e
+  as demonstrações `testes/cartas` e `testes/arena`. Uso e regras no `AGENTS.md`.
+  - Ficou de fora: furar NAT (UDP hole punching), compensação de atraso,
+    predição de Rigidbody, WebTransport, contas e lista pública de salas,
+    migração de anfitrião e TLS no WebSocket do próprio jogo.
+  - Limites: pelo código de sala o encontro consegue ler o tráfego; endereço sem
+    a impressão do certificado é criptografado, mas não autenticado.
+  - Testado: testes sem janela (atraso, perda, pacote inválido, queda e
+    reconexão); na mesma máquina Linux, anfitrião e cliente com janela, servidor
+    sem janela, encontro por código de sala e descoberta por broadcast.
+  - Não testado: duas máquinas, a internet, Windows, Web fora do
+    Chromium do app e por `wss://` ou código de sala (testados só a entrada e o
+    movimento por `ws://` na própria máquina), Android num aparelho (só compila;
+    a descoberta na rede local pode não receber sem a trava de multicast) e o
+    pacote do encontro no CI.
 
 Exportação para Windows (x86_64): janela `Arquivo > Build do jogo` e ferramenta
 MCP `exportar_jogo` (sempre gravando em `build/` e com andamento/erro em

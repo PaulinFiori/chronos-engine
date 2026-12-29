@@ -36,6 +36,7 @@ mod opcoes;
 mod parentesco;
 mod particulas;
 mod projeto;
+mod rede;
 mod registro;
 mod salvar;
 mod scripts;
@@ -102,6 +103,7 @@ use navegacao::NavegacaoPlugin;
 use opcoes::OpcoesPlugin;
 use particulas::ParticulasPlugin;
 use projeto::Projeto;
+use rede::{RedePlugin, comp::Partida};
 use registro::RegistroPlugin;
 use terreno::TerrenoPlugin;
 use trechos::TrechosPlugin;
@@ -115,8 +117,8 @@ use visual::VisualPlugin;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn principal() -> ExitCode {
     match preparar() {
-        Ok(true) => rodar(),
-        Ok(false) => {}
+        Ok(Some(abertura)) => rodar(abertura),
+        Ok(None) => {}
         Err(erro) => {
             eprintln!("Erro: {erro}");
             return ExitCode::FAILURE;
@@ -129,7 +131,7 @@ pub fn principal() -> ExitCode {
 #[cfg(target_arch = "wasm32")]
 pub fn iniciar_web(pacote: &[u8]) -> Result<(), String> {
     arquivos::instalar_pacote(pacote)?;
-    rodar();
+    rodar(Abertura::default());
     Ok(())
 }
 
@@ -140,7 +142,7 @@ fn main() {
     if let Err(erro) = carregar_pacote_android() {
         error!("Falha ao ler assets.pak no Android: {erro}");
     }
-    rodar();
+    rodar(Abertura::default());
 }
 
 #[cfg(target_os = "android")]
@@ -162,8 +164,9 @@ fn carregar_pacote_android() -> Result<(), String> {
 /// redirecionado por pipe (como no Hub). Sem argumentos ou no jogo exportado,
 /// nunca anexa nem abre console.
 #[cfg(all(windows, not(debug_assertions)))]
-fn anexar_console_se_preciso() {
-    if std::env::args_os().len() <= 1 {
+fn anexar_console_se_preciso(servidor: bool) {
+    // O servidor dedicado escreve no terminal mesmo sem argumentos.
+    if !servidor && std::env::args_os().len() <= 1 {
         return;
     }
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
@@ -180,17 +183,43 @@ fn anexar_console_se_preciso() {
     }
 }
 
-/// Atende a linha de comando. Devolve se é para abrir a janela.
+/// Como o programa abre.
+#[derive(Default)]
+struct Abertura {
+    /// Roda o projeto como jogo, sem editor.
+    jogo: bool,
+    partida: Partida,
+}
+
+/// Atende a linha de comando. Devolve como abrir, se é para abrir.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-fn preparar() -> Result<bool, String> {
-    // O jogo exportado não tem comandos: ignora o que vier.
-    if exportar::pasta_do_jogo().is_some() {
-        return Ok(true);
+fn preparar() -> Result<Option<Abertura>, String> {
+    // O jogo exportado só entende os argumentos de rede.
+    if let Some(pasta) = exportar::pasta_do_jogo() {
+        let mut partida = Partida::dos_argumentos(std::env::args().skip(1));
+        partida.servidor |= pasta.join(exportar::MARCADOR_DE_SERVIDOR).is_file();
+        #[cfg(all(windows, not(debug_assertions)))]
+        if partida.servidor {
+            anexar_console_se_preciso(true);
+        }
+        return Ok(Some(Abertura {
+            jogo: true,
+            partida,
+        }));
     }
     #[cfg(all(windows, not(debug_assertions)))]
-    anexar_console_se_preciso();
+    anexar_console_se_preciso(false);
     match inicio::interpretar(std::env::args().skip(1))? {
-        Comando::Editor { projeto: None } => return Ok(true),
+        Comando::Editor { projeto: None } => return Ok(Some(Abertura::default())),
+        Comando::Jogo { projeto, partida } => {
+            if let Some(pasta) = projeto {
+                projeto::abrir_pasta(&pasta)?;
+            }
+            return Ok(Some(Abertura {
+                jogo: true,
+                partida,
+            }));
+        }
         Comando::Editor {
             projeto: Some(pasta),
         } => {
@@ -199,7 +228,7 @@ fn preparar() -> Result<bool, String> {
             if let Err(erro) = ConfigDoProjeto::registrar_versao(&aberto, inicio::VERSAO) {
                 eprintln!("Aviso: versão do editor não anotada no projeto: {erro}");
             }
-            return Ok(true);
+            return Ok(Some(Abertura::default()));
         }
         Comando::Versao => println!("{}", inicio::VERSAO),
         Comando::NovoProjeto {
@@ -222,15 +251,46 @@ fn preparar() -> Result<bool, String> {
             println!("Editor instalado em {}", pasta.display());
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-fn rodar() {
+/// O servidor dedicado: a engine sem janela nem GPU, a 60 quadros por segundo.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn sem_janela(asset_plugin: AssetPlugin) -> bevy::app::PluginGroupBuilder {
+    use bevy::render::{
+        RenderPlugin,
+        settings::{RenderCreation, WgpuSettings},
+    };
+    DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: bevy::window::ExitCondition::DontExit,
+            ..default()
+        })
+        .set(RenderPlugin {
+            render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                backends: None,
+                ..default()
+            })),
+            ..default()
+        })
+        .set(asset_plugin)
+        .disable::<bevy::winit::WinitPlugin>()
+        .add(bevy::app::ScheduleRunnerPlugin::run_loop(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ))
+}
+
+fn rodar(abertura: Abertura) {
     // Ao lado de um build há o marcador: abre o jogo, sem editor. Na Web e Android é sempre jogo.
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     let e_jogo = true;
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    let e_jogo = exportar::pasta_do_jogo().is_some();
+    let e_jogo = abertura.jogo;
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    let servidor = false;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    let servidor = abertura.partida.servidor;
     let config = ConfigDoProjeto::carregar(&Projeto::default());
     #[cfg(target_arch = "wasm32")]
     let janela = Window {
@@ -281,41 +341,53 @@ fn rodar() {
 
     let mut app = App::new();
     app.insert_resource(config)
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(janela),
-                    close_when_requested: e_jogo,
-                    ..default()
-                })
-                // Os modelos são lidos da pasta do projeto, como o resto.
-                .set(asset_plugin),
-        )
-        .add_plugins((
-            CenaPlugin,
-            JogoPlugin,
-            CursorPlugin,
-            FisicaPlugin,
-            SomPlugin,
-            AnimacaoPlugin,
-            ParticulasPlugin,
-            NavegacaoPlugin,
-            InterfacePlugin,
-            RegistroPlugin,
-            OpcoesPlugin { janela: e_jogo },
-            VisualPlugin,
-        ))
-        // O mundo: o Bevy aceita no máximo 15 plugins por vez.
-        .add_plugins((
-            TerrenoPlugin,
-            VegetacaoPlugin,
-            TrechosPlugin,
-            LuzPlugin,
-            sprite::SpritePlugin,
-            mapa::MapaPlugin,
-            idioma::IdiomaPlugin,
-        ));
-    if e_jogo {
+        .insert_resource(abertura.partida);
+    // Os modelos são lidos da pasta do projeto, como o resto.
+    let normais = |asset_plugin| {
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(janela),
+                close_when_requested: e_jogo,
+                ..default()
+            })
+            .set(asset_plugin)
+    };
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    app.add_plugins(normais(asset_plugin));
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if servidor {
+        app.add_plugins(sem_janela(asset_plugin));
+    } else {
+        app.add_plugins(normais(asset_plugin));
+    }
+    app.add_plugins((
+        CenaPlugin,
+        JogoPlugin,
+        CursorPlugin,
+        FisicaPlugin,
+        SomPlugin,
+        AnimacaoPlugin,
+        ParticulasPlugin,
+        NavegacaoPlugin,
+        InterfacePlugin,
+        RegistroPlugin,
+        OpcoesPlugin { janela: e_jogo },
+        VisualPlugin,
+    ))
+    // O mundo: o Bevy aceita no máximo 15 plugins por vez.
+    .add_plugins((
+        TerrenoPlugin,
+        VegetacaoPlugin,
+        TrechosPlugin,
+        LuzPlugin,
+        sprite::SpritePlugin,
+        mapa::MapaPlugin,
+        idioma::IdiomaPlugin,
+        RedePlugin,
+    ));
+    if servidor {
+        app.add_systems(Update, (comecar_o_jogo, sair_do_jogo, contar_o_console));
+    } else if e_jogo {
         app.add_systems(Update, (comecar_o_jogo, medir_a_vista, sair_do_jogo));
     } else {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -350,6 +422,14 @@ fn comecar_o_jogo(mut jogo: ResMut<Jogo>, objetos: DadosDaCena) {
     }
 }
 
+/// Sem janela, o Console sai no terminal.
+fn contar_o_console(console: Res<console::Console>, mut ditas: Local<u64>) {
+    for mensagem in console.desde(*ditas) {
+        println!("{mensagem}");
+    }
+    *ditas = console.escritas();
+}
+
 /// No build a vista do jogo é a janela inteira.
 fn medir_a_vista(mut jogo: ResMut<Jogo>, janela: Single<&Window>) {
     jogo.area_do_jogo = Some(Rect::from_corners(Vec2::ZERO, janela.size()));
@@ -375,14 +455,19 @@ fn capturar_e_sair(
     mut sair: MessageWriter<AppExit>,
 ) {
     *quadro += 1;
-    if *quadro == 180 {
+    // `CHRONOS_CAPTURA_NO_QUADRO` atrasa a captura (rede, carregamentos).
+    let na_hora = std::env::var("CHRONOS_CAPTURA_NO_QUADRO")
+        .ok()
+        .and_then(|q| q.parse().ok())
+        .unwrap_or(180);
+    if *quadro == na_hora {
         let _ = std::fs::remove_file(&captura.0);
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(captura.0.clone()));
-    } else if *quadro > 210 && captura.0.exists() {
+    } else if *quadro > na_hora + 30 && captura.0.exists() {
         sair.write(AppExit::Success);
-    } else if *quadro > 600 {
+    } else if *quadro > na_hora + 420 {
         error!("a captura não foi salva em {}", captura.0.display());
         sair.write(AppExit::error());
     }

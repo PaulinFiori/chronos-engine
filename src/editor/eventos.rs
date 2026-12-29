@@ -27,6 +27,25 @@ const DA_ENGINE: [(&str, &str); 8] = [
     ("ao_destruir", "Ao ser destruído"),
 ];
 
+const DA_REDE: [(&str, &str); 9] = [
+    ("ao_jogador_entrar", "Rede: jogador entrou"),
+    ("ao_jogador_sair", "Rede: jogador saiu"),
+    ("ao_jogador_cair", "Rede: jogador caiu"),
+    ("ao_jogador_voltar", "Rede: jogador voltou"),
+    ("ao_conectar", "Rede: conectado"),
+    ("ao_desconectar", "Rede: desconectado"),
+    ("ao_iniciar_partida", "Rede: partida começou"),
+    ("ao_mudar_estado", "Rede: estado mudou"),
+    ("ao_mudar_privado", "Rede: segredo mudou"),
+];
+
+/// O script abre, procura ou pergunta por uma sala.
+fn usa_rede(codigo: &str) -> bool {
+    ["hospedar(", "entrar(", "quem_sou(", "tem_autoridade("]
+        .iter()
+        .any(|chamada| codigo.contains(chamada))
+}
+
 /// A janela "Ligar evento".
 struct Rascunho {
     entidade: Entity,
@@ -161,6 +180,18 @@ impl Painel {
         }
         if objeto.9.is_some() {
             eventos.push(("ao_terminar_som".into(), "Som terminou".into()));
+        }
+        // Os de rede só em quem tem a ver com o multiplayer.
+        if config.rede != Default::default()
+            || objeto.14.3.is_some()
+            || eventos.iter().any(|(e, _)| e.starts_with("ao_jogador"))
+            || objeto
+                .6
+                .iter()
+                .flat_map(|s| &s.0)
+                .any(|s| std::fs::read_to_string(raiz.join(s)).is_ok_and(|c| usa_rede(&c)))
+        {
+            eventos.extend(DA_REDE.map(|(e, n)| (e.to_string(), n.to_string())));
         }
         for acao in acoes {
             eventos.push((
@@ -592,6 +623,11 @@ fn parametros(ui: &mut egui::Ui, r: &mut Rascunho, listas: &Listas) {
         AcaoPronta::Animar(x) => {
             ui.label("Animação");
             lista(ui, "animacao", x, &listas.animacoes);
+            ui.end_row();
+        }
+        AcaoPronta::EntrarNaSala(x) => {
+            ui.label("Endereço ou código");
+            ui.add(egui::TextEdit::singleline(x).hint_text("192.168.0.10"));
             ui.end_row();
         }
         AcaoPronta::AndarAte(x) => {
