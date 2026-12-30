@@ -663,6 +663,40 @@ a interface e reaproveitando SSH, credenciais e organizações já configurados:
 
 ---
 
+## 9. Melhorias apontadas pelo uso
+
+Levantadas em 29/12/2026 ao fazer um jogo de verdade na engine e conferidas no
+código. Em ordem de prioridade; nenhuma foi feita.
+
+### O que falta
+
+- [ ] **Mira no mouse.** O script recebe `jogo.mouse` em pixels, mas não o
+  tamanho da vista nem um raio saindo da câmera. Falta algo como
+  `mouse_no_chao(altura)`, que devolva o ponto no mundo (o editor já usa
+  `viewport_to_world` em `src/editor/alcas.rs`).
+- [ ] **Material e shader do projeto em modelos.** Só Plano, Capsula, Caixa e
+  Esfera usam material; um `.glb` fica com os do arquivo, então um shader do
+  projeto não vale para os personagens.
+- [ ] **Dados comuns a todos os salvamentos.** `salvar_valor` grava por espaço;
+  falta algo como `salvar_global` e `ler_global` (ex.: um baú compartilhado).
+- [ ] **`raio()` com muitos colisores.** `lancar_raio`
+  (`src/scripts/entrada.rs`) testa um a um. Medir com muitos inimigos antes de
+  mexer.
+- [ ] **Teto de operações dos scripts.** São 100.000 (`src/scripts/mod.rs`),
+  contra laço infinito. Tornar configurável só se um script legítimo (sorteio de
+  itens, ondas) esbarrar nele.
+
+### Erros e incômodos
+
+- [ ] **`AGENTS.md` se contradiz sobre prefabs:** a seção "Prefabs" diz que não
+  há prefab dentro de prefab, mas há (mapa do código e fase 6 deste roteiro).
+- [ ] **Erro falso no servidor dedicado:** `--servidor` sempre registra
+  `ERROR ... Sub app did not exist when trying to add extract_resource for ...
+  ClearColor`, mesmo com o projeto certo.
+- [ ] **Conferir o projeto sem abrir:** um `--conferir`, que valide cenas e
+  scripts e saia com código de erro. Hoje é preciso abrir o servidor e
+  encerrá-lo.
+
 ## Ordem sugerida
 
 1. ~~Hub, fases 1 a 4.~~ Feito.
