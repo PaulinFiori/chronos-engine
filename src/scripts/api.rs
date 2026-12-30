@@ -11,7 +11,7 @@ use rhai::{AST, ASTNode, Array, Dynamic, Engine, Map, Scope, debugger::DebuggerC
 
 use super::{
     Anfitriao, MAXIMO_DE_PASSOS,
-    entrada::{Espera, Globais, Pedido},
+    entrada::{Espera, Globais, Pedido, no_plano},
 };
 use crate::{
     animacao::Comando,
@@ -526,39 +526,34 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
         m.into()
     }
     registrar!("raio_do_mouse", |h| {
-        h.camera
-            .as_ref()
-            .and_then(|c| c.raio_do_mouse())
-            .map_or(Dynamic::UNIT, mapa_do_raio)
+        h.raio_do_mouse().map_or(Dynamic::UNIT, mapa_do_raio)
     });
     registrar!("raio_da_tela", |h, x: Dynamic, y: Dynamic| {
+        // A tela de outra máquina não é conhecida aqui.
         h.camera
             .as_ref()
+            .filter(|_| h.mira_de_fora.is_none())
             .and_then(|c| c.raio_em(Vec2::new(n(&x), n(&y))))
             .map_or(Dynamic::UNIT, mapa_do_raio)
     });
     registrar!("mouse_no_chao", |h| {
-        h.camera
-            .as_ref()
-            .and_then(|c| c.no_chao(0.0))
+        h.raio_do_mouse()
+            .and_then(|r| no_plano(r, Vec3::Y, 0.0))
             .map_or(Dynamic::UNIT, mapa_do_ponto)
     });
     registrar!("mouse_no_chao", |h, altura: Dynamic| {
-        h.camera
-            .as_ref()
-            .and_then(|c| c.no_chao(n(&altura)))
+        h.raio_do_mouse()
+            .and_then(|r| no_plano(r, Vec3::Y, n(&altura)))
             .map_or(Dynamic::UNIT, mapa_do_ponto)
     });
     registrar!("mouse_2d", |h| {
-        h.camera
-            .as_ref()
-            .and_then(|c| c.no_plano_xy(0.0))
+        h.raio_do_mouse()
+            .and_then(|r| no_plano(r, Vec3::Z, 0.0))
             .map_or(Dynamic::UNIT, mapa_do_ponto)
     });
     registrar!("mouse_2d", |h, z: Dynamic| {
-        h.camera
-            .as_ref()
-            .and_then(|c| c.no_plano_xy(n(&z)))
+        h.raio_do_mouse()
+            .and_then(|r| no_plano(r, Vec3::Z, n(&z)))
             .map_or(Dynamic::UNIT, mapa_do_ponto)
     });
     registrar!("bloco_em", |h, nome: &str, x: Dynamic, y: Dynamic| {

@@ -446,8 +446,14 @@ impl Entrada {
         for &(nome, _) in BOTOES {
             mouse.insert(nome.trim_start_matches("mouse_").into(), false.into());
         }
+        // A vista de quem joga não é conhecida aqui.
+        let mut vista = Map::new();
+        for chave in ["largura", "altura"] {
+            vista.insert(chave.into(), Dynamic::from_float(0.0));
+        }
         let mut mapa = Map::new();
         for (chave, m) in [
+            ("vista", vista),
             ("acao", acao),
             ("apertou_acao", apertou),
             ("soltou_acao", soltou),
@@ -677,28 +683,30 @@ impl CameraDaVista {
     pub fn raio_do_mouse(&self) -> Option<Ray3d> {
         self.mouse.and_then(|pos| self.raio_em(pos))
     }
+}
 
-    /// Ponto onde o raio do mouse cruza o plano horizontal `y = altura`.
-    pub fn no_chao(&self, altura: f32) -> Option<Vec3> {
-        if !altura.is_finite() {
-            return None;
-        }
-        let raio = self.raio_do_mouse()?;
-        let t = raio.intersect_plane(Vec3::Y * altura, InfinitePlane3d::new(Vec3::Y))?;
-        let ponto = raio.get_point(t);
-        ponto.is_finite().then_some(ponto)
+/// Ponto onde o raio cruza o plano de normal `eixo` à distância `altura` da origem:
+/// `Vec3::Y` é o chão e `Vec3::Z`, o plano frontal dos jogos 2D.
+pub fn no_plano(raio: Ray3d, eixo: Vec3, altura: f32) -> Option<Vec3> {
+    if !altura.is_finite() {
+        return None;
     }
+    let t = raio.intersect_plane(eixo * altura, InfinitePlane3d::new(eixo))?;
+    let ponto = raio.get_point(t);
+    ponto.is_finite().then_some(ponto)
+}
 
-    /// Ponto onde o raio do mouse cruza o plano frontal `z = profundidade` (jogos 2D).
-    pub fn no_plano_xy(&self, profundidade: f32) -> Option<Vec3> {
-        if !profundidade.is_finite() {
-            return None;
-        }
-        let raio = self.raio_do_mouse()?;
-        let t = raio.intersect_plane(Vec3::Z * profundidade, InfinitePlane3d::new(Vec3::Z))?;
-        let ponto = raio.get_point(t);
-        ponto.is_finite().then_some(ponto)
-    }
+/// O raio do mouse como vai pela rede.
+pub fn mira_para_rede(raio: Ray3d) -> [f32; 6] {
+    let (o, d) = (raio.origin, *raio.direction);
+    [o.x, o.y, o.z, d.x, d.y, d.z]
+}
+
+/// O que chegou de outra máquina; números que não formam um raio são recusados.
+pub fn mira_da_rede([ox, oy, oz, dx, dy, dz]: [f32; 6]) -> Option<Ray3d> {
+    let origin = Vec3::new(ox, oy, oz);
+    let direction = Dir3::new(Vec3::new(dx, dy, dz)).ok()?;
+    origin.is_finite().then_some(Ray3d { origin, direction })
 }
 
 /// `raio(x, y, z, dx, dy, dz, alcance)`: o mais perto, ou `()`. Ignora o que

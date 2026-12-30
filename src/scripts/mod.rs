@@ -27,7 +27,7 @@ use api::{
 };
 pub use entrada::{
     Alvo, CameraDaVista, Comandos, DoObjeto, Entrada, Espera, GLOBAL, Globais, Interacao, Pedido,
-    mapa_das_opcoes,
+    mapa_das_opcoes, mira_da_rede, mira_para_rede,
 };
 use entrada::{AlvosDoRaio, lancar_raio, registrar_globais, registrar_mapa_leitura};
 
@@ -72,6 +72,26 @@ pub(super) struct Anfitriao {
     pub(super) rede: rede::VistaDaRede,
     /// A câmera da cena neste quadro, para `mouse_no_chao()`, `mouse_2d()`, `raio_do_mouse()` e `raio_da_tela()`.
     pub(super) camera: Option<CameraDaVista>,
+    /// Num objeto controlado por outra máquina, o raio do mouse dela (`Some(None)`
+    /// se ela não aponta para nada). Vale no lugar da câmera daqui.
+    pub(super) mira_de_fora: Option<Option<Ray3d>>,
+}
+
+impl Anfitriao {
+    /// O raio do mouse de quem controla o objeto em execução.
+    pub(super) fn raio_do_mouse(&self) -> Option<Ray3d> {
+        match self.mira_de_fora {
+            Some(mira) => mira,
+            None => self.camera.as_ref()?.raio_do_mouse(),
+        }
+    }
+}
+
+/// Os comandos de quem controla um objeto de outra máquina.
+pub struct DeFora {
+    /// O que troca no `jogo` do objeto.
+    pub jogo: Map,
+    pub mira: Option<Ray3d>,
 }
 
 /// AST compilado e índice de funções `(nome, aridade)` compartilhados por `Arc`.
@@ -133,7 +153,7 @@ pub struct Scripts {
     /// No cliente, os objetos sincronizados: o valor diz se o `mover` roda.
     pub restritos: HashMap<Entity, bool>,
     /// O `jogo` de quem é controlado por outra máquina (ou por um bot).
-    pub de_fora: HashMap<Entity, Map>,
+    pub de_fora: HashMap<Entity, DeFora>,
 }
 
 /// O que roda num objeto sincronizado de quem não tem autoridade.
@@ -435,6 +455,7 @@ impl Scripts {
     /// Diz às funções registradas quem vai rodar.
     fn entrar(&self, nome: &str, objeto: Entity, arquivo: &str) {
         if let Ok(mut h) = self.anfitriao.write() {
+            h.mira_de_fora = self.de_fora.get(&objeto).map(|d| d.mira);
             h.nome = nome.to_string();
             h.objeto = Some(objeto);
             h.arquivo = arquivo.to_string();
@@ -784,7 +805,7 @@ impl Scripts {
             match self.de_fora.get(&dono.objeto) {
                 Some(troca) => {
                     let mut mapa = jogo.cast::<Map>();
-                    mapa.extend(troca.iter().map(|(k, v)| (k.clone(), v.clone())));
+                    mapa.extend(troca.jogo.iter().map(|(k, v)| (k.clone(), v.clone())));
                     mapa.into()
                 }
                 None => jogo,

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::valor::Valor;
 
 /// Muda quando uma mensagem muda: versões diferentes não conversam.
-pub const PROTOCOLO: u16 = 1;
+pub const PROTOCOLO: u16 = 2;
 
 /// O maior pacote que um cliente pode mandar.
 pub const MAXIMO_DO_CLIENTE: usize = 16 * 1024;
@@ -28,6 +28,9 @@ pub struct EntradaDoPasso {
     pub valores: Vec<u8>,
     /// Movimento do mouse no passo.
     pub mouse: (f32, f32),
+    /// O raio do mouse pela câmera de quem joga (origem e direção), para quem
+    /// manda mirar onde o jogador aponta. `None` sem o cursor na vista.
+    pub mira: Option<[f32; 6]>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use bevy::{prelude::*, time::TimeUpdateStrategy};
+use bevy::{prelude::*, time::TimeUpdateStrategy, window::PrimaryWindow};
 use chronos_rede::{
     Ponta,
     cliente::Cliente,
@@ -75,6 +75,9 @@ const HEROI: &str = r#"
 fn ao_iniciar(obj) { obj.passos = 0; obj }
 fn mover(obj, dt, jogo) {
     if jogo.acao.direita { obj.x += 4.0 * dt; obj.passos += 1; }
+    let ponto = mouse_no_chao();
+    obj.mira_x = if ponto != () { ponto.x } else { -99.0 };
+    obj.mira_z = if ponto != () { ponto.z } else { -99.0 };
     obj
 }
 "#;
@@ -352,6 +355,51 @@ fn a_predicao_move_na_hora_e_concorda_com_o_anfitriao() {
     );
     assert!(valor(&mut m.anfitriao, "Heroi", "passos") > 40);
     assert!(valor(&mut m.clientes[0], "Heroi", "passos") > 40);
+}
+
+/// Uma câmera com tela de mentira, olhando para baixo, e o cursor no meio dela.
+fn apontar(app: &mut App, x: f32, z: f32) {
+    use bevy::camera::RenderTargetInfo;
+    let mut projecao = Projection::Perspective(PerspectiveProjection::default());
+    projecao.update(800.0, 600.0);
+    let mut camera = Camera::default();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: UVec2::new(800, 600),
+        scale_factor: 1.0,
+    });
+    camera.computed.clip_from_view = projecao.get_clip_from_view();
+    let entidade = por_nome(app, "Camera").unwrap();
+    app.world_mut().entity_mut(entidade).insert((
+        camera,
+        Transform::from_xyz(x, 10.0, z).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
+    ));
+    // Uma janela de mentira, para o cursor seguir o caminho de um jogo de verdade.
+    let mut janela = Window::default();
+    janela.set_cursor_position(Some(Vec2::new(400.0, 300.0)));
+    app.world_mut().spawn((janela, PrimaryWindow));
+    app.world_mut().resource_mut::<Jogo>().mouse_livre = true;
+}
+
+#[test]
+fn a_mira_do_mouse_e_a_de_quem_controla_o_objeto() {
+    let mut m = Mesa::nova("mira");
+    m.entrar(Condicao::default());
+    m.rodar(60);
+    let mira = |app: &mut App, eixo: &str| {
+        let e = por_nome(app, "Heroi").unwrap();
+        app.world().resource::<Mundo>().estados[&e].variaveis[eixo]
+            .as_float()
+            .unwrap()
+    };
+    // O anfitrião aponta para um lado e o dono do herói, para outro.
+    apontar(&mut m.anfitriao, -5.0, 5.0);
+    apontar(&mut m.clientes[0], 2.0, -3.0);
+    m.rodar(30);
+    for app in [&mut m.anfitriao, &mut m.clientes[0]] {
+        assert!((mira(app, "mira_x") - 2.0).abs() < 0.01, "{}", console(app));
+        assert!((mira(app, "mira_z") + 3.0).abs() < 0.01, "{}", console(app));
+    }
+    sem_erros(&m.anfitriao);
 }
 
 #[test]

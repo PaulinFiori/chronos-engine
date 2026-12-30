@@ -111,3 +111,55 @@ fn alvo_que_nao_existe_vira_aviso_e_o_formato_antigo_continua_lendo() {
     assert!(!texto.contains("funcao"));
     assert_eq!(ron::from_str::<Ligacao>(&texto).unwrap(), nova);
 }
+
+#[test]
+fn aplicar_cor_so_marca_o_material_quando_troca() {
+    let mut app = App::new();
+    app.init_resource::<Jogo>()
+        .init_resource::<Mundo>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, aplicar_cor);
+    let material = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let objeto = app
+        .world_mut()
+        .spawn((NaCena(0), MeshMaterial3d(material.clone())))
+        .id();
+    let mudou = |app: &App| {
+        app.world()
+            .entity(objeto)
+            .get_ref::<MeshMaterial3d<StandardMaterial>>()
+            .unwrap()
+            .last_changed()
+    };
+    app.update();
+    let antes = mudou(&app);
+    app.update();
+    app.update();
+    assert_eq!(mudou(&app), antes, "sem cor pedida, nada muda");
+
+    app.world_mut()
+        .resource_mut::<Jogo>()
+        .iniciar(Default::default());
+    let cor: rhai::Array = vec![255_i64.into(), 0_i64.into(), 0_i64.into()];
+    app.world_mut()
+        .resource_mut::<Mundo>()
+        .estados
+        .entry(objeto)
+        .or_default()
+        .variaveis
+        .insert("cor".into(), cor.into());
+    app.update();
+    let pintado = mudou(&app);
+    assert_ne!(pintado, antes);
+    let novo = app
+        .world()
+        .entity(objeto)
+        .get::<MeshMaterial3d<StandardMaterial>>()
+        .unwrap();
+    assert_ne!(novo.0, material);
+    app.update();
+    assert_eq!(mudou(&app), pintado, "a mesma cor não marca de novo");
+}

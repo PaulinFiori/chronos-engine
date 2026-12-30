@@ -468,13 +468,13 @@ pub fn aplicar_cor(
         return;
     };
     for (entidade, mut material, mut do_modelo, pintado) in &mut objetos {
-        let handle = if let Some(mat) = material.as_deref_mut() {
-            &mut mat.0
-        } else if let Some(crate::cena::MaterialDoModelo::Padrao(h)) = do_modelo.as_deref_mut() {
-            h
-        } else {
-            continue;
+        // Só lê aqui: pegar o componente como `&mut` o marcaria como mudado a cada quadro.
+        let atual = match (&material, do_modelo.as_deref()) {
+            (Some(material), _) => material.0.clone(),
+            (None, Some(crate::cena::MaterialDoModelo::Padrao(h))) => h.clone(),
+            _ => continue,
         };
+        let mut trocar = None;
         let pedida = mundo
             .estados
             .get(&entidade)
@@ -485,14 +485,14 @@ pub fn aplicar_cor(
             .map(|c| [0, 1, 2].map(|i| c[i].as_int().unwrap_or(0).clamp(0, 255) as u8));
         match (pedida, pintado) {
             (Some(cor), pintado) if pintado.is_none_or(|p| p.cor != cor) => {
-                let original = pintado.map_or_else(|| handle.clone(), |p| p.original.clone());
+                let original = pintado.map_or_else(|| atual.clone(), |p| p.original.clone());
                 let Some(mut novo) = materiais.get(&original).cloned() else {
                     continue;
                 };
                 novo.base_color = Color::srgb_u8(cor[0], cor[1], cor[2]);
                 if pintado.is_none() {
-                    *handle = materiais.add(novo);
-                } else if let Some(mut dele) = materiais.get_mut(&*handle) {
+                    trocar = Some(materiais.add(novo));
+                } else if let Some(mut dele) = materiais.get_mut(&atual) {
                     *dele = novo;
                 }
                 commands
@@ -500,10 +500,18 @@ pub fn aplicar_cor(
                     .insert(CorDoPlay { original, cor });
             }
             (None, Some(pintado)) => {
-                *handle = pintado.original.clone();
+                trocar = Some(pintado.original.clone());
                 commands.entity(entidade).remove::<CorDoPlay>();
             }
             _ => {}
+        }
+        if let Some(novo) = trocar {
+            if let Some(material) = &mut material {
+                material.0 = novo;
+            } else if let Some(crate::cena::MaterialDoModelo::Padrao(h)) = do_modelo.as_deref_mut()
+            {
+                *h = novo;
+            }
         }
     }
 }

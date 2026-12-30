@@ -32,8 +32,9 @@ cargo fmt --all                 # antes de terminar
 ```
 
 Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
-`--conferir` (valida `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas
-e sintaxe dos scripts sem abrir janela; sai com 0 ou código de erro),
+`--conferir` (valida `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas,
+terrenos, vegetação, mapas, os arquivos que eles citam e a sintaxe dos scripts
+sem abrir janela; sai com 0 ou código de erro),
 `--novo-projeto <pasta> [--nome X] [--2d | --projeto-modelo <chave>]
 [--versionamento nenhum|git|plastic]`, `--projetos-modelo` (lista os modelos, usada
 pelo Hub) e `--instalar <pasta>` (copia o próprio
@@ -1350,6 +1351,10 @@ Numa partida em rede, sorteie só com `tem_autoridade()`.
 O anfitrião (ou o servidor dedicado) manda em tudo; quem entra envia os
 comandos e recebe o resultado. Sem sessão, a máquina é o jogador 1 e tem a
 autoridade, então o mesmo script roda sozinho ou em rede.
+
+Num objeto controlado por outra máquina, `mouse_no_chao()`, `mouse_2d()` e
+`raio_do_mouse()` usam o mouse e a câmera de quem o controla. Lá,
+`raio_da_tela()` devolve `()` e `jogo.vista` vale 0: a tela dele não é conhecida.
 
 ```rhai
 hospedar();                                    // ou um mapa de opções:

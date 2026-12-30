@@ -32,7 +32,7 @@ use crate::{
     salvar::{self, Dado, ObjetoSalvo},
     scripts::{
         CameraDaVista, Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Interacao, Pedido,
-        Scripts, mapa_das_opcoes, para_dynamic, rede::mapa_da_rede,
+        Scripts, mapa_das_opcoes, mira_para_rede, para_dynamic, rede::mapa_da_rede,
     },
     trechos::Trechos,
     vibracao::{self, Vibracoes},
@@ -639,9 +639,12 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     entrada.com_fps(desempenho.as_deref().map_or(0.0, |d| d.fps));
     entrada.com_vista(tamanho_vista_real);
     entrada.com_rede(scripts.rede(|r| mapa_da_rede(r)));
-    scripts.definir_camera(controles.camera_da_vista(mouse_para_mira));
+    let camera = controles.camera_da_vista(mouse_para_mira);
+    let mira = camera.as_ref().and_then(CameraDaVista::raio_do_mouse);
+    scripts.definir_camera(camera);
     let nomes_das_acoes: Vec<String> = comandos.acoes.iter().map(|a| a.nome.clone()).collect();
     rede.local = entrada.resumo_das_acoes(&nomes_das_acoes);
+    rede.local.mira = mira.map(mira_para_rede);
     controles.entradas.consumir();
     // O jogador de cada objeto que emite, para o `ao_apertar` ser só do dele.
     let jogador_do_nome: HashMap<String, u8> = ordem

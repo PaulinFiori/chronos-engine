@@ -276,9 +276,7 @@ impl Progresso {
                 Err(e) => erro = Some(e),
             }
         }
-        if let Err(e) = self.usar(1) {
-            return Err(e);
-        }
+        self.usar(1)?;
         match erro {
             Some(e) => Err(e),
             None => Ok(()),

@@ -31,7 +31,7 @@ use crate::{
     jogo::{FimDoPasso, Jogo, Passo, PassoDoJogo},
     projeto::Projeto,
     scripts::{
-        Entrada, Pedido, Scripts,
+        DeFora, Entrada, Pedido, Scripts, mira_da_rede,
         rede::{Hospedagem, Para, PedidoDeRede, VistaDaRede, para_dinamico},
     },
 };
@@ -588,9 +588,13 @@ fn preparar_objetos(rede: &Rede, a: &mut Ambiente) {
             Sessao::Nenhuma => {}
             Sessao::Anfitriao(h) => {
                 if let Some(entrada) = h.entrada_de(no.dono) {
-                    a.scripts
-                        .de_fora
-                        .insert(entidade, Entrada::mapa_remoto(&acoes, &entrada));
+                    a.scripts.de_fora.insert(
+                        entidade,
+                        DeFora {
+                            jogo: Entrada::mapa_remoto(&acoes, &entrada),
+                            mira: entrada.mira.and_then(mira_da_rede),
+                        },
+                    );
                 }
                 if no.so_com_jogador {
                     let presente = ocupadas.contains(&no.dono);

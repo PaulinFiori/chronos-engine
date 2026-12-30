@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.12.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.12.1 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -25,6 +25,15 @@ preciso baixá-los à mão.
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
 
+## Novidades da 0.12.1
+
+- Desempenho: os materiais deixaram de ser marcados como alterados a cada
+  quadro, um problema da 0.12.0.
+- Em rede, a mira no mouse de um objeto passa a ser a de quem o controla. O
+  protocolo mudou: todos na partida precisam do mesmo build.
+- `--conferir` acusa os arquivos citados que faltam (imagens, sons, ícone,
+  prefabs e cenas de eventos…) e confere terrenos, vegetação e mapas.
+
 ## Novidades da 0.12.0
 
 - Mira no mouse para scripts (`mouse_no_chao`, `mouse_2d`, `raio_do_mouse`,
@@ -38,8 +47,8 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - Limite configurável de operações dos scripts (`limite_de_operacoes` em
   `Configurações do projeto` e MCP).
 - Nova flag `--conferir` para validar `projeto.ron`, cenas, prefabs, materiais,
-  shaders e scripts sem abrir janela, e remoção do erro falso de `ClearColor` no
-  `--servidor`.
+  shaders e scripts sem abrir janela, e remoção do erro falso de `ClearColor`
+  no `--servidor`.
 
 ## O que tem
 
@@ -68,8 +77,8 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   `jogo.vista`), dados globais compartilhados entre salvamentos (`global.ron`) e
   teto de operações configurável.
 - **Validação por linha de comando** (`--conferir [--projeto <pasta>]`): confere
-  `projeto.ron`, cenas, prefabs, materiais, shaders e sintaxe de todos os scripts
-  sem abrir janela.
+  `projeto.ron`, cenas, prefabs, materiais, shaders, terrenos, vegetação, mapas,
+  os arquivos que eles citam e a sintaxe de todos os scripts sem abrir janela.
 - **Editor de scripts** com autocompletar, pontos de parada, busca em todos os
   arquivos, dobra de blocos e ajuda com F1.
 - **Física** (avian3d): corpos, colisores, gatilhos, juntas, Character

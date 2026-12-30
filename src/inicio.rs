@@ -153,8 +153,8 @@ impl RelatorioDeConferencia {
     pub fn imprimir(&self) {
         if self.erros.is_empty() {
             println!(
-                "Projeto conferido sem erros ({} cena(s), {} prefab(s), {} material(is), {} shader(s), {} script(s)).",
-                self.cenas, self.prefabs, self.materiais, self.shaders, self.scripts
+                "Projeto conferido sem erros ({} cena(s), {} prefab(s), {} material(is), {} shader(s), {} script(s), {} idioma(s)).",
+                self.cenas, self.prefabs, self.materiais, self.shaders, self.scripts, self.idiomas
             );
         } else {
             for erro in &self.erros {
@@ -187,16 +187,29 @@ fn listar_com_extensao(base: &Path, extensao: &str) -> Vec<PathBuf> {
     saida
 }
 
-/// Confere `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas e sintaxe de todos os scripts.
+/// Anota o arquivo citado que não existe; vazio é "nenhum".
+fn citado(raiz: &Path, origem: &str, rotulo: &str, arquivo: &str, erros: &mut Vec<String>) {
+    if !arquivo.is_empty() && !raiz.join(arquivo).is_file() {
+        erros.push(format!("{origem}: {rotulo} não encontrado: {arquivo}"));
+    }
+}
+
+/// Confere `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas, dados de terreno,
+/// vegetação e mapas, os arquivos que eles citam e a sintaxe de todos os scripts.
 pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConferencia {
     use crate::{
+        acoes::AcaoPronta,
         cena::{self, Objeto, Tipo},
         config::{
             ARQUIVO_DO_PROJETO, ConfigDoProjeto, LIMITE_DE_OPERACOES_MAX, LIMITE_DE_OPERACOES_MIN,
         },
+        guardados::Dados,
         idioma::Idioma,
+        mapa::MapaDeBlocos,
         projeto::Material,
-        visual::shader,
+        terreno::Relevo,
+        vegetacao::Plantio,
+        visual::{Fundo, shader},
     };
 
     let mut rel = RelatorioDeConferencia::default();
@@ -204,7 +217,7 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
 
     // 1. projeto.ron
     let caminho_config = raiz.join(ARQUIVO_DO_PROJETO);
-    let config = if caminho_config.exists() {
+    if caminho_config.exists() {
         match ConfigDoProjeto::tentar_ler(projeto) {
             Ok(c) => {
                 if c.nome.trim().is_empty() {
@@ -225,6 +238,14 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                         c.cena_inicial
                     ));
                 }
+                citado(raiz, ARQUIVO_DO_PROJETO, "ícone", &c.icone, &mut rel.erros);
+                citado(
+                    raiz,
+                    ARQUIVO_DO_PROJETO,
+                    "imagem de carregamento",
+                    &c.carregamento.imagem,
+                    &mut rel.erros,
+                );
                 for script in &c.scripts_globais {
                     if !raiz.join(script).is_file() {
                         rel.erros.push(format!(
@@ -240,12 +261,8 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                         ));
                     }
                 }
-                Some(c)
             }
-            Err(erro) => {
-                rel.erros.push(format!("{ARQUIVO_DO_PROJETO}: {erro}"));
-                None
-            }
+            Err(erro) => rel.erros.push(format!("{ARQUIVO_DO_PROJETO}: {erro}")),
         }
     } else {
         let padrao = ConfigDoProjeto::default();
@@ -255,9 +272,7 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                 padrao.cena_inicial
             ));
         }
-        Some(padrao)
-    };
-    let _ = config;
+    }
 
     let conferir_refs = |origem: &str, objetos: &[Objeto], erros: &mut Vec<String>| {
         for obj in objetos {
@@ -276,6 +291,37 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                         obj.nome
                     ));
                 }
+            }
+            let origem_do_objeto = format!("{origem} ({})", obj.nome);
+            let mut tambem = |rotulo: &str, arquivo: &str| {
+                citado(raiz, &origem_do_objeto, rotulo, arquivo, erros);
+            };
+            if let Some(audio) = &obj.audio {
+                tambem("som", &audio.arquivo);
+            }
+            for emissor in obj.particulas.iter().flat_map(|p| p.emissores()) {
+                if let Some(textura) = &emissor.textura {
+                    tambem("textura de partícula", textura);
+                }
+            }
+            if let Some(Fundo::Imagem(imagem)) = obj
+                .visual
+                .iter()
+                .filter_map(|v| v.ceu.as_ref())
+                .map(|c| &c.fundo)
+                .next()
+            {
+                tambem("imagem do céu", imagem);
+            }
+            for ligacao in obj.logica.iter().flat_map(|l| &l.eventos) {
+                match &ligacao.acao {
+                    Some(AcaoPronta::Criar(prefab)) => tambem("prefab do evento", prefab),
+                    Some(AcaoPronta::TrocarCena(cena)) => tambem("cena do evento", cena),
+                    _ => {}
+                }
+            }
+            if let Tipo::Sprite { arquivo, .. } | Tipo::Imagem { arquivo, .. } = &obj.tipo {
+                tambem("imagem", arquivo);
             }
             match &obj.tipo {
                 Tipo::Modelo { arquivo } if !arquivo.is_empty() => {
@@ -365,6 +411,38 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                     }
                 }
             }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    // Terrenos, vegetação e mapas de blocos, com o que cada um cita.
+    for caminho in listar_com_extensao(&raiz.join("terrenos"), "ron") {
+        let nome = projeto.relativo(&caminho);
+        match Relevo::ler(&caminho) {
+            Ok(relevo) => {
+                for camada in &relevo.camadas {
+                    citado(raiz, &nome, "textura", &camada.textura, &mut rel.erros);
+                }
+            }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+    for caminho in listar_com_extensao(&raiz.join("vegetacao"), "ron") {
+        let nome = projeto.relativo(&caminho);
+        match Plantio::ler(&caminho) {
+            Ok(plantio) => {
+                for especie in &plantio.especies {
+                    citado(raiz, &nome, "modelo", &especie.modelo, &mut rel.erros);
+                    citado(raiz, &nome, "material", &especie.material, &mut rel.erros);
+                }
+            }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+    for caminho in listar_com_extensao(&raiz.join("mapas"), "ron") {
+        let nome = projeto.relativo(&caminho);
+        match MapaDeBlocos::ler(&caminho) {
+            Ok(mapa) => citado(raiz, &nome, "folha de blocos", &mapa.imagem, &mut rel.erros),
             Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
         }
     }
@@ -586,6 +664,58 @@ mod testes {
         assert!(junto.contains("shaders/ruim.wgsl"), "{junto}");
         assert!(junto.contains("scripts/ruim.rhai"), "{junto}");
 
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn conferir_projeto_acusa_arquivos_citados_que_faltam() {
+        let base =
+            std::env::temp_dir().join(format!("chronos-conferir-citados-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        crate::projeto::criar_projeto(&base, Some("Teste"), false, None).unwrap();
+        let raiz = base.join("assets");
+        let gravar = |arquivo: &str, texto: &str| {
+            let caminho = raiz.join(arquivo);
+            fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+            fs::write(caminho, texto).unwrap();
+        };
+        gravar(
+            "projeto.ron",
+            "(nome: \"X\", icone: \"imagens/icone.png\", carregamento: (imagem: \"imagens/espera.png\"))",
+        );
+        gravar(
+            "cenas/principal.ron",
+            r#"(objetos: [
+                (nome: "Camera", tipo: Camera,
+                 visual: Some((ceu: Some((fundo: Imagem("imagens/ceu.png")))))),
+                (nome: "Heroi", tipo: Sprite(arquivo: "imagens/heroi.png"),
+                 audio: Some((arquivo: "audios/passo.ogg")),
+                 particulas: Some((textura: Some("imagens/faisca.png"))),
+                 logica: Some((eventos: [
+                    (evento: "ao_iniciar", acao: Some(Criar("prefabs/bala.ron"))),
+                    (evento: "ao_iniciar", acao: Some(TrocarCena("cenas/fim.ron"))),
+                 ]))),
+            ])"#,
+        );
+        gravar(
+            "mapas/fase.ron",
+            "(largura: 1, altura: 1, imagem: \"imagens/blocos.png\", blocos: [0])",
+        );
+        let projeto = crate::projeto::Projeto { raiz: raiz.clone() };
+        let junto = conferir_projeto(&projeto).erros.join("\n");
+        for faltando in [
+            "imagens/icone.png",
+            "imagens/espera.png",
+            "imagens/ceu.png",
+            "imagens/heroi.png",
+            "audios/passo.ogg",
+            "imagens/faisca.png",
+            "prefabs/bala.ron",
+            "cenas/fim.ron",
+            "imagens/blocos.png",
+        ] {
+            assert!(junto.contains(faltando), "faltou {faltando}:\n{junto}");
+        }
         fs::remove_dir_all(base).unwrap();
     }
 
