@@ -222,6 +222,19 @@ pub(super) fn configuracoes(
                                             "0 desliga. O que brilha é o que passa do branco, como partículas com Brilho alto",
                                         );
                                     ui.end_row();
+                                    ui.label("Limite de operações (scripts)");
+                                    ui.add(
+                                        egui::DragValue::new(&mut c.limite_de_operacoes)
+                                            .speed(5_000)
+                                            .range(
+                                                crate::config::LIMITE_DE_OPERACOES_MIN
+                                                    ..=crate::config::LIMITE_DE_OPERACOES_MAX,
+                                            ),
+                                    )
+                                    .on_hover_text(
+                                        "Máximo de operações Rhai por chamada de script (protege contra laço infinito; padrão 100000)",
+                                    );
+                                    ui.end_row();
                                 });
                         });
                         ui.add_space(8.0);

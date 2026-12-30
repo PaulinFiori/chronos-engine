@@ -255,3 +255,187 @@ fn salvar_como_troca_o_arquivo_e_grava_os_tipos_novos() {
     std::fs::remove_file(caminho).unwrap();
     std::fs::remove_file(outro).unwrap();
 }
+
+#[test]
+fn modelo_usa_material_e_shader_do_projeto_recarrega_e_restaura_original() {
+    use crate::visual::shader::{ComShader, Shaders};
+
+    let raiz = std::env::temp_dir().join(format!("chronos-mat-modelo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raiz);
+    std::fs::create_dir_all(raiz.join("cenas")).unwrap();
+    std::fs::create_dir_all(raiz.join("materiais")).unwrap();
+    std::fs::create_dir_all(raiz.join("shaders")).unwrap();
+    let cena_path = raiz.join("cenas/principal.ron");
+    std::fs::write(&cena_path, "(objetos: [(nome: \"Camera\", tipo: Camera)])").unwrap();
+    let mat_path = raiz.join("materiais/heroi.ron");
+    std::fs::write(
+        &mat_path,
+        "(cor: (255, 0, 0), metalico: 0.2, rugosidade: 0.4)",
+    )
+    .unwrap();
+    let shader_path = raiz.join("shaders/brilho.wgsl");
+    std::fs::write(&shader_path, crate::projeto::SHADER_NOVO).unwrap();
+
+    let mut app = App::new();
+    app.insert_resource(Projeto { raiz: raiz.clone() })
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<bevy::shader::Shader>>()
+        .init_resource::<Assets<ComShader>>()
+        .init_resource::<crate::visual::Texturas>()
+        .init_resource::<Shaders>()
+        .add_plugins(CenaPlugin);
+    app.world_mut().resource_mut::<ArquivoDaCena>().caminho = cena_path;
+    app.update();
+
+    let mat_original = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::from_color(Color::srgb_u8(10, 20, 30)));
+    let malha = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::default());
+    let mat_filho_cena = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::from_color(Color::srgb_u8(0, 255, 0)));
+
+    // Simula a hierarquia de um glTF (raiz -> nó intermediário -> malha filha)
+    // e também um objeto da cena (com NaCena) para garantir que ele não seja alterado.
+    let modelo = app
+        .world_mut()
+        .spawn((
+            NaCena(10),
+            Name::new("Heroi"),
+            Transform::default(),
+            Tipo::Modelo {
+                arquivo: "modelos/heroi.glb".into(),
+            },
+        ))
+        .id();
+    let no_interno = app.world_mut().spawn(Transform::default()).id();
+    let parte_gltf = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            Mesh3d(malha.clone()),
+            MeshMaterial3d(mat_original.clone()),
+        ))
+        .id();
+    let objeto_filho_cena = app
+        .world_mut()
+        .spawn((
+            NaCena(11),
+            Name::new("Espada"),
+            Transform::default(),
+            Mesh3d(malha),
+            MeshMaterial3d(mat_filho_cena.clone()),
+        ))
+        .id();
+    app.world_mut()
+        .entity_mut(modelo)
+        .add_children(&[no_interno, objeto_filho_cena]);
+    app.world_mut()
+        .entity_mut(no_interno)
+        .add_children(&[parte_gltf]);
+
+    // 1. Sem UsaMaterial: mantém o material original do glTF.
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<MeshMaterial3d<StandardMaterial>>(parte_gltf)
+            .unwrap()
+            .0,
+        mat_original
+    );
+
+    // 2. Com UsaMaterial PBR: sobrescreve a malha filha do glTF, mas não invade objeto NaCena.
+    app.world_mut()
+        .entity_mut(modelo)
+        .insert(UsaMaterial("materiais/heroi.ron".into()));
+    app.update();
+    let aplicado = app
+        .world()
+        .get::<MeshMaterial3d<StandardMaterial>>(parte_gltf)
+        .unwrap()
+        .0
+        .clone();
+    assert_ne!(aplicado, mat_original);
+    let cor = app
+        .world()
+        .resource::<Assets<StandardMaterial>>()
+        .get(&aplicado)
+        .unwrap()
+        .base_color
+        .to_srgba();
+    assert!((cor.red - 1.0).abs() < 1e-3 && cor.blue < 1e-3);
+    assert_eq!(
+        app.world()
+            .get::<MeshMaterial3d<StandardMaterial>>(objeto_filho_cena)
+            .unwrap()
+            .0,
+        mat_filho_cena
+    );
+
+    // 3. Hot-reload do material (altera cor e incrementa VersaoDosMateriais).
+    std::fs::write(
+        &mat_path,
+        "(cor: (0, 0, 255), metalico: 0.2, rugosidade: 0.4)",
+    )
+    .unwrap();
+    app.world_mut().resource_mut::<VersaoDosMateriais>().0 += 1;
+    app.update();
+    let recarregado = app
+        .world()
+        .get::<MeshMaterial3d<StandardMaterial>>(parte_gltf)
+        .unwrap()
+        .0
+        .clone();
+    let cor_nova = app
+        .world()
+        .resource::<Assets<StandardMaterial>>()
+        .get(&recarregado)
+        .unwrap()
+        .base_color
+        .to_srgba();
+    assert!(cor_nova.red < 1e-3 && (cor_nova.blue - 1.0).abs() < 1e-3);
+
+    // 4. Material com shader .wgsl: troca para MeshMaterial3d<ComShader>.
+    std::fs::write(
+        &mat_path,
+        "(cor: (255, 255, 255), metalico: 0.0, rugosidade: 0.5, shader: \"shaders/brilho.wgsl\")",
+    )
+    .unwrap();
+    app.world_mut().resource_mut::<VersaoDosMateriais>().0 += 1;
+    app.update();
+    assert!(
+        app.world()
+            .get::<MeshMaterial3d<ComShader>>(parte_gltf)
+            .is_some()
+    );
+    assert!(
+        app.world()
+            .get::<MeshMaterial3d<StandardMaterial>>(parte_gltf)
+            .is_none()
+    );
+
+    // 5. Removendo UsaMaterial: restaura exatamente o material original do glTF.
+    app.world_mut().entity_mut(modelo).remove::<UsaMaterial>();
+    app.update();
+    assert!(
+        app.world()
+            .get::<MeshMaterial3d<ComShader>>(parte_gltf)
+            .is_none()
+    );
+    assert_eq!(
+        app.world()
+            .get::<MeshMaterial3d<StandardMaterial>>(parte_gltf)
+            .unwrap()
+            .0,
+        mat_original
+    );
+
+    std::fs::remove_dir_all(raiz).unwrap();
+}

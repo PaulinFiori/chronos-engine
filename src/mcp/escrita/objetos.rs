@@ -401,8 +401,8 @@ impl Pedidos {
     fn ler(argumentos: &Argumentos, projeto: &Projeto, alvo: &Alvo) -> Result<Self, String> {
         let material = componente::<String>(argumentos, "material")?;
         if let Some(Some(arquivo)) = &material {
-            if !alvo.tipo.tem_malha() {
-                return Err("só Plano, Capsula, Caixa e Esfera usam material".into());
+            if !alvo.tipo.aceita_material() {
+                return Err("só Plano, Capsula, Caixa, Esfera e Modelo usam material".into());
             }
             existente(projeto, arquivo, Item::Material)?;
         }

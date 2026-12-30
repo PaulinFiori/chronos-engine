@@ -94,7 +94,7 @@ pub fn lista() -> Vec<Value> {
     // Os componentes são os mesmos ao criar e ao mudar.
     let com_componentes = |mut propriedades: Value| {
         let componentes = json!({
-            "material": ou_nulo("string", "arquivo de material, em formas."),
+            "material": ou_nulo("string", "arquivo de material, em formas e modelos (sobrescreve os materiais do glTF)."),
             "scripts": ou_nulo("array", "lista de scripts, em ordem."),
             "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca. Um jogador: {\"personagem\": {}}. Um gatilho: {\"colisores\": [{\"forma\": {\"Caixa\": {\"tamanho\": [1,1,1]}}, \"gatilho\": true}]}."),
             "gerar_colisores": { "type": "string", "enum": formatos::nomes::<GerarColisor>(), "description": "num Modelo: tira os colisores da malha. Caixa em volta de tudo, CaixaPorParte, Malha exata (cenário), Convexo ou Partes convexas (corpo dinâmico). Os gatilhos ficam." },
@@ -330,6 +330,7 @@ pub fn lista() -> Vec<Value> {
                 "acoes": { "type": "array", "description": "o mapa de entrada inteiro: [{nome, entradas: [\"w\", \"controle_a\"]}]" },
                 "zona_morta": { "type": "number" },
                 "brilho_ao_redor": { "type": "number" },
+                "limite_de_operacoes": inteiro("máximo de operações Rhai por chamada de script (10000 a 5000000; padrão 100000)"),
                 "mixer": { "type": "object", "description": "volume de cada grupo de som, de 0 a 1: {musica, efeitos, voz}" },
                 "scripts_globais": { "type": "array", "items": { "type": "string" } },
                 "eventos": { "type": "array", "items": { "type": "string" } },

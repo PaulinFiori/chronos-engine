@@ -449,13 +449,14 @@ type MaterialObjeto<'w, 's> = Query<
     's,
     (
         Entity,
-        &'static mut MeshMaterial3d<StandardMaterial>,
+        Option<&'static mut MeshMaterial3d<StandardMaterial>>,
+        Option<&'static mut crate::cena::MaterialDoModelo>,
         Option<&'static CorDoPlay>,
     ),
     With<crate::cena::NaCena>,
 >;
 
-/// `obj.cor = [r, g, b]` e a cor das animações, nos objetos 3D.
+/// `obj.cor = [r, g, b]` e a cor das animações, nos objetos 3D e modelos com material.
 pub fn aplicar_cor(
     mut commands: Commands,
     jogo: Res<crate::jogo::Jogo>,
@@ -466,7 +467,14 @@ pub fn aplicar_cor(
     let Some(mut materiais) = materiais else {
         return;
     };
-    for (entidade, mut material, pintado) in &mut objetos {
+    for (entidade, mut material, mut do_modelo, pintado) in &mut objetos {
+        let handle = if let Some(mat) = material.as_deref_mut() {
+            &mut mat.0
+        } else if let Some(crate::cena::MaterialDoModelo::Padrao(h)) = do_modelo.as_deref_mut() {
+            h
+        } else {
+            continue;
+        };
         let pedida = mundo
             .estados
             .get(&entidade)
@@ -477,14 +485,14 @@ pub fn aplicar_cor(
             .map(|c| [0, 1, 2].map(|i| c[i].as_int().unwrap_or(0).clamp(0, 255) as u8));
         match (pedida, pintado) {
             (Some(cor), pintado) if pintado.is_none_or(|p| p.cor != cor) => {
-                let original = pintado.map_or_else(|| material.0.clone(), |p| p.original.clone());
+                let original = pintado.map_or_else(|| handle.clone(), |p| p.original.clone());
                 let Some(mut novo) = materiais.get(&original).cloned() else {
                     continue;
                 };
                 novo.base_color = Color::srgb_u8(cor[0], cor[1], cor[2]);
                 if pintado.is_none() {
-                    material.0 = materiais.add(novo);
-                } else if let Some(mut dele) = materiais.get_mut(&material.0) {
+                    *handle = materiais.add(novo);
+                } else if let Some(mut dele) = materiais.get_mut(&*handle) {
                     *dele = novo;
                 }
                 commands
@@ -492,7 +500,7 @@ pub fn aplicar_cor(
                     .insert(CorDoPlay { original, cor });
             }
             (None, Some(pintado)) => {
-                material.0 = pintado.original.clone();
+                *handle = pintado.original.clone();
                 commands.entity(entidade).remove::<CorDoPlay>();
             }
             _ => {}

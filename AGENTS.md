@@ -32,6 +32,8 @@ cargo fmt --all                 # antes de terminar
 ```
 
 Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
+`--conferir` (valida `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas
+e sintaxe dos scripts sem abrir janela; sai com 0 ou código de erro),
 `--novo-projeto <pasta> [--nome X] [--2d | --projeto-modelo <chave>]
 [--versionamento nenhum|git|plastic]`, `--projetos-modelo` (lista os modelos, usada
 pelo Hub) e `--instalar <pasta>` (copia o próprio
@@ -223,7 +225,7 @@ assets/mapas/*.ron        grade, paleta/folha e blocos de um Mapa de blocos 2D
 assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
 assets/modelos/           modelos `.glb`/`.gltf` (`.obj` é convertido para `.glb` ao importar)
 assets/projeto.ron        rede (porta, máximo, taxa, encontro…), nome, cena inicial, modo_2d, icone, orientacao_android, idioma_padrao,
-                          gravidade, janela, mapa de entrada, scripts globais, eventos declarados
+                          limite_de_operacoes, gravidade, janela, mapa de entrada, scripts globais, eventos declarados
                           e versão do editor
 build/                    saída do build (fora do Git)
 .gitignore, ignore.conf   ignorados do Git ou do Plastic (`/build` e `/.lixeira`)
@@ -579,13 +581,16 @@ terminar.
 
 ## Prefabs
 
-- Cada objeto de uma cópia tem `prefab: Some((arquivo, parte))`. A raiz é a
-  parte 0; os de dentro pertencem à raiz mais próxima acima. Não há prefab dentro
-  de prefab: ao criar, as ligações de dentro são trocadas.
+- Cada objeto de uma cópia tem `prefab: Some(DoPrefab { arquivo, parte, no_pai })`.
+  A raiz é a parte 0; os de dentro pertencem à raiz mais próxima acima.
+- Prefabs aninhados são suportados: quando uma raiz de prefab fica dentro de
+  outro prefab, `no_pai` guarda o número de parte dela no prefab pai. Ao criar ou
+  propagar, ciclos entre prefabs são detectados e impedidos (`src/editor/prefab.rs`).
 - Posição e giro da raiz são de cada cópia; nomes não contam como alteração.
 - Ao salvar, se uma cópia mudou desde o último salvamento e difere do arquivo, o
-  editor pergunta se as outras mudam. "Alterar todas" grava o prefab, mescla
-  campo a campo nas outras (o personalizado fica) e regrava as outras cenas.
+  editor pergunta se as outras mudam. "Alterar todas" propaga primeiro os prefabs
+  mais internos, grava o prefab, mescla campo a campo nas outras cópias (o
+  personalizado fica) e regrava as outras cenas e prefabs que o contêm.
 
 ## Interface 2D
 
@@ -639,6 +644,10 @@ terminar.
   marcou em `salva` e os destruídos. Só a cena atual; objetos criados durante o
   jogo não são salvos. Gravação por arquivo temporário e renomeação; um arquivo
   corrompido não é sobrescrito.
+- `global.ron`: dados compartilhados entre todos os espaços de salvamento
+  (`salvar_global`, `ler_global`, `apagar_global`, `limpar_globais`), com a mesma
+  gravação atômica, proteção contra arquivo corrompido e suporte a `localStorage`
+  (Web) e pasta interna do Android.
 - `opcoes.ron`: volume, tela cheia, sincronização, resolução e teclas trocadas.
   O volume vale na hora; janela, resolução e sincronização só no build. Na Web a
   resolução não vale: o jogo ocupa a página. A
@@ -1058,7 +1067,10 @@ fn variaveis() {
 
 - **Ações do mapa de entrada** (`Editar > Configurações do projeto`): valem para teclado, mouse e controle. Use `jogo.acao.pular` (segurada), `jogo.apertou_acao.pular` (quadro do aperto), `jogo.soltou_acao.pular` (quadro da soltura) e `jogo.valor.frente` (0 a 1; teclas valem 1, analógicos e gatilhos são graduais).
 - **Teclado direto**: `jogo.tecla.` (segurada) e `jogo.apertou.` (só no quadro do aperto). Aceita letras, `0` a `9` (em `jogo.tecla["1"]`), `espaco`, `shift`, `ctrl`, `alt`, `enter`, `tab`, `esc`, `cima`, `baixo`, `esquerda` e `direita`.
-- **Mouse**: `jogo.mouse` traz `x`, `y` (na vista do jogo), `dx`, `dy` (movimento do quadro), `rolagem`, `esquerdo`, `direito` e `meio`.
+- **Mouse e mira no mundo**: `jogo.mouse` traz `x`, `y` (na vista do jogo), `dx`, `dy` (movimento do quadro), `rolagem`, `esquerdo`, `direito` e `meio`; `jogo.vista` traz `largura` e `altura` lógicas da vista do jogo em pixels. Para projetar o cursor da câmera para o mundo (perspectiva ou ortográfica, na aba Jogo ou em janela própria), use:
+  - `mouse_no_chao()` ou `mouse_no_chao(altura)`: devolve `#{ x, y, z }` onde o raio do mouse cruza o plano horizontal `y = altura` (padrão `0.0`), ou `()`.
+  - `mouse_2d()` ou `mouse_2d(z)`: devolve `#{ x, y, z }` no plano frontal `z` (padrão `0.0`, ideal para jogos 2D), ou `()`.
+  - `raio_do_mouse()` e `raio_da_tela(x, y)`: devolvem `#{ ox, oy, oz, dx, dy, dz }` (origem e direção unitária saindo da câmera), ou `()`. Podem ser passados direto para `raio()`.
 - **Cursor preso**: `travar_mouse(true)` prende e esconde o cursor para `jogo.mouse.dx/dy` girar a câmera sem sair da janela (`travar_mouse(false)` solta). No editor vale só no Play da aba Jogo. **Esc** solta, e um clique no jogo prende novamente (esse clique não chega ao script). Também solta ao pausar, parar, num ponto de parada ou ao perder foco. Preso, os painéis não recebem cliques e `jogo.mouse.x/y` aponta o centro da vista. Pode ser chamado todo quadro sem desfazer o Esc.
 - **Toque (celular/touchscreen)**: `jogo.toques` lista os toques ativos ou recém-soltos com `id`, `x`, `y` (pixels), `nx`, `ny` (normalizados de 0 a 1), `dx`, `dy`, `comecou` e `terminou`. Toques também acionam botões, barras e listas dos menus.
 
@@ -1190,7 +1202,7 @@ brilho_do_ceu(0.3);
 giro_do_ceu(90.0);                  // em graus
 ```
 
-Em objetos cujo material usa shader customizado, `obj.parametro_1` até `obj.parametro_4` enviam números ao shader e `obj.cor` pinta o material.
+Em objetos (formas e **Modelos 3D** `.glb`/`.gltf`) cujo material usa shader customizado, `obj.parametro_1` até `obj.parametro_4` enviam números ao shader e `obj.cor` pinta o material. Em um `Modelo`, escolher um material em arquivo sobrescreve os materiais internos do glTF; remover o material restaura os originais.
 
 ### Partículas
 
@@ -1293,9 +1305,14 @@ salvar_jogo(2); carregar_jogo(2); apagar_salvamento(2);
 usar_espaco(2);                     // espaço atual inicia em 1 (jogo.espaco)
 if existe_salvamento(2) { }
 
-salvar_valor("moedas", 10);         // gravado junto com salvar_jogo()
+salvar_valor("moedas", 10);         // gravado por espaço de salvamento
 let m = ler_valor("moedas", 0);
 apagar_valor("moedas");
+
+salvar_global("recorde", 100);      // compartilhado entre todos os espaços (global.ron)
+let r = ler_global("recorde", 0);   // ou ler_global("recorde") -> ()
+apagar_global("recorde");
+limpar_globais();                   // apaga todas as chaves de global.ron
 
 volume(0.5);                        // volume geral do jogador
 volume("musica", 0.5);              // volume de grupo do jogador
@@ -1396,6 +1413,8 @@ sai, a partida acaba para todos.
 ### Depuração (pontos de parada)
 
 No painel **Script**, clique à esquerda do número de uma linha para criar um ponto de parada. Quando a execução passar ali durante o Play, o jogo pausa e destaca o código: **F9** volta, **F10** avança, **F11** entra na função e **F12** continua. Os valores exibidos são somente para leitura.
+
+Contra laços infinitos, cada chamada de script tem um teto configurável de operações (`limite_de_operacoes` em `Editar > Configurações do projeto`, padrão `100000`, faixa de `10000` a `5000000`). Ao estourar, o Console exibe o aviso com o valor configurado.
 
 ## Armadilhas já encontradas
 

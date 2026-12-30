@@ -26,9 +26,10 @@ use api::{
     registrar_depurador, registrar_jogo, registrar_objetos,
 };
 pub use entrada::{
-    Alvo, Comandos, DoObjeto, Entrada, Espera, GLOBAL, Globais, Interacao, Pedido, mapa_das_opcoes,
+    Alvo, CameraDaVista, Comandos, DoObjeto, Entrada, Espera, GLOBAL, Globais, Interacao, Pedido,
+    mapa_das_opcoes,
 };
-use entrada::{lancar_raio, registrar_globais, registrar_mapa_leitura};
+use entrada::{AlvosDoRaio, lancar_raio, registrar_globais, registrar_mapa_leitura};
 
 use crate::{
     acoes::Disparo,
@@ -69,6 +70,8 @@ pub(super) struct Anfitriao {
     pub(super) progresso: ProgressoPartilhado,
     /// O que os scripts sabem da rede.
     pub(super) rede: rede::VistaDaRede,
+    /// A câmera da cena neste quadro, para `mouse_no_chao()`, `mouse_2d()`, `raio_do_mouse()` e `raio_da_tela()`.
+    pub(super) camera: Option<CameraDaVista>,
 }
 
 /// AST compilado e índice de funções `(nome, aridade)` compartilhados por `Arc`.
@@ -97,7 +100,7 @@ impl Programa {
 
 #[derive(Resource)]
 pub struct Scripts {
-    pub(super) alvos: Arc<RwLock<Vec<Alvo>>>,
+    pub(super) alvos: Arc<RwLock<AlvosDoRaio>>,
     escala_pedida: Arc<RwLock<Option<f32>>>,
     trava_pedida: Arc<RwLock<Option<bool>>>,
     anfitriao: Arc<RwLock<Anfitriao>>,
@@ -108,6 +111,8 @@ pub struct Scripts {
     motor: Engine,
     /// Motor com depurador e sem otimização, usado apenas quando há pontos de parada.
     motor_depurador: Engine,
+    /// Teto atual de operações Rhai por chamada (contra laço infinito).
+    limite_operacoes: u64,
     /// `None` marca um script com erro, para avisar uma vez só.
     prontos: HashMap<String, Option<Programa>>,
     prontos_depuracao: HashMap<String, Option<Programa>>,
@@ -156,7 +161,7 @@ const NO_CLIENTE: [&str; 17] = [
 const PRIMEIRO_CRIADO: u32 = 1_000_000;
 
 fn montar_motor(
-    alvos: &Arc<RwLock<Vec<Alvo>>>,
+    alvos: &Arc<RwLock<AlvosDoRaio>>,
     escala_pedida: &Arc<RwLock<Option<f32>>>,
     trava_pedida: &Arc<RwLock<Option<bool>>>,
     anfitriao: &Arc<RwLock<Anfitriao>>,
@@ -164,7 +169,7 @@ fn montar_motor(
 ) -> Engine {
     let mut motor = Engine::new();
     // Um laço infinito no script não pode travar o editor.
-    motor.set_max_operations(100_000);
+    motor.set_max_operations(crate::config::LIMITE_DE_OPERACOES_PADRAO);
     motor.set_max_expr_depths(128, 128);
     let lidos = alvos.clone();
     motor.register_fn(
@@ -214,7 +219,7 @@ fn montar_motor(
 
 impl Default for Scripts {
     fn default() -> Self {
-        let alvos = Arc::new(RwLock::new(Vec::<Alvo>::new()));
+        let alvos = Arc::new(RwLock::new(AlvosDoRaio::default()));
         let escala_pedida = Arc::new(RwLock::new(None));
         let trava_pedida = Arc::new(RwLock::new(None));
         let progresso = ProgressoPartilhado::default();
@@ -248,6 +253,7 @@ impl Default for Scripts {
             tem_pontos: Arc::new(AtomicBool::new(false)),
             motor,
             motor_depurador,
+            limite_operacoes: crate::config::LIMITE_DE_OPERACOES_PADRAO,
             prontos: HashMap::new(),
             prontos_depuracao: HashMap::new(),
             entrada: Entrada::default(),
@@ -277,6 +283,19 @@ pub struct Chamada<'a> {
 }
 
 impl Scripts {
+    /// Ajusta o teto de operações Rhai por chamada (nunca permite desligar totalmente).
+    pub fn definir_limite_de_operacoes(&mut self, limite: u64) {
+        let limitado = limite.clamp(
+            crate::config::LIMITE_DE_OPERACOES_MIN,
+            crate::config::LIMITE_DE_OPERACOES_MAX,
+        );
+        if self.limite_operacoes != limitado {
+            self.limite_operacoes = limitado;
+            self.motor.set_max_operations(limitado);
+            self.motor_depurador.set_max_operations(limitado);
+        }
+    }
+
     /// Relê os arquivos na próxima execução.
     pub fn limpar(&mut self) {
         self.prontos.clear();
@@ -383,10 +402,11 @@ impl Scripts {
         } else {
             &self.motor
         };
+        let limite = self.limite_operacoes;
         let resultado = motor
             .call_fn::<Dynamic>(&mut Scope::new(), &programa.ast, funcao, argumentos)
             .map(|_| true)
-            .map_err(|e| e.to_string());
+            .map_err(|e| formatar_erro_execucao(&e, limite));
         self.sair(arquivo, &nome, depurando, resultado)
     }
 
@@ -475,19 +495,19 @@ impl Scripts {
         let distancia = de.distance(ate);
         let direcao = Dir3::new(ate - de).ok()?;
         alvos
-            .iter()
-            .filter_map(|alvo| {
-                alvo.forma
-                    .cast_ray(alvo.posicao, alvo.rotacao, de, *direcao, distancia, true)
-                    .filter(|(d, _)| *d > 1e-4)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(d, normal)| (de + *direcao * d, normal))
+            .primeiro_toque(de, *direcao, distancia)
+            .map(|(d, normal, _)| (de + *direcao * d, normal))
     }
 
     pub fn definir_alvos(&self, novos: Vec<Alvo>) {
         if let Ok(mut alvos) = self.alvos.write() {
-            *alvos = novos;
+            *alvos = AlvosDoRaio::de(novos);
+        }
+    }
+
+    pub fn definir_camera(&self, camera: Option<CameraDaVista>) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.camera = camera;
         }
     }
 
@@ -775,7 +795,17 @@ impl Scripts {
         } else {
             &self.motor
         };
-        let resultado = rodar(motor, &programa.ast, dono, chamada, transform, fisica, jogo);
+        let limite = self.limite_operacoes;
+        let resultado = rodar(
+            motor,
+            &programa.ast,
+            dono,
+            chamada,
+            transform,
+            fisica,
+            jogo,
+            limite,
+        );
         self.sair(arquivo, dono.nome, depurando, resultado)
     }
 }
@@ -792,6 +822,18 @@ fn jogo_com_globais(entrada: &Entrada, globais: &Globais, jogador: u8) -> Dynami
     mapa.into()
 }
 
+fn formatar_erro_execucao(erro: &rhai::EvalAltResult, limite: u64) -> String {
+    if matches!(erro, rhai::EvalAltResult::ErrorTooManyOperations(_)) {
+        format!(
+            "limite de operações atingido ({limite}). Confira se há um laço infinito ou aumente \
+             \"Limite de operações (scripts)\" em Editar > Configurações do projeto."
+        )
+    } else {
+        erro.to_string()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rodar(
     motor: &Engine,
     programa: &AST,
@@ -800,6 +842,7 @@ fn rodar(
     transform: &mut Transform,
     fisica: &mut DoObjeto,
     jogo: Option<Dynamic>,
+    limite_operacoes: u64,
 ) -> Result<bool, String> {
     let funcao = chamada.funcao;
 
@@ -848,7 +891,7 @@ fn rodar(
     }
     let depois: Dynamic = motor
         .call_fn(&mut Scope::new(), programa, funcao, argumentos)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| formatar_erro_execucao(&e, limite_operacoes))?;
     let mut depois = depois
         .try_cast::<Map>()
         .ok_or_else(|| format!("`{funcao}` precisa devolver o obj"))?;

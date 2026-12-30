@@ -190,8 +190,36 @@ pub fn gravar_inteiro(caminho: &Path, texto: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct DadosGlobais {
+    pub valores: BTreeMap<String, Dado>,
+}
+
 pub fn arquivo_do_espaco(pasta: &Path, espaco: u32) -> PathBuf {
     pasta.join(format!("salvamento_{espaco}.ron"))
+}
+
+pub fn arquivo_global(pasta: &Path) -> PathBuf {
+    pasta.join("global.ron")
+}
+
+/// Lê os dados compartilhados entre todos os salvamentos. `None` sem arquivo;
+/// erro se o arquivo existir e não puder ser lido.
+pub fn ler_globais(pasta: &Path) -> Result<Option<DadosGlobais>, String> {
+    let caminho = arquivo_global(pasta);
+    match ler_texto_salvo(&caminho)? {
+        Some(texto) => ron::from_str(&texto)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", caminho.display())),
+        None => Ok(None),
+    }
+}
+
+pub fn gravar_globais(pasta: &Path, dados: &DadosGlobais) -> Result<(), String> {
+    let formato = ron::ser::PrettyConfig::default();
+    let texto = ron::ser::to_string_pretty(dados, formato).map_err(|e| e.to_string())?;
+    gravar_inteiro(&arquivo_global(pasta), &texto)
 }
 
 /// `None` sem arquivo; erro se ele existe e não dá para ler.
@@ -223,6 +251,9 @@ pub struct Progresso {
     pub espaco: u32,
     valores: BTreeMap<String, Dado>,
     sujo: bool,
+    /// Dados compartilhados entre todos os espaços de salvamento (`global.ron`).
+    globais_salvos: BTreeMap<String, Dado>,
+    globais_sujo: bool,
     /// Um jogo carregado, esperando a cena dele ser aberta.
     pub aplicar: Option<Salvamento>,
     /// Os objetos desta cena que salvam algo, para saber quais sumiram.
@@ -230,13 +261,28 @@ pub struct Progresso {
 }
 
 impl Progresso {
-    /// Começa um Play: lê os valores do espaço 1.
+    /// Começa um Play: lê os valores do espaço 1 e os dados globais compartilhados.
     pub fn comecar(&mut self, pasta: Option<PathBuf>) -> Result<(), String> {
         *self = Self {
             pasta,
             ..Self::default()
         };
-        self.usar(1)
+        let mut erro = None;
+        if let Some(pasta) = &self.pasta {
+            match ler_globais(pasta) {
+                Ok(dados) => {
+                    self.globais_salvos = dados.map_or_else(BTreeMap::new, |d| d.valores);
+                }
+                Err(e) => erro = Some(e),
+            }
+        }
+        if let Err(e) = self.usar(1) {
+            return Err(e);
+        }
+        match erro {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// O espaço que `salvar_valor` e `ler_valor` usam. 0 é o atual.
@@ -277,18 +323,74 @@ impl Progresso {
         self.sujo |= self.valores.remove(chave).is_some();
     }
 
-    /// Grava os valores mudados, sem tocar no jogo salvo do espaço.
-    pub fn gravar_valores(&mut self) -> Result<(), String> {
-        if !std::mem::take(&mut self.sujo) {
-            return Ok(());
+    pub fn ler_global(&self, chave: &str) -> Option<Dynamic> {
+        self.globais_salvos.get(chave).map(Dado::para)
+    }
+
+    pub fn salvar_global(&mut self, chave: &str, valor: &Dynamic) {
+        let dado = Dado::de(valor);
+        if self.globais_salvos.get(chave) != Some(&dado) {
+            self.globais_salvos.insert(chave.into(), dado);
+            self.globais_sujo = true;
         }
-        let Some(pasta) = &self.pasta else {
-            return Err("sem pasta do usuário para salvar".into());
-        };
-        // Um arquivo estragado não é trocado por um vazio.
-        let mut salvamento = ler(pasta, self.espaco)?.unwrap_or_default();
-        salvamento.valores = self.valores.clone();
-        gravar(pasta, self.espaco, &salvamento)
+    }
+
+    pub fn apagar_global(&mut self, chave: &str) {
+        self.globais_sujo |= self.globais_salvos.remove(chave).is_some();
+    }
+
+    pub fn limpar_globais(&mut self) {
+        if !self.globais_salvos.is_empty() {
+            self.globais_salvos.clear();
+            self.globais_sujo = true;
+        }
+    }
+
+    /// Grava os valores mudados (do espaço e globais), sem tocar no jogo salvo do espaço.
+    pub fn gravar_valores(&mut self) -> Result<(), String> {
+        let mut erro = None;
+        if std::mem::take(&mut self.sujo) {
+            match &self.pasta {
+                Some(pasta) => {
+                    // Um arquivo estragado não é trocado por um vazio.
+                    match ler(pasta, self.espaco).and_then(|atual| {
+                        let mut salvamento = atual.unwrap_or_default();
+                        salvamento.valores = self.valores.clone();
+                        gravar(pasta, self.espaco, &salvamento)
+                    }) {
+                        Ok(()) => {}
+                        Err(e) => erro = Some(e),
+                    }
+                }
+                None => erro = Some("sem pasta do usuário para salvar".into()),
+            }
+        }
+        if std::mem::take(&mut self.globais_sujo) {
+            match &self.pasta {
+                Some(pasta) => {
+                    // Um `global.ron` estragado também não é sobrescrito.
+                    let gravado = ler_globais(pasta).and_then(|_| {
+                        gravar_globais(
+                            pasta,
+                            &DadosGlobais {
+                                valores: self.globais_salvos.clone(),
+                            },
+                        )
+                    });
+                    if let Err(e) = gravado
+                        && erro.is_none()
+                    {
+                        erro = Some(e);
+                    }
+                }
+                None if erro.is_none() => erro = Some("sem pasta do usuário para salvar".into()),
+                None => {}
+            }
+        }
+        match erro {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Grava o jogo no espaço, que passa a ser o atual.
@@ -419,5 +521,60 @@ mod testes {
         mapa.insert("c".into(), Dynamic::from_float(1.5));
         let dado = Dado::de(&mapa.into());
         assert_eq!(Dado::de(&dado.para()), dado);
+    }
+
+    #[test]
+    fn dados_globais_sao_compartilhados_entre_espacos_e_protegidos() {
+        let pasta = pasta("globais");
+        let mut p = Progresso::default();
+        p.comecar(Some(pasta.clone())).unwrap();
+        p.salvar_global("bau", &Dynamic::from("espada"));
+        p.salvar_global("recorde", &Dynamic::from(42_i64));
+        p.salvar_valor("moedas", &Dynamic::from(7_i64));
+        p.gravar_valores().unwrap();
+        assert!(arquivo_global(&pasta).is_file());
+
+        // Trocar de espaço ou apagar o espaço 1 não afeta o global.
+        p.usar(2).unwrap();
+        assert!(p.ler_valor("moedas").is_none());
+        assert_eq!(
+            p.ler_global("bau").unwrap().into_string().unwrap(),
+            "espada"
+        );
+        assert_eq!(p.ler_global("recorde").unwrap().as_int(), Ok(42));
+        p.apagar(1).unwrap();
+        assert_eq!(p.ler_global("recorde").unwrap().as_int(), Ok(42));
+
+        // Nova sessão relê o global.ron do disco.
+        let mut outro = Progresso::default();
+        outro.comecar(Some(pasta.clone())).unwrap();
+        assert_eq!(
+            outro.ler_global("bau").unwrap().into_string().unwrap(),
+            "espada"
+        );
+        assert_eq!(outro.ler_global("recorde").unwrap().as_int(), Ok(42));
+        outro.apagar_global("bau");
+        outro.gravar_valores().unwrap();
+
+        let mut terceiro = Progresso::default();
+        terceiro.comecar(Some(pasta.clone())).unwrap();
+        assert!(terceiro.ler_global("bau").is_none());
+        assert_eq!(terceiro.ler_global("recorde").unwrap().as_int(), Ok(42));
+        terceiro.limpar_globais();
+        terceiro.gravar_valores().unwrap();
+
+        let mut quarto = Progresso::default();
+        quarto.comecar(Some(pasta.clone())).unwrap();
+        assert!(quarto.ler_global("recorde").is_none());
+
+        // Arquivo global.ron corrompido não é sobrescrito.
+        fs::write(arquivo_global(&pasta), "(valores:").unwrap();
+        quarto.salvar_global("x", &Dynamic::from(1_i64));
+        assert!(quarto.gravar_valores().is_err());
+        assert_eq!(
+            fs::read_to_string(arquivo_global(&pasta)).unwrap(),
+            "(valores:"
+        );
+        fs::remove_dir_all(pasta).unwrap();
     }
 }

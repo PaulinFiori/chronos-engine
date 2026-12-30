@@ -21,6 +21,96 @@ use crate::{
     },
 };
 
+/// Material original de uma malha filha de um `Modelo` antes da sobrescrita por `UsaMaterial`.
+#[derive(Component, Clone)]
+pub(super) struct MaterialOriginalDoModelo(pub Handle<StandardMaterial>);
+
+/// Material do projeto preparado na raiz de um `Modelo` para propagar às malhas filhas.
+#[derive(Component, Clone)]
+pub(crate) enum MaterialDoModelo {
+    Padrao(Handle<StandardMaterial>),
+    Shader(Handle<ComShader>),
+}
+
+/// Aplica `MaterialDoModelo` nas malhas filhas do glTF (inclusive quando carregam de forma
+/// assíncrona ou após hot-reload) e restaura os materiais originais quando `UsaMaterial` sai.
+#[allow(clippy::type_complexity)]
+pub(super) fn aplicar_material_em_modelos(
+    mut commands: Commands,
+    modelos: Query<(Entity, &Tipo, Option<&MaterialDoModelo>), With<NaCena>>,
+    filhos: Query<&Children>,
+    malhas: Query<
+        (
+            Has<Mesh3d>,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&MeshMaterial3d<ComShader>>,
+            Option<&MaterialOriginalDoModelo>,
+        ),
+        Without<NaCena>,
+    >,
+) {
+    for (entidade, tipo, desejado) in &modelos {
+        if !matches!(tipo, Tipo::Modelo { .. }) {
+            continue;
+        }
+        let mut fila = vec![entidade];
+        while let Some(pai) = fila.pop() {
+            for &filho in filhos.get(pai).into_iter().flatten() {
+                let Ok((tem_malha, atual_padrao, atual_shader, original)) = malhas.get(filho)
+                else {
+                    continue;
+                };
+                if tem_malha || atual_padrao.is_some() || atual_shader.is_some() {
+                    match desejado {
+                        Some(MaterialDoModelo::Padrao(novo)) => {
+                            if original.is_none()
+                                && let Some(atual) = atual_padrao
+                            {
+                                commands
+                                    .entity(filho)
+                                    .insert(MaterialOriginalDoModelo(atual.0.clone()));
+                            }
+                            if atual_padrao.is_none_or(|m| m.0 != *novo) || atual_shader.is_some() {
+                                commands
+                                    .entity(filho)
+                                    .insert(MeshMaterial3d(novo.clone()))
+                                    .remove::<MeshMaterial3d<ComShader>>();
+                            }
+                        }
+                        Some(MaterialDoModelo::Shader(novo)) => {
+                            if original.is_none()
+                                && let Some(atual) = atual_padrao
+                            {
+                                commands
+                                    .entity(filho)
+                                    .insert(MaterialOriginalDoModelo(atual.0.clone()));
+                            }
+                            if atual_shader.is_none_or(|m| m.0 != *novo) || atual_padrao.is_some() {
+                                commands
+                                    .entity(filho)
+                                    .insert(MeshMaterial3d(novo.clone()))
+                                    .remove::<MeshMaterial3d<StandardMaterial>>();
+                            }
+                        }
+                        None => {
+                            if let Some(orig) = original {
+                                commands
+                                    .entity(filho)
+                                    .insert(MeshMaterial3d(orig.0.clone()))
+                                    .remove::<(
+                                        MeshMaterial3d<ComShader>,
+                                        MaterialOriginalDoModelo,
+                                    )>();
+                            }
+                        }
+                    }
+                }
+                fila.push(filho);
+            }
+        }
+    }
+}
+
 pub(super) fn medir_modelos(
     mut commands: Commands,
     objetos: Query<(Entity, &Tipo, Option<&Limites>), With<NaCena>>,
@@ -188,6 +278,7 @@ pub(super) fn aplicar_tipo(
                 })
                 .flatten();
             let mut alvo = commands.entity(entidade);
+            alvo.remove::<MaterialDoModelo>();
             match (shader, com_shader.as_mut()) {
                 (Some(shader), Some(com_shader)) => {
                     let parametros = Vec4::from(<[f32; 4]>::from(dados.parametros));
@@ -206,6 +297,46 @@ pub(super) fn aplicar_tipo(
                     alvo.insert(MeshMaterial3d(materiais.add(base)));
                     alvo.remove::<(MeshMaterial3d<ComShader>, ParametrosDoArquivo)>();
                 }
+            }
+        } else if matches!(*tipo, Tipo::Modelo { .. }) {
+            let mut alvo = commands.entity(entidade);
+            if let Some(dados) = do_arquivo {
+                let mut textura = |arquivo: &str, e_cor: bool| {
+                    texturas
+                        .as_mut()?
+                        .carregar(&projeto.raiz, arquivo, e_cor, imagens.as_mut()?)
+                };
+                let base = material_padrao(&dados, &mut textura);
+                let shader = (!dados.shader.is_empty())
+                    .then(|| {
+                        shaders
+                            .as_mut()?
+                            .carregar(&projeto.raiz, &dados.shader, codigos.as_mut()?)
+                    })
+                    .flatten();
+                match (shader, com_shader.as_mut()) {
+                    (Some(shader), Some(com_shader)) => {
+                        let parametros = Vec4::from(<[f32; 4]>::from(dados.parametros));
+                        let novo = com_shader.add(ComShader {
+                            extension: DoProjeto {
+                                parametros,
+                                textura: textura(&dados.textura, true),
+                                shader,
+                            },
+                            base,
+                        });
+                        alvo.insert((
+                            MaterialDoModelo::Shader(novo),
+                            ParametrosDoArquivo(parametros),
+                        ));
+                    }
+                    _ => {
+                        alvo.insert(MaterialDoModelo::Padrao(materiais.add(base)));
+                        alvo.remove::<ParametrosDoArquivo>();
+                    }
+                }
+            } else {
+                alvo.remove::<(MaterialDoModelo, ParametrosDoArquivo)>();
             }
         }
         let mut entidade = commands.entity(entidade);

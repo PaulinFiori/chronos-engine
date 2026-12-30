@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.11.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.12.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -25,12 +25,21 @@ preciso baixá-los à mão.
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
 
-## Novidades da 0.11.0
+## Novidades da 0.12.0
 
-- O MCP faz o que o editor faz: todos os componentes (inclusive Rede), cenas,
-  arquivos, importação de pastas que você liberar, jogar e exportar.
-- Projetos-modelo ao criar um projeto e tutorial dentro do editor.
-- Janela do MCP com as pastas liberadas em cartões.
+- Mira no mouse para scripts (`mouse_no_chao`, `mouse_2d`, `raio_do_mouse`,
+  `raio_da_tela` e `jogo.vista`), em perspectiva e ortográfica, na aba Jogo e em
+  janela própria.
+- Materiais e shaders `.wgsl` do projeto em modelos `.glb`/`.gltf` (Inspetor,
+  arrastar e soltar, hot-reload, MCP e `obj.parametro_1..4`/`obj.cor` no Play).
+- Dados globais compartilhados entre salvamentos em `global.ron`
+  (`salvar_global`, `ler_global`, `apagar_global` e `limpar_globais`).
+- `raio()` ~7x mais rápido com muitos colisores via filtragem por AABB contígua.
+- Limite configurável de operações dos scripts (`limite_de_operacoes` em
+  `Configurações do projeto` e MCP).
+- Nova flag `--conferir` para validar `projeto.ron`, cenas, prefabs, materiais,
+  shaders e scripts sem abrir janela, e remoção do erro falso de `ClearColor` no
+  `--servidor`.
 
 ## O que tem
 
@@ -46,7 +55,7 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   `Janela > Traduções` com prévia ao vivo, chaves `@chave` na interface, seletor
   de idioma para o jogador (`Opcao::Idioma`) e funções `traduzir()`/`idioma()` nos scripts.
 - **Visual**: céu, neblina, sombras, pós-processamento, materiais com texturas e
-  shaders.
+  shaders (inclusive sobrescrevendo materiais de modelos `.glb`/`.gltf`).
 - **Mundo**: terreno esculpido e pintado, vegetação e prefabs com pincel, fases
   carregadas aos poucos e luz indireta pré-calculada.
 - **Jogos 2D**: projetos 2D e 3D (no editor e no Hub), câmera ortográfica e
@@ -54,7 +63,13 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   imagens, mapa de blocos (tilemap) pintado no editor e física 2D no plano.
 - **Play dentro do editor**, com pausa, quadro a quadro e velocidade do tempo.
   Dá para ver e mudar os objetos durante o jogo; o Parar desfaz.
-- **Scripts em Rhai**, com eventos, timers, scripts globais e troca de cena.
+- **Scripts em Rhai**, com eventos, timers, scripts globais, troca de cena,
+  mira no mouse (`mouse_no_chao`, `mouse_2d`, `raio_do_mouse`, `raio_da_tela` e
+  `jogo.vista`), dados globais compartilhados entre salvamentos (`global.ron`) e
+  teto de operações configurável.
+- **Validação por linha de comando** (`--conferir [--projeto <pasta>]`): confere
+  `projeto.ron`, cenas, prefabs, materiais, shaders e sintaxe de todos os scripts
+  sem abrir janela.
 - **Editor de scripts** com autocompletar, pontos de parada, busca em todos os
   arquivos, dobra de blocos e ajuda com F1.
 - **Física** (avian3d): corpos, colisores, gatilhos, juntas, Character

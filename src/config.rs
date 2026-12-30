@@ -98,11 +98,28 @@ pub struct ConfigDoProjeto {
     /// Orientação da tela no Android (Horizontal por padrão).
     #[serde(default, skip_serializing_if = "e_orientacao_padrao")]
     pub orientacao_android: OrientacaoAndroid,
+    /// Máximo de operações Rhai por chamada de script (proteção contra laço infinito).
+    #[serde(
+        default = "limite_de_operacoes_padrao",
+        skip_serializing_if = "e_o_limite_padrao"
+    )]
+    pub limite_de_operacoes: u64,
     /// O editor que abriu o projeto por último pelo Hub; vazio nos antigos.
     pub versao_do_editor: String,
 }
 
 const ZONA_MORTA: f32 = 0.15;
+pub const LIMITE_DE_OPERACOES_PADRAO: u64 = 100_000;
+pub const LIMITE_DE_OPERACOES_MIN: u64 = 10_000;
+pub const LIMITE_DE_OPERACOES_MAX: u64 = 5_000_000;
+
+fn limite_de_operacoes_padrao() -> u64 {
+    LIMITE_DE_OPERACOES_PADRAO
+}
+
+fn e_o_limite_padrao(v: &u64) -> bool {
+    *v == LIMITE_DE_OPERACOES_PADRAO
+}
 
 /// Fica fora do arquivo, para um editor anterior continuar abrindo o projeto.
 fn e_a_zona_padrao(zona: &f32) -> bool {
@@ -152,6 +169,7 @@ impl Default for ConfigDoProjeto {
             idioma_padrao: String::new(),
             icone: String::new(),
             orientacao_android: OrientacaoAndroid::default(),
+            limite_de_operacoes: LIMITE_DE_OPERACOES_PADRAO,
             versao_do_editor: String::new(),
         }
     }

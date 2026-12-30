@@ -1813,3 +1813,41 @@ fn exportar_jogo_pelo_mcp_fica_em_build_usa_modelo_padrao_e_reporta_em_estado() 
         json!({ "icone": "imagens/nao_existe.png" }),
     );
 }
+
+#[test]
+fn mcp_aceita_material_em_modelo_e_configura_limite_de_operacoes() {
+    let mut t = editando();
+    gravar(&t, "modelos/heroi.glb", "glTF");
+    gravar(
+        &t,
+        "materiais/ouro.ron",
+        "(cor: (255, 200, 0), metalico: 1.0, rugosidade: 0.2)\n",
+    );
+    let criado = t.dados(
+        "criar_objeto",
+        json!({
+            "nome": "Heroi",
+            "tipo": { "Modelo": { "arquivo": "modelos/heroi.glb" } },
+            "material": "materiais/ouro.ron"
+        }),
+    );
+    let id = criado["id"].as_u64().unwrap();
+    let lido = t.dados("ler_objeto", json!({ "id": id }));
+    assert_eq!(lido["material"], "materiais/ouro.ron");
+
+    t.dados("mudar_objeto", json!({ "id": id, "material": null }));
+    let sem_mat = t.dados("ler_objeto", json!({ "id": id }));
+    assert!(sem_mat["material"].is_null());
+
+    // Limite de operações: aceita dentro da faixa e recusa 0 (não pode desligar).
+    t.dados(
+        "configurar_projeto",
+        json!({ "limite_de_operacoes": 250_000 }),
+    );
+    assert!(ler(&t, "projeto.ron").contains("250000"));
+    t.recusa("configurar_projeto", json!({ "limite_de_operacoes": 0 }));
+    t.recusa(
+        "configurar_projeto",
+        json!({ "limite_de_operacoes": 9_999_999 }),
+    );
+}

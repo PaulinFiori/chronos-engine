@@ -31,8 +31,8 @@ use crate::{
     },
     salvar::{self, Dado, ObjetoSalvo},
     scripts::{
-        Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Interacao, Pedido, Scripts,
-        mapa_das_opcoes, para_dynamic, rede::mapa_da_rede,
+        CameraDaVista, Chamada, Comandos, DoObjeto, Dono, Entrada, GLOBAL, Interacao, Pedido,
+        Scripts, mapa_das_opcoes, para_dynamic, rede::mapa_da_rede,
     },
     trechos::Trechos,
     vibracao::{self, Vibracoes},
@@ -393,7 +393,7 @@ struct Controles<'w, 's> {
     entradas: ResMut<'w, Entradas>,
     mouse: ResMut<'w, MouseAcumulado>,
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-    cameras: Query<'w, 's, &'static Camera, With<NaCena>>,
+    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<NaCena>>,
     config: Option<Res<'w, ConfigDoProjeto>>,
     opcoes: Option<Res<'w, Opcoes>>,
     tipos: Query<'w, 's, &'static Tipo>,
@@ -408,16 +408,39 @@ impl Controles<'_, '_> {
         self.cameras
             .iter()
             .next()
-            .and_then(Camera::logical_viewport_rect)
+            .and_then(|(c, _)| c.logical_viewport_rect())
             .map_or(Vec2::ZERO, |r| r.min)
+    }
+
+    /// Tamanho lógico da viewport da câmera da cena, se disponível.
+    fn tamanho_da_vista(&self) -> Option<Vec2> {
+        self.cameras
+            .iter()
+            .next()
+            .and_then(|(c, _)| c.logical_viewport_size())
+    }
+
+    /// Onde o ponteiro está dentro da vista do jogo, em pixels (`None` fora da janela).
+    fn posicao_do_mouse_opcional(&self) -> Option<Vec2> {
+        let ponteiro = self.janela.iter().next()?.cursor_position()?;
+        Some(ponteiro - self.canto_da_vista())
     }
 
     /// Onde o ponteiro está dentro da vista do jogo, em pixels.
     fn posicao_do_mouse(&self) -> Vec2 {
-        let Some(ponteiro) = self.janela.iter().next().and_then(Window::cursor_position) else {
-            return Vec2::ZERO;
-        };
-        ponteiro - self.canto_da_vista()
+        self.posicao_do_mouse_opcional().unwrap_or(Vec2::ZERO)
+    }
+
+    /// Retrato da câmera da cena para projeções de tela e mira no mouse.
+    fn camera_da_vista(&self, mouse: Option<Vec2>) -> Option<CameraDaVista> {
+        let (camera, transform) = self.cameras.iter().next()?;
+        let canto = camera.logical_viewport_rect().map_or(Vec2::ZERO, |r| r.min);
+        Some(CameraDaVista {
+            camera: camera.clone(),
+            transform: *transform,
+            canto,
+            mouse,
+        })
     }
 }
 
@@ -472,6 +495,9 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
         {
             console.escrever(format!("Erro no salvamento: {erro}"));
         }
+    }
+    if let Some(config) = controles.config.as_deref() {
+        scripts.definir_limite_de_operacoes(config.limite_de_operacoes);
     }
     // Voltar a andar sai do ponto de parada.
     scripts.continuar();
@@ -532,6 +558,16 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     let travado = jogo.trava.travada();
     let simulada = controles.entradas.simulada().cloned();
     let mouse_livre = jogo.mouse_livre || travado || simulada.is_some();
+    let mouse_para_mira = if let Some(simulada) = &simulada {
+        simulada.mouse.map(|m| m.posicao)
+    } else if mouse_livre {
+        match jogo.area_do_jogo.filter(|_| travado) {
+            Some(area) => Some(area.half_size()),
+            None => controles.posicao_do_mouse_opcional(),
+        }
+    } else {
+        None
+    };
     let mouse = if let Some(simulada) = &simulada {
         let mouse = simulada.mouse.unwrap_or_default();
         (mouse.posicao, mouse.movimento, mouse.rolagem)
@@ -546,12 +582,12 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
         default()
     };
     let canto = controles.canto_da_vista();
-    let tamanho_vista = jogo
-        .area_do_jogo
-        .map(|r| r.size())
+    let tamanho_vista_real = controles
+        .tamanho_da_vista()
+        .or_else(|| jogo.area_do_jogo.map(|r| r.size()))
         .or_else(|| controles.janela.iter().next().map(Window::size))
-        .unwrap_or(Vec2::ONE)
-        .max(Vec2::ONE);
+        .unwrap_or(Vec2::ZERO);
+    let tamanho_vista = tamanho_vista_real.max(Vec2::ONE);
     let toques_na_vista: Vec<crate::entrada::Toque> = if mouse_livre {
         controles
             .mouse
@@ -601,7 +637,9 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
         entrada.com_idiomas("", &[]);
     }
     entrada.com_fps(desempenho.as_deref().map_or(0.0, |d| d.fps));
+    entrada.com_vista(tamanho_vista_real);
     entrada.com_rede(scripts.rede(|r| mapa_da_rede(r)));
+    scripts.definir_camera(controles.camera_da_vista(mouse_para_mira));
     let nomes_das_acoes: Vec<String> = comandos.acoes.iter().map(|a| a.nome.clone()).collect();
     rede.local = entrada.resumo_das_acoes(&nomes_das_acoes);
     controles.entradas.consumir();

@@ -630,6 +630,15 @@ fn conferir_config(projeto: &Projeto, c: &ConfigDoProjeto) -> Result<(), String>
     {
         return Err("rede: porta, max_jogadores (1 a 32) ou taxa (1 a 60) fora da faixa".into());
     }
+    if !(crate::config::LIMITE_DE_OPERACOES_MIN..=crate::config::LIMITE_DE_OPERACOES_MAX)
+        .contains(&c.limite_de_operacoes)
+    {
+        return Err(format!(
+            "limite_de_operacoes vai de {} a {} (não pode ser desligado)",
+            crate::config::LIMITE_DE_OPERACOES_MIN,
+            crate::config::LIMITE_DE_OPERACOES_MAX
+        ));
+    }
     if !c.idioma_padrao.is_empty() {
         let caminho = format!("idiomas/{}.ron", c.idioma_padrao);
         if !projeto.raiz.join(&caminho).is_file() {

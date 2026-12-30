@@ -106,7 +106,7 @@ pub fn aceita(item: Item, objetos: &Objetos, alvo: Entity) -> bool {
         return false;
     };
     match item {
-        Item::Material => objeto.4.tem_malha(),
+        Item::Material => objeto.4.aceita_material(),
         Item::Script => true,
         Item::Audio => objeto.9.is_some(),
         Item::Imagem => matches!(
@@ -191,6 +191,16 @@ mod testes {
                 Audio::default(),
             ))
             .id();
+        let modelo = mundo
+            .spawn((
+                NaCena(2),
+                Name::new("Heroi"),
+                Transform::default(),
+                Tipo::Modelo {
+                    arquivo: "modelos/heroi.glb".into(),
+                },
+            ))
+            .id();
         let projeto = Projeto { raiz: "/p".into() };
         for (item, nome) in [
             (Item::Material, "materiais/a.ron"),
@@ -200,7 +210,7 @@ mod testes {
             let solto = Solto {
                 item,
                 caminho: projeto.raiz.join(nome),
-                alvos: vec![caixa, vazio],
+                alvos: vec![caixa, vazio, modelo],
                 ponto: None,
             };
             let projeto = Projeto { raiz: "/p".into() };
@@ -215,6 +225,10 @@ mod testes {
         }
         assert_eq!(
             mundo.get::<UsaMaterial>(caixa).unwrap().0,
+            "materiais/a.ron"
+        );
+        assert_eq!(
+            mundo.get::<UsaMaterial>(modelo).unwrap().0,
             "materiais/a.ron"
         );
         assert!(mundo.get::<UsaMaterial>(vazio).is_none());

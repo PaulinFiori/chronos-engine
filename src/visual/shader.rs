@@ -332,18 +332,34 @@ impl Shaders {
 #[derive(Component)]
 pub struct ParametrosDoArquivo(pub Vec4);
 
-/// `obj.parametro_1` a `obj.parametro_4` e `obj.cor`, nos objetos com shader.
+/// `obj.parametro_1` a `obj.parametro_4` e `obj.cor`, nos objetos e modelos com shader.
+#[allow(clippy::type_complexity)]
 fn aplicar_do_play(
     jogo: Option<Res<Jogo>>,
     mundo: Option<Res<Mundo>>,
     materiais: Option<ResMut<Assets<ComShader>>>,
-    objetos: Query<(Entity, &MeshMaterial3d<ComShader>, &ParametrosDoArquivo), With<NaCena>>,
+    objetos: Query<
+        (
+            Entity,
+            Option<&MeshMaterial3d<ComShader>>,
+            Option<&crate::cena::MaterialDoModelo>,
+            &ParametrosDoArquivo,
+        ),
+        With<NaCena>,
+    >,
     mut pintados: Local<HashMap<Entity, (AssetId<ComShader>, Color)>>,
 ) {
     let (Some(jogo), Some(mundo), Some(mut materiais)) = (jogo, mundo, materiais) else {
         return;
     };
-    for (entidade, material, do_arquivo) in &objetos {
+    pintados.retain(|e, _| objetos.contains(*e));
+    for (entidade, material, do_modelo, do_arquivo) in &objetos {
+        let Some(id_material) = material.map(|m| m.id()).or_else(|| match do_modelo {
+            Some(crate::cena::MaterialDoModelo::Shader(h)) => Some(h.id()),
+            _ => None,
+        }) else {
+            continue;
+        };
         let estado = mundo.estados.get(&entidade).filter(|_| jogo.rodando());
         let numero = |n: usize, padrao: f32| {
             estado
@@ -370,13 +386,12 @@ fn aplicar_do_play(
                 let [r, g, b] = [0, 1, 2].map(|i| c[i].as_int().unwrap_or(0).clamp(0, 255) as u8);
                 Color::srgb_u8(r, g, b)
             });
-        pintados.retain(|e, _| objetos.contains(*e));
-        let Some(atual) = materiais.get(material.id()) else {
+        let Some(atual) = materiais.get(id_material) else {
             continue;
         };
         let antes = pintados
             .get(&entidade)
-            .filter(|(id, _)| *id == material.id())
+            .filter(|(id, _)| *id == id_material)
             .map(|(_, c)| *c);
         let cor_querida = cor.or(antes).unwrap_or(atual.base.base_color);
         if atual.extension.parametros == querido && atual.base.base_color == cor_querida {
@@ -386,15 +401,13 @@ fn aplicar_do_play(
             continue;
         }
         let original = atual.base.base_color;
-        if let Some(mut dele) = materiais.get_mut(material.id()) {
+        if let Some(mut dele) = materiais.get_mut(id_material) {
             dele.extension.parametros = querido;
             dele.base.base_color = cor_querida;
         }
         match cor {
             Some(_) => {
-                pintados
-                    .entry(entidade)
-                    .or_insert((material.id(), original));
+                pintados.entry(entidade).or_insert((id_material, original));
             }
             None => {
                 pintados.remove(&entidade);

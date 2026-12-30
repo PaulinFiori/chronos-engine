@@ -638,8 +638,9 @@ pub fn formato(nome: &str) -> Result<Value, String> {
             }),
         }),
         "material" => json!({
-            "notas": "Só cor, metalico e rugosidade são obrigatórios. sem_luz mostra a cor como \
-                está. recorte some com o que a textura tem de mais transparente. parametros são os \
+            "notas": "Só cor, metalico e rugosidade são obrigatórios. Vale para formas e para \
+                Modelo (sobrescrevendo os materiais do glTF). sem_luz mostra a cor como está. \
+                recorte some com o que a textura tem de mais transparente. parametros são os \
                 quatro números do shader.",
             "campos": { "material": nomes::<Material>() },
             "exemplo_com_todos_os_campos": em_ron(&material()),

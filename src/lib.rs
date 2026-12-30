@@ -254,6 +254,20 @@ fn preparar() -> Result<Option<Abertura>, String> {
             }
         }
         Comando::ProjetosModelo => print!("{}", modelos_de_projeto::listar()),
+        Comando::Conferir { projeto } => {
+            if let Some(pasta) = projeto {
+                projeto::abrir_pasta(&pasta)?;
+            }
+            let aberto = Projeto::default();
+            let relatorio = inicio::conferir_projeto(&aberto);
+            relatorio.imprimir();
+            if !relatorio.erros.is_empty() {
+                return Err(format!(
+                    "{} problema(s) encontrado(s) ao conferir o projeto",
+                    relatorio.erros.len()
+                ));
+            }
+        }
         Comando::Instalar(destino) => {
             let atual = std::env::current_exe().map_err(|e| e.to_string())?;
             let pasta = inicio::instalar(&atual, &destino)?;
@@ -264,27 +278,27 @@ fn preparar() -> Result<Option<Abertura>, String> {
 }
 
 /// O servidor dedicado: a engine sem janela nem GPU, a 60 quadros por segundo.
+/// Desativa `RenderPlugin` e os plugins de renderização para evitar o erro falso
+/// de `ExtractResourcePlugin::<ClearColor>` quando não há `RenderApp`.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn sem_janela(asset_plugin: AssetPlugin) -> bevy::app::PluginGroupBuilder {
-    use bevy::render::{
-        RenderPlugin,
-        settings::{RenderCreation, WgpuSettings},
-    };
     DefaultPlugins
         .set(WindowPlugin {
             primary_window: None,
             exit_condition: bevy::window::ExitCondition::DontExit,
             ..default()
         })
-        .set(RenderPlugin {
-            render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                backends: None,
-                ..default()
-            })),
-            ..default()
-        })
         .set(asset_plugin)
         .disable::<bevy::winit::WinitPlugin>()
+        .disable::<bevy::render::RenderPlugin>()
+        .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+        .disable::<bevy::core_pipeline::CorePipelinePlugin>()
+        .disable::<bevy::post_process::PostProcessPlugin>()
+        .disable::<bevy::anti_alias::AntiAliasPlugin>()
+        .disable::<bevy::sprite_render::SpriteRenderPlugin>()
+        .disable::<bevy::ui_render::UiRenderPlugin>()
+        .disable::<bevy::pbr::PbrPlugin>()
+        .disable::<bevy::gizmos_render::GizmoRenderPlugin>()
         .add(bevy::app::ScheduleRunnerPlugin::run_loop(
             std::time::Duration::from_secs_f64(1.0 / 60.0),
         ))
@@ -365,7 +379,12 @@ fn rodar(abertura: Abertura) {
     app.add_plugins(normais(asset_plugin));
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     if servidor {
-        app.add_plugins(sem_janela(asset_plugin));
+        app.add_plugins(sem_janela(asset_plugin))
+            .insert_resource(bevy::image::CompressedImageFormatSupport(
+                bevy::image::CompressedImageFormats::NONE,
+            ))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<bevy::shader::Shader>();
     } else {
         app.add_plugins(normais(asset_plugin));
     }
@@ -479,5 +498,72 @@ fn capturar_e_sair(
     } else if *quadro > na_hora + 420 {
         error!("a captura não foi salva em {}", captura.0.display());
         sair.write(AppExit::error());
+    }
+}
+
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+mod testes_servidor {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn servidor_sem_janela_inicia_sem_render_app_nem_clear_color() {
+        let pasta = Path::new(env!("CARGO_MANIFEST_DIR")).join("testes/cartas/assets");
+        let projeto = Projeto {
+            raiz: pasta.clone(),
+        };
+        let config = ConfigDoProjeto::carregar(&projeto);
+        let asset_plugin = AssetPlugin {
+            file_path: pasta.to_string_lossy().into_owned(),
+            ..default()
+        };
+        let mut app = App::new();
+        app.insert_resource(projeto)
+            .insert_resource(config)
+            .insert_resource(Partida {
+                servidor: true,
+                porta: Some(0),
+                ..default()
+            })
+            .add_plugins(
+                sem_janela(asset_plugin)
+                    .disable::<bevy::log::LogPlugin>()
+                    .disable::<bevy::app::ScheduleRunnerPlugin>(),
+            )
+            .insert_resource(bevy::image::CompressedImageFormatSupport(
+                bevy::image::CompressedImageFormats::NONE,
+            ))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<bevy::shader::Shader>()
+            .add_plugins((
+                CenaPlugin,
+                JogoPlugin,
+                CursorPlugin,
+                FisicaPlugin,
+                SomPlugin,
+                AnimacaoPlugin,
+                ParticulasPlugin,
+                NavegacaoPlugin,
+                InterfacePlugin,
+                RegistroPlugin,
+                OpcoesPlugin { janela: false },
+                VisualPlugin,
+            ))
+            .add_plugins((
+                TerrenoPlugin,
+                VegetacaoPlugin,
+                TrechosPlugin,
+                LuzPlugin,
+                sprite::SpritePlugin,
+                mapa::MapaPlugin,
+                idioma::IdiomaPlugin,
+                RedePlugin,
+            ));
+        // Sem RenderApp, mas com finish/cleanup/update sem pânico.
+        assert!(app.get_sub_app(bevy::render::RenderApp).is_none());
+        app.finish();
+        app.cleanup();
+        app.update();
     }
 }

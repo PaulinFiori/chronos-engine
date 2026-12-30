@@ -445,10 +445,10 @@ sem HRTF, frente e trás, paredes, reverberação ou Doppler.
 - [x] Shaders.
 
 Ficou de fora: atmosfera física e neblina volumétrica; neblina sobre o céu;
-TAA, desfoque de movimento, auto-exposição e sombras de contato; materiais em
-Modelos 3D (usam os do arquivo); compressão de texturas; shader de vértice,
-editor de shader por nós e `tempo` que siga a pausa; ações de aparência na aba
-Eventos.
+TAA, desfoque de movimento, auto-exposição e sombras de contato; compressão de
+texturas; shader de vértice, editor de shader por nós e `tempo` que siga a pausa;
+ações de aparência na aba Eventos. (Materiais e shaders em Modelos 3D foram
+adicionados na Seção 9.)
 
 ### Fase 4: mundo
 
@@ -562,10 +562,11 @@ Consoles exigem contrato e kits dos fabricantes; ficam fora.
 
 ### Em paralelo: IA e usuário comum
 
-- [ ] MCP com tudo o que o editor já faz. Hoje faltam, entre outros, o
-  componente Navegação, o objeto preso a osso, as configurações do projeto, a
-  importação de arquivos, gerar colisores e o build.
-- [ ] Tutorial e projetos-modelo.
+- [x] MCP com tudo o que o editor já faz (feito na seção 4, fase 4, em
+  29/12/2026: navegação, preso a osso, configurações do projeto, importação de
+  arquivos, gerar colisores, rede e build).
+- [x] Tutorial e projetos-modelo (feitos em 29/12/2026: Vazio 3D, Vazio 2D,
+  Aventura 3D, Plataforma 2D e `docs/tutorial.md` em Ajuda > Tutorial).
 - [ ] Programar sem escrever código (como os Blueprints). Hoje há só os eventos
   com ações prontas.
 
@@ -665,37 +666,45 @@ a interface e reaproveitando SSH, credenciais e organizações já configurados:
 
 ## 9. Melhorias apontadas pelo uso
 
-Levantadas em 29/12/2026 ao fazer um jogo de verdade na engine e conferidas no
-código. Em ordem de prioridade; nenhuma foi feita.
+Levantadas em 29/12/2026 ao fazer um jogo de verdade na engine e implementadas
+em 29/12/2026.
 
 ### O que falta
 
-- [ ] **Mira no mouse.** O script recebe `jogo.mouse` em pixels, mas não o
-  tamanho da vista nem um raio saindo da câmera. Falta algo como
-  `mouse_no_chao(altura)`, que devolva o ponto no mundo (o editor já usa
-  `viewport_to_world` em `src/editor/alcas.rs`).
-- [ ] **Material e shader do projeto em modelos.** Só Plano, Capsula, Caixa e
-  Esfera usam material; um `.glb` fica com os do arquivo, então um shader do
-  projeto não vale para os personagens.
-- [ ] **Dados comuns a todos os salvamentos.** `salvar_valor` grava por espaço;
-  falta algo como `salvar_global` e `ler_global` (ex.: um baú compartilhado).
-- [ ] **`raio()` com muitos colisores.** `lancar_raio`
-  (`src/scripts/entrada.rs`) testa um a um. Medir com muitos inimigos antes de
-  mexer.
-- [ ] **Teto de operações dos scripts.** São 100.000 (`src/scripts/mod.rs`),
-  contra laço infinito. Tornar configurável só se um script legítimo (sorteio de
-  itens, ondas) esbarrar nele.
+- [x] **Mira no mouse.** Adicionados `mouse_no_chao()`/`mouse_no_chao(altura)`,
+  `mouse_2d()`/`mouse_2d(z)`, `raio_do_mouse()`, `raio_da_tela(x, y)` e
+  `jogo.vista` (`largura`, `altura`), reutilizando `Camera::viewport_to_world`
+  em câmera perspectiva e ortográfica, na aba Jogo e em janela própria.
+- [x] **Material e shader do projeto em modelos.** `Tipo::Modelo` agora aceita
+  `UsaMaterial` (Inspetor, seleção múltipla, arrastar e soltar, MCP e
+  hot-reload), sobrescrevendo as malhas filhas do glTF com `StandardMaterial` ou
+  `ComShader` (incluindo `obj.parametro_1..4` e `obj.cor` no Play) e restaurando
+  os materiais originais ao remover.
+- [x] **Dados comuns a todos os salvamentos.** Adicionados `salvar_global`,
+  `ler_global`, `apagar_global` e `limpar_globais` gravados em `global.ron` com
+  gravação atômica, proteção contra arquivo corrompido e suporte a Web
+  (`localStorage`) e Android.
+- [x] **`raio()` com muitos colisores.** Medido com 500 colisores e 1.000 raios:
+  pré-filtragem por AABB contígua (`Vec3A`) com redução progressiva de alcance
+  baixou de ~19,5 µs/raio para ~2,8 µs/raio (~7x mais rápido), preservando
+  equivalência exata de retorno.
+- [x] **Teto de operações dos scripts.** Tornado configurável em `projeto.ron`,
+  `Editar > Configurações do projeto` e MCP `configurar_projeto`
+  (`limite_de_operacoes`, padrão `100000`, faixa `10000`..`5000000`, nunca
+  desligável) com mensagem clara no Console quando estourado.
 
 ### Erros e incômodos
 
-- [ ] **`AGENTS.md` se contradiz sobre prefabs:** a seção "Prefabs" diz que não
-  há prefab dentro de prefab, mas há (mapa do código e fase 6 deste roteiro).
-- [ ] **Erro falso no servidor dedicado:** `--servidor` sempre registra
-  `ERROR ... Sub app did not exist when trying to add extract_resource for ...
-  ClearColor`, mesmo com o projeto certo.
-- [ ] **Conferir o projeto sem abrir:** um `--conferir`, que valide cenas e
-  scripts e saia com código de erro. Hoje é preciso abrir o servidor e
-  encerrá-lo.
+- [x] **`AGENTS.md` se contradiz sobre prefabs:** seção "Prefabs" atualizada
+  para documentar prefabs aninhados (`DoPrefab { arquivo, parte, no_pai }`) e
+  detecção de ciclos.
+- [x] **Erro falso no servidor dedicado:** `sem_janela()` agora desativa
+  `RenderPlugin` e os plugins de renderização GPU (inicializando manualmente os
+  assets necessários), eliminando o `ERROR` falso de `ExtractResourcePlugin::<ClearColor>`.
+- [x] **Conferir o projeto sem abrir:** adicionada a flag `--conferir`
+  (combinável com `--projeto <pasta>`) para validar `projeto.ron`, cenas,
+  prefabs, materiais, shaders `.wgsl`, idiomas e sintaxe de todos os scripts
+  Rhai sem janela, saindo com `0` ou erro.
 
 ## Ordem sugerida
 

@@ -13,7 +13,8 @@ use formato::escala_padrao;
 pub use formato::{
     Cena, DoPrefab, Objeto, Tipo, conferir, gravar, interpretar, ler, ler_objetos, texto,
 };
-use montar::{aplicar_tipo, medir_modelos};
+pub(crate) use montar::MaterialDoModelo;
+use montar::{aplicar_material_em_modelos, aplicar_tipo, medir_modelos};
 pub use montar::{carregar_cena_do_modelo, carregar_gltf, material_padrao};
 
 use crate::{
@@ -158,7 +159,7 @@ impl Plugin for CenaPlugin {
             .add_message::<PedidoDeCena>()
             .add_systems(Startup, pedir_carregamento)
             .add_systems(PreUpdate, aplicar_tipo)
-            .add_systems(Update, medir_modelos)
+            .add_systems(Update, (medir_modelos, aplicar_material_em_modelos))
             .add_systems(
                 Last,
                 (parentesco::seguir_pais, atender_pedidos)

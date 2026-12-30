@@ -29,6 +29,10 @@ pub enum Comando {
     },
     ProjetosModelo,
     Instalar(PathBuf),
+    /// Valida `projeto.ron`, cenas, prefabs, materiais, shaders e scripts sem abrir janela.
+    Conferir {
+        projeto: Option<PathBuf>,
+    },
     /// Roda o projeto como jogo, sem editor: para testar o multiplayer e como
     /// servidor dedicado.
     Jogo {
@@ -44,6 +48,7 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
     let mut modo_2d_pedido = false;
     let mut versionamento_pedido = None;
     let mut jogo = false;
+    let mut conferir = false;
     let mut partida = Partida::default();
     let mut modelo_pedido = None;
     while let Some(argumento) = argumentos.next() {
@@ -59,6 +64,7 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
                 }
             }
             "--versao" => comando = Comando::Versao,
+            "--conferir" => conferir = true,
             "--novo-projeto" => {
                 comando = Comando::NovoProjeto {
                     pasta: valor()?.into(),
@@ -82,6 +88,12 @@ pub fn interpretar(argumentos: impl IntoIterator<Item = String>) -> Result<Coman
                 jogo = true;
             }
         }
+    }
+    if conferir && jogo {
+        return Err("--conferir não pode ser usado junto com --jogo ou rede".into());
+    }
+    if conferir && let Comando::Editor { projeto } = comando {
+        return Ok(Comando::Conferir { projeto });
     }
     if jogo && let Comando::Editor { projeto } = comando {
         return Ok(Comando::Jogo { projeto, partida });
@@ -123,6 +135,288 @@ pub fn instalar(executavel: &Path, destino: &Path) -> Result<PathBuf, String> {
     let descricao = format!("(\n    versao: \"{VERSAO}\",\n    executavel: \"{nome}\",\n)\n");
     fs::write(pasta.join(ARQUIVO_DO_EDITOR), descricao).map_err(erro)?;
     Ok(pasta)
+}
+
+/// Resultado de `--conferir`: contagens conferidas e todos os problemas achados.
+#[derive(Debug, Default)]
+pub struct RelatorioDeConferencia {
+    pub cenas: usize,
+    pub prefabs: usize,
+    pub materiais: usize,
+    pub shaders: usize,
+    pub scripts: usize,
+    pub idiomas: usize,
+    pub erros: Vec<String>,
+}
+
+impl RelatorioDeConferencia {
+    pub fn imprimir(&self) {
+        if self.erros.is_empty() {
+            println!(
+                "Projeto conferido sem erros ({} cena(s), {} prefab(s), {} material(is), {} shader(s), {} script(s)).",
+                self.cenas, self.prefabs, self.materiais, self.shaders, self.scripts
+            );
+        } else {
+            for erro in &self.erros {
+                eprintln!("- {erro}");
+            }
+        }
+    }
+}
+
+fn listar_com_extensao(base: &Path, extensao: &str) -> Vec<PathBuf> {
+    let mut saida = Vec::new();
+    if !base.is_dir() {
+        return saida;
+    }
+    let mut pilha = vec![base.to_path_buf()];
+    while let Some(pasta) = pilha.pop() {
+        let Ok(entradas) = fs::read_dir(&pasta) else {
+            continue;
+        };
+        for entrada in entradas.flatten() {
+            let caminho = entrada.path();
+            if caminho.is_dir() {
+                pilha.push(caminho);
+            } else if caminho.extension().and_then(|e| e.to_str()) == Some(extensao) {
+                saida.push(caminho);
+            }
+        }
+    }
+    saida.sort();
+    saida
+}
+
+/// Confere `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas e sintaxe de todos os scripts.
+pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConferencia {
+    use crate::{
+        cena::{self, Objeto, Tipo},
+        config::{
+            ARQUIVO_DO_PROJETO, ConfigDoProjeto, LIMITE_DE_OPERACOES_MAX, LIMITE_DE_OPERACOES_MIN,
+        },
+        idioma::Idioma,
+        projeto::Material,
+        visual::shader,
+    };
+
+    let mut rel = RelatorioDeConferencia::default();
+    let raiz = &projeto.raiz;
+
+    // 1. projeto.ron
+    let caminho_config = raiz.join(ARQUIVO_DO_PROJETO);
+    let config = if caminho_config.exists() {
+        match ConfigDoProjeto::tentar_ler(projeto) {
+            Ok(c) => {
+                if c.nome.trim().is_empty() {
+                    rel.erros
+                        .push(format!("{ARQUIVO_DO_PROJETO}: o nome do jogo está vazio"));
+                }
+                if !(LIMITE_DE_OPERACOES_MIN..=LIMITE_DE_OPERACOES_MAX)
+                    .contains(&c.limite_de_operacoes)
+                {
+                    rel.erros.push(format!(
+                        "{ARQUIVO_DO_PROJETO}: limite_de_operacoes ({}) fora da faixa ({LIMITE_DE_OPERACOES_MIN}..={LIMITE_DE_OPERACOES_MAX})",
+                        c.limite_de_operacoes
+                    ));
+                }
+                if !raiz.join(&c.cena_inicial).is_file() {
+                    rel.erros.push(format!(
+                        "{ARQUIVO_DO_PROJETO}: cena inicial não encontrada: {}",
+                        c.cena_inicial
+                    ));
+                }
+                for script in &c.scripts_globais {
+                    if !raiz.join(script).is_file() {
+                        rel.erros.push(format!(
+                            "{ARQUIVO_DO_PROJETO}: script global não encontrado: {script}"
+                        ));
+                    }
+                }
+                if !c.idioma_padrao.is_empty() {
+                    let arq = format!("idiomas/{}.ron", c.idioma_padrao);
+                    if !raiz.join(&arq).is_file() {
+                        rel.erros.push(format!(
+                            "{ARQUIVO_DO_PROJETO}: idioma padrão não encontrado: {arq}"
+                        ));
+                    }
+                }
+                Some(c)
+            }
+            Err(erro) => {
+                rel.erros.push(format!("{ARQUIVO_DO_PROJETO}: {erro}"));
+                None
+            }
+        }
+    } else {
+        let padrao = ConfigDoProjeto::default();
+        if !raiz.join(&padrao.cena_inicial).is_file() {
+            rel.erros.push(format!(
+                "{ARQUIVO_DO_PROJETO} ausente e cena inicial padrão não encontrada: {}",
+                padrao.cena_inicial
+            ));
+        }
+        Some(padrao)
+    };
+    let _ = config;
+
+    let conferir_refs = |origem: &str, objetos: &[Objeto], erros: &mut Vec<String>| {
+        for obj in objetos {
+            if let Some(mat) = &obj.material
+                && !raiz.join(mat).is_file()
+            {
+                erros.push(format!(
+                    "{origem} ({}): material não encontrado: {mat}",
+                    obj.nome
+                ));
+            }
+            for script in &obj.scripts {
+                if !raiz.join(script).is_file() {
+                    erros.push(format!(
+                        "{origem} ({}): script não encontrado: {script}",
+                        obj.nome
+                    ));
+                }
+            }
+            match &obj.tipo {
+                Tipo::Modelo { arquivo } if !arquivo.is_empty() => {
+                    let p = raiz.join(arquivo);
+                    if !p.is_file() {
+                        erros.push(format!(
+                            "{origem} ({}): modelo não encontrado: {arquivo}",
+                            obj.nome
+                        ));
+                    } else if let Err(erro) = crate::projeto::conferir_modelo(&p) {
+                        erros.push(format!(
+                            "{origem} ({}): modelo inválido ({arquivo}): {erro}",
+                            obj.nome
+                        ));
+                    }
+                }
+                Tipo::Terreno { arquivo }
+                | Tipo::Vegetacao { arquivo }
+                | Tipo::MapaDeBlocos { arquivo, .. }
+                    if !arquivo.is_empty() && !raiz.join(arquivo).is_file() =>
+                {
+                    erros.push(format!(
+                        "{origem} ({}): arquivo não encontrado: {arquivo}",
+                        obj.nome
+                    ));
+                }
+                Tipo::Trecho { cena, .. } if !cena.is_empty() && !raiz.join(cena).is_file() => {
+                    erros.push(format!(
+                        "{origem} ({}): cena de trecho não encontrada: {cena}",
+                        obj.nome
+                    ));
+                }
+                _ => {}
+            }
+        }
+    };
+
+    // 2. Cenas
+    for caminho in listar_com_extensao(&raiz.join("cenas"), "ron") {
+        rel.cenas += 1;
+        let nome = projeto.relativo(&caminho);
+        match cena::ler(&caminho) {
+            Ok(cena) => conferir_refs(&nome, &cena.objetos, &mut rel.erros),
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    // 3. Prefabs
+    for caminho in listar_com_extensao(&raiz.join("prefabs"), "ron") {
+        rel.prefabs += 1;
+        let nome = projeto.relativo(&caminho);
+        match cena::ler_objetos(&caminho) {
+            Ok(prefab) => {
+                if prefab.objetos.is_empty() {
+                    rel.erros.push(format!("{nome}: prefab vazio"));
+                }
+                if prefab.objetos.iter().any(|o| o.tipo == Tipo::Camera) {
+                    rel.erros
+                        .push(format!("{nome}: prefab não pode conter câmera"));
+                }
+                conferir_refs(&nome, &prefab.objetos, &mut rel.erros);
+            }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    // 4. Materiais
+    for caminho in listar_com_extensao(&raiz.join("materiais"), "ron") {
+        rel.materiais += 1;
+        let nome = projeto.relativo(&caminho);
+        match Material::ler(&caminho) {
+            Ok(mat) => {
+                if !mat.shader.is_empty() && !raiz.join(&mat.shader).is_file() {
+                    rel.erros
+                        .push(format!("{nome}: shader não encontrado: {}", mat.shader));
+                }
+                for (rotulo, arq) in [
+                    ("textura", &mat.textura),
+                    ("normal", &mat.normal),
+                    ("textura_de_metal", &mat.textura_de_metal),
+                    ("oclusao", &mat.oclusao),
+                    ("textura_emissiva", &mat.textura_emissiva),
+                ] {
+                    if !arq.is_empty() && !raiz.join(arq).is_file() {
+                        rel.erros
+                            .push(format!("{nome}: {rotulo} não encontrada: {arq}"));
+                    }
+                }
+            }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    // 5. Shaders (.wgsl)
+    for caminho in listar_com_extensao(&raiz.join("shaders"), "wgsl") {
+        rel.shaders += 1;
+        let nome = projeto.relativo(&caminho);
+        match fs::read_to_string(&caminho) {
+            Ok(codigo) => {
+                if let Err(erro) = shader::conferir(&codigo) {
+                    rel.erros.push(format!("{nome}: {erro}"));
+                }
+            }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    // 6. Scripts Rhai (scripts/ e extensoes/)
+    let mut motor = rhai::Engine::new();
+    // Mesmo limite de profundidade de expressão do motor dos scripts (`scripts/mod.rs`).
+    motor.set_max_expr_depths(128, 128);
+    for pasta in ["scripts", "extensoes"] {
+        for caminho in listar_com_extensao(&raiz.join(pasta), "rhai") {
+            rel.scripts += 1;
+            let nome = projeto.relativo(&caminho);
+            match fs::read_to_string(&caminho) {
+                Ok(codigo) => {
+                    if let Err(erro) = motor.compile(&codigo) {
+                        rel.erros.push(format!("{nome}: {erro}"));
+                    }
+                }
+                Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+            }
+        }
+    }
+
+    // 7. Idiomas
+    for caminho in listar_com_extensao(&raiz.join("idiomas"), "ron") {
+        rel.idiomas += 1;
+        let nome = projeto.relativo(&caminho);
+        match fs::read_to_string(&caminho) {
+            Ok(texto) => {
+                if let Err(erro) = Idioma::interpretar(&texto) {
+                    rel.erros.push(format!("{nome}: {erro}"));
+                }
+            }
+            Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    rel
 }
 
 #[cfg(test)]
@@ -202,8 +496,97 @@ mod testes {
             })
         );
         assert_eq!(de(&["--projetos-modelo"]), Ok(Comando::ProjetosModelo));
+        assert_eq!(de(&["--conferir"]), Ok(Comando::Conferir { projeto: None }));
+        assert_eq!(
+            de(&["--projeto", "/p", "--conferir"]),
+            Ok(Comando::Conferir {
+                projeto: Some("/p".into())
+            })
+        );
+        assert_eq!(
+            de(&["--conferir", "--projeto", "/p"]),
+            Ok(Comando::Conferir {
+                projeto: Some("/p".into())
+            })
+        );
+        assert!(de(&["--conferir", "--servidor"]).is_err());
         assert!(de(&["--projeto"]).is_err());
         assert!(de(&["--outra"]).is_err());
+    }
+
+    #[test]
+    fn conferir_projeto_valida_valido_e_detecta_erros() {
+        let base = std::env::temp_dir().join(format!("chronos-conferir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        crate::projeto::criar_projeto(&base, Some("Teste"), false, None).unwrap();
+        let projeto = crate::projeto::Projeto {
+            raiz: base.join("assets"),
+        };
+
+        // Projeto recém-criado passa limpo.
+        let ok = conferir_projeto(&projeto);
+        assert!(ok.erros.is_empty(), "erros inesperados: {:?}", ok.erros);
+        assert_eq!(ok.cenas, 1);
+
+        // Adiciona um material válido, um shader válido e um script válido.
+        fs::write(
+            projeto.raiz.join("shaders/bom.wgsl"),
+            crate::projeto::SHADER_NOVO,
+        )
+        .unwrap();
+        fs::write(
+            projeto.raiz.join("materiais/bom.ron"),
+            "(cor: (200, 100, 50), metalico: 0.0, rugosidade: 0.5, shader: \"shaders/bom.wgsl\")",
+        )
+        .unwrap();
+        fs::write(
+            projeto.raiz.join("scripts/bom.rhai"),
+            "fn atualizar(obj, dt) { obj }\n",
+        )
+        .unwrap();
+        let ok2 = conferir_projeto(&projeto);
+        assert!(ok2.erros.is_empty(), "erros inesperados: {:?}", ok2.erros);
+        assert_eq!((ok2.materiais, ok2.shaders, ok2.scripts), (1, 1, 1));
+
+        // Introduz erros em projeto.ron, cena, prefab, material, shader e script.
+        fs::write(
+            projeto.raiz.join("projeto.ron"),
+            "(nome: \"X\", campo_invalido: 1)",
+        )
+        .unwrap();
+        fs::write(projeto.raiz.join("cenas/sem_cam.ron"), "(objetos: [])").unwrap();
+        fs::write(
+            projeto.raiz.join("prefabs/ruim.ron"),
+            "(objetos: [(nome: \"Cam\", tipo: Camera)])",
+        )
+        .unwrap();
+        fs::write(
+            projeto.raiz.join("materiais/ruim.ron"),
+            "(cor: (255, 0, 0), metalico: 0.0, rugosidade: 0.5, shader: \"shaders/falta.wgsl\")",
+        )
+        .unwrap();
+        fs::write(projeto.raiz.join("shaders/ruim.wgsl"), "fn errado() {}").unwrap();
+        fs::write(
+            projeto.raiz.join("scripts/ruim.rhai"),
+            "fn atualizar(obj { ",
+        )
+        .unwrap();
+
+        let ruim = conferir_projeto(&projeto);
+        assert!(
+            ruim.erros.len() >= 6,
+            "esperava ao menos 6 erros, achou: {:?}",
+            ruim.erros
+        );
+        let junto = ruim.erros.join("\n");
+        assert!(junto.contains("projeto.ron"), "{junto}");
+        assert!(junto.contains("cenas/sem_cam.ron"), "{junto}");
+        assert!(junto.contains("prefabs/ruim.ron"), "{junto}");
+        assert!(junto.contains("materiais/ruim.ron"), "{junto}");
+        assert!(junto.contains("shaders/ruim.wgsl"), "{junto}");
+        assert!(junto.contains("scripts/ruim.rhai"), "{junto}");
+
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

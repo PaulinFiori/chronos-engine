@@ -504,6 +504,63 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
         &mut h,
         Visual::Ortografica(n(&altura))
     ));
+    fn mapa_do_raio(raio: Ray3d) -> Dynamic {
+        let mut m = Map::new();
+        for (chave, valor) in [
+            ("ox", raio.origin.x),
+            ("oy", raio.origin.y),
+            ("oz", raio.origin.z),
+            ("dx", raio.direction.x),
+            ("dy", raio.direction.y),
+            ("dz", raio.direction.z),
+        ] {
+            m.insert(chave.into(), Dynamic::from_float(f64::from(valor)));
+        }
+        m.into()
+    }
+    fn mapa_do_ponto(ponto: Vec3) -> Dynamic {
+        let mut m = Map::new();
+        for (chave, valor) in [("x", ponto.x), ("y", ponto.y), ("z", ponto.z)] {
+            m.insert(chave.into(), Dynamic::from_float(f64::from(valor)));
+        }
+        m.into()
+    }
+    registrar!("raio_do_mouse", |h| {
+        h.camera
+            .as_ref()
+            .and_then(|c| c.raio_do_mouse())
+            .map_or(Dynamic::UNIT, mapa_do_raio)
+    });
+    registrar!("raio_da_tela", |h, x: Dynamic, y: Dynamic| {
+        h.camera
+            .as_ref()
+            .and_then(|c| c.raio_em(Vec2::new(n(&x), n(&y))))
+            .map_or(Dynamic::UNIT, mapa_do_raio)
+    });
+    registrar!("mouse_no_chao", |h| {
+        h.camera
+            .as_ref()
+            .and_then(|c| c.no_chao(0.0))
+            .map_or(Dynamic::UNIT, mapa_do_ponto)
+    });
+    registrar!("mouse_no_chao", |h, altura: Dynamic| {
+        h.camera
+            .as_ref()
+            .and_then(|c| c.no_chao(n(&altura)))
+            .map_or(Dynamic::UNIT, mapa_do_ponto)
+    });
+    registrar!("mouse_2d", |h| {
+        h.camera
+            .as_ref()
+            .and_then(|c| c.no_plano_xy(0.0))
+            .map_or(Dynamic::UNIT, mapa_do_ponto)
+    });
+    registrar!("mouse_2d", |h, z: Dynamic| {
+        h.camera
+            .as_ref()
+            .and_then(|c| c.no_plano_xy(n(&z)))
+            .map_or(Dynamic::UNIT, mapa_do_ponto)
+    });
     registrar!("bloco_em", |h, nome: &str, x: Dynamic, y: Dynamic| {
         let Some((transform, mapa)) = h.mapas_2d.get(nome) else {
             return 0i64;
@@ -659,6 +716,34 @@ pub(super) fn registrar_jogo(
     motor.register_fn("apagar_valor", move |chave: &str| {
         if let Ok(mut p) = com.write() {
             p.apagar_valor(chave);
+        }
+    });
+    let com = progresso.clone();
+    motor.register_fn("salvar_global", move |chave: &str, valor: Dynamic| {
+        if let Ok(mut p) = com.write() {
+            p.salvar_global(chave, &valor);
+        }
+    });
+    let com = progresso.clone();
+    motor.register_fn("ler_global", move |chave: &str| {
+        let valor = com.read().ok().and_then(|p| p.ler_global(chave));
+        valor.unwrap_or(Dynamic::UNIT)
+    });
+    let com = progresso.clone();
+    motor.register_fn("ler_global", move |chave: &str, padrao: Dynamic| {
+        let valor = com.read().ok().and_then(|p| p.ler_global(chave));
+        valor.unwrap_or(padrao)
+    });
+    let com = progresso.clone();
+    motor.register_fn("apagar_global", move |chave: &str| {
+        if let Ok(mut p) = com.write() {
+            p.apagar_global(chave);
+        }
+    });
+    let com = progresso.clone();
+    motor.register_fn("limpar_globais", move || {
+        if let Ok(mut p) = com.write() {
+            p.limpar_globais();
         }
     });
     let com = progresso.clone();

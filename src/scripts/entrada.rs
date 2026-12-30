@@ -493,6 +493,15 @@ impl Entrada {
         mapa.insert("fps".into(), Dynamic::from_float(f64::from(fps)));
     }
 
+    /// `jogo.vista`: largura e altura lógicas da vista do jogo em pixels.
+    pub fn com_vista(&mut self, tamanho: Vec2) {
+        let mapa = Arc::make_mut(&mut self.mapa);
+        let mut vista = Map::new();
+        vista.insert("largura".into(), Dynamic::from_float(f64::from(tamanho.x)));
+        vista.insert("altura".into(), Dynamic::from_float(f64::from(tamanho.y)));
+        mapa.insert("vista".into(), Dynamic::from(MapaLeitura::de(vista)));
+    }
+
     pub fn com_variaveis(&mut self, nome: &str, variaveis: &Map) {
         if variaveis.is_empty() {
             return;
@@ -562,27 +571,153 @@ pub struct Alvo {
     pub rotacao: Quat,
 }
 
+/// Índice de colisores com AABBs contíguas (`Vec3A`) para rejeição rápida antes
+/// do `cast_ray` exato no `Collider`.
+#[derive(Default)]
+pub struct AlvosDoRaio {
+    caixas: Vec<(bevy::math::Vec3A, bevy::math::Vec3A)>,
+    itens: Vec<Alvo>,
+}
+
+impl AlvosDoRaio {
+    pub fn de(alvos: Vec<Alvo>) -> Self {
+        use avian3d::prelude::SimpleCollider;
+        let caixas = alvos
+            .iter()
+            .map(|a| {
+                let aabb = a.forma.aabb(a.posicao, a.rotacao, 1e-4);
+                (
+                    bevy::math::Vec3A::from(aabb.min),
+                    bevy::math::Vec3A::from(aabb.max),
+                )
+            })
+            .collect();
+        Self {
+            caixas,
+            itens: alvos,
+        }
+    }
+
+    /// Primeiro colisor atingido pelo raio `(origem, direcao)` até `alcance` (> 1e-4).
+    pub fn primeiro_toque(
+        &self,
+        origem: Vec3,
+        direcao: Vec3,
+        alcance: f32,
+    ) -> Option<(f32, Vec3, &str)> {
+        if alcance <= 1e-4 || self.itens.is_empty() {
+            return None;
+        }
+        let direcao = direcao.try_normalize()?;
+        let o = bevy::math::Vec3A::from(origem);
+        let inv = bevy::math::Vec3A::new(1.0 / direcao.x, 1.0 / direcao.y, 1.0 / direcao.z);
+        let mut melhor_t = alcance;
+        let mut achado: Option<(f32, Vec3, &str)> = None;
+        for (i, &(min, max)) in self.caixas.iter().enumerate() {
+            if !acerta_aabb(o, inv, min, max, melhor_t) {
+                continue;
+            }
+            let alvo = &self.itens[i];
+            if let Some((distancia, normal)) =
+                alvo.forma
+                    .cast_ray(alvo.posicao, alvo.rotacao, origem, direcao, melhor_t, true)
+                && distancia > 1e-4
+                && (achado.is_none() || distancia < melhor_t)
+            {
+                melhor_t = distancia;
+                achado = Some((distancia, normal, alvo.nome.as_str()));
+            }
+        }
+        achado
+    }
+}
+
+/// Teste rápido de raio contra AABB (método das placas). Aceita `t` em `[0, limite]`.
+#[inline]
+fn acerta_aabb(
+    origem: bevy::math::Vec3A,
+    inv_dir: bevy::math::Vec3A,
+    min: bevy::math::Vec3A,
+    max: bevy::math::Vec3A,
+    limite: f32,
+) -> bool {
+    let t1 = (min - origem) * inv_dir;
+    let t2 = (max - origem) * inv_dir;
+    // Em IEEE-754, `min`/`max` do glam ignoram `NaN` quando um eixo é 0 * inf,
+    // preservando o intervalo dos demais eixos (e se o raio está fora naquele eixo,
+    // o sinal de `(min - origem)` e `(max - origem)` é igual e gera +inf ou -inf).
+    let tmin = t1.min(t2).max_element().max(0.0);
+    let tmax = t1.max(t2).min_element().min(limite);
+    tmax >= tmin
+}
+
+/// Retrato da câmera da cena neste quadro, para projetar pontos da tela e do mouse no mundo.
+#[derive(Clone)]
+pub struct CameraDaVista {
+    pub camera: Camera,
+    pub transform: GlobalTransform,
+    /// Canto superior esquerdo da viewport em coordenadas lógicas da janela.
+    pub canto: Vec2,
+    /// Posição do cursor na vista do jogo (em pixels); `None` quando está fora da vista.
+    pub mouse: Option<Vec2>,
+}
+
+impl CameraDaVista {
+    /// Raio saindo da câmera passando por `pos_na_vista` (pixels a partir do canto da vista).
+    pub fn raio_em(&self, pos_na_vista: Vec2) -> Option<Ray3d> {
+        if !pos_na_vista.is_finite() {
+            return None;
+        }
+        self.camera
+            .viewport_to_world(&self.transform, self.canto + pos_na_vista)
+            .ok()
+    }
+
+    /// Raio saindo da câmera passando pelo cursor do mouse.
+    pub fn raio_do_mouse(&self) -> Option<Ray3d> {
+        self.mouse.and_then(|pos| self.raio_em(pos))
+    }
+
+    /// Ponto onde o raio do mouse cruza o plano horizontal `y = altura`.
+    pub fn no_chao(&self, altura: f32) -> Option<Vec3> {
+        if !altura.is_finite() {
+            return None;
+        }
+        let raio = self.raio_do_mouse()?;
+        let t = raio.intersect_plane(Vec3::Y * altura, InfinitePlane3d::new(Vec3::Y))?;
+        let ponto = raio.get_point(t);
+        ponto.is_finite().then_some(ponto)
+    }
+
+    /// Ponto onde o raio do mouse cruza o plano frontal `z = profundidade` (jogos 2D).
+    pub fn no_plano_xy(&self, profundidade: f32) -> Option<Vec3> {
+        if !profundidade.is_finite() {
+            return None;
+        }
+        let raio = self.raio_do_mouse()?;
+        let t = raio.intersect_plane(Vec3::Z * profundidade, InfinitePlane3d::new(Vec3::Z))?;
+        let ponto = raio.get_point(t);
+        ponto.is_finite().then_some(ponto)
+    }
+}
+
 /// `raio(x, y, z, dx, dy, dz, alcance)`: o mais perto, ou `()`. Ignora o que
 /// contém a origem, para o objeto não acertar a si mesmo.
-pub(super) fn lancar_raio(alvos: &[Alvo], origem: Vec3, direcao: Vec3, alcance: f32) -> Dynamic {
-    let Some(direcao) = direcao.try_normalize() else {
+pub(super) fn lancar_raio(
+    alvos: &AlvosDoRaio,
+    origem: Vec3,
+    direcao: Vec3,
+    alcance: f32,
+) -> Dynamic {
+    let Some((distancia, normal, nome)) = alvos.primeiro_toque(origem, direcao, alcance) else {
         return Dynamic::UNIT;
     };
-    let mais_perto = alvos
-        .iter()
-        .filter_map(|alvo| {
-            alvo.forma
-                .cast_ray(alvo.posicao, alvo.rotacao, origem, direcao, alcance, true)
-                .filter(|(distancia, _)| *distancia > 1e-4)
-                .map(|(distancia, normal)| (distancia, normal, &alvo.nome))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((distancia, normal, nome)) = mais_perto else {
+    let Some(direcao) = direcao.try_normalize() else {
         return Dynamic::UNIT;
     };
     let ponto = origem + direcao * distancia;
     let mut toque = Map::new();
-    toque.insert("nome".into(), nome.clone().into());
+    toque.insert("nome".into(), nome.to_string().into());
     let numeros = [
         ("distancia", distancia),
         ("x", ponto.x),

@@ -7,7 +7,15 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 130] = [
+pub const DA_ENGINE: [&str; 138] = [
+    "mouse_no_chao",
+    "mouse_2d",
+    "raio_do_mouse",
+    "raio_da_tela",
+    "salvar_global",
+    "ler_global",
+    "apagar_global",
+    "limpar_globais",
     "sortear",
     "embaralhar",
     "hospedar",
@@ -193,7 +201,8 @@ const DO_REDE: [&str; 11] = [
     "jogadores",
     "salas",
 ];
-const DO_JOGO: [&str; 22] = [
+const DO_JOGO: [&str; 23] = [
+    "vista",
     "rede",
     "digitado",
     "fps",
@@ -243,6 +252,7 @@ const DO_CONTROLE: [&str; 21] = [
 const DO_MOUSE: [&str; 8] = [
     "x", "y", "dx", "dy", "rolagem", "esquerdo", "direito", "meio",
 ];
+const DO_VISTA: [&str; 2] = ["largura", "altura"];
 const MAXIMO: usize = 40;
 
 fn letra(c: char) -> bool {
@@ -307,6 +317,7 @@ pub fn sugerir(
         }
         Some("jogo.controle") => textos(&DO_CONTROLE),
         Some("jogo.mouse") => textos(&DO_MOUSE),
+        Some("jogo.vista") => textos(&DO_VISTA),
         Some(_) => return None,
         None if prefixo.is_empty() && !pedido => return None,
         None if prefixo.starts_with(|c: char| c.is_ascii_digit()) => return None,

@@ -114,7 +114,7 @@ pub fn desenhar(
             if mesmo_tipo {
                 editar_tipo(ui, objetos, &retratos, projeto);
             }
-            if retratos.iter().all(|r| r.tipo.tem_malha()) {
+            if retratos.iter().all(|r| r.tipo.aceita_material()) {
                 editar_materiais(ui, commands, objetos, &retratos, mesmo_tipo, projeto);
             }
             secao(ui, "Scripts", |ui| {
@@ -506,7 +506,11 @@ fn editar_materiais(
 ) {
     let principal = &retratos[retratos.len() - 1];
     // Formas diferentes ainda têm a cor em comum.
-    if !mesmo_tipo && retratos.iter().all(|r| r.material.is_none()) {
+    if !mesmo_tipo
+        && retratos
+            .iter()
+            .all(|r| r.material.is_none() && r.tipo.tem_malha())
+    {
         let mut tipo = principal.tipo.clone();
         let Some(&mut antes) = cor_de(&mut tipo) else {
             return;

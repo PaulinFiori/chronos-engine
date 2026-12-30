@@ -208,21 +208,18 @@ pub fn desenhar(
                 pintura.inspetor(ui, &tipo, projeto);
             }
 
-            if matches!(
-                *tipo,
-                Tipo::Plano { .. }
-                    | Tipo::Capsula { .. }
-                    | Tipo::Caixa { .. }
-                    | Tipo::Esfera { .. }
-            ) {
+            if tipo.aceita_material() {
                 let atual = usa_material.map(|m| m.0.clone());
                 secao(ui, "Material em arquivo", |ui| {
                     let opcoes = projeto.todos(Item::Material);
-                    if let Some(novo) = escolher(ui, "material", atual, opcoes, false) {
+                    if let Some(novo) = escolher(ui, "material", atual.clone(), opcoes, false) {
                         match novo {
                             Some(a) => commands.entity(entidade).insert(UsaMaterial(a)),
                             None => commands.entity(entidade).remove::<UsaMaterial>(),
                         };
+                    }
+                    if matches!(*tipo, Tipo::Modelo { .. }) && atual.is_none() {
+                        ui.weak("Sem material escolhido, valem os materiais do próprio modelo.");
                     }
                 });
             }

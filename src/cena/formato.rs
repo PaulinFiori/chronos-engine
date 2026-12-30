@@ -395,6 +395,11 @@ impl Tipo {
             Self::Plano { .. } | Self::Capsula { .. } | Self::Caixa { .. } | Self::Esfera { .. }
         )
     }
+
+    /// Aceita `UsaMaterial` (formas primitivas e modelos 3D `.glb`/`.gltf`).
+    pub fn aceita_material(&self) -> bool {
+        self.tem_malha() || matches!(self, Self::Modelo { .. })
+    }
 }
 
 pub(super) fn escala_padrao() -> (f32, f32, f32) {
