@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.12.1 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.12.2 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,13 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.12.2
+
+- Foco de teclado no Play dentro do editor: `Tab`, setas e demais teclas ficam
+  no jogo em vez de navegar pelos menus do topo quando a aba Jogo está ativa e
+  nenhum campo de texto do editor está focado; dar Play, retomar ou clicar na
+  vista do jogo devolve o foco ao jogo automaticamente.
 
 ## Novidades da 0.12.1
 

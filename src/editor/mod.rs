@@ -135,16 +135,51 @@ impl Plugin for EditorPlugin {
     }
 }
 
-/// Com o cursor preso no jogo, mouse e teclado não chegam aos painéis. Os
-/// atalhos do editor (Ctrl+P) vêm do Bevy e continuam valendo.
+/// Com o cursor preso no jogo, mouse e teclado não chegam aos painéis. Com o
+/// jogo rodando na aba Jogo e nenhum campo de texto do editor focado, só o
+/// teclado é retido do egui (impedindo que Tab e setas naveguem pelos menus do
+/// editor), mantendo o mouse livre para clicar nos painéis. Os atalhos do
+/// editor (Ctrl+P, Ctrl+S) vêm do Bevy e continuam valendo.
 fn calar_os_paineis(jogo: Res<Jogo>, mut entradas: Query<&mut EguiInput>) {
-    if !jogo.trava.travada() {
+    if jogo.trava.travada() {
+        for mut entrada in &mut entradas {
+            entrada.events.clear();
+            entrada.events.push(egui::Event::PointerGone);
+        }
         return;
     }
-    for mut entrada in &mut entradas {
-        entrada.events.clear();
-        entrada.events.push(egui::Event::PointerGone);
+    if deve_reter_teclado_no_jogo(&jogo) {
+        for mut entrada in &mut entradas {
+            reter_teclado(&mut entrada.events);
+        }
     }
+}
+
+fn deve_reter_teclado_no_jogo(jogo: &Jogo) -> bool {
+    jogo.modo == Modo::Jogando && jogo.teclado_livre && jogo.area_do_jogo.is_some()
+}
+
+fn reter_teclado(eventos: &mut Vec<egui::Event>) {
+    eventos.retain(|e| {
+        !matches!(
+            e,
+            egui::Event::Key { .. }
+                | egui::Event::Text(_)
+                | egui::Event::Ime(_)
+                | egui::Event::Copy
+                | egui::Event::Cut
+                | egui::Event::Paste(_)
+        )
+    });
+}
+
+/// Tira o foco de teclado do widget atual do egui, devolvendo as teclas ao jogo.
+fn soltar_foco(ctx: &egui::Context) {
+    ctx.memory_mut(|m| {
+        if let Some(foco) = m.focused() {
+            m.surrender_focus(foco);
+        }
+    });
 }
 
 /// No editor, o "Sair" do jogo para o Play.
@@ -245,6 +280,8 @@ struct Estado<'w, 's> {
     nos: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
     gesto: Local<'s, interface::Gesto>,
     salvar_de_novo: Local<'s, bool>,
+    /// O modo do Play no quadro anterior, para soltar o foco ao entrar em jogo.
+    modo_anterior: Local<'s, Modo>,
     /// A pergunta sobre a cena mudada por fora está na tela.
     conflito_aberto: Local<'s, bool>,
     preferencias: ResMut<'w, Preferencias>,
@@ -473,11 +510,7 @@ fn desenhar_editor(
     let editando = !estado.jogo.rodando();
     // Um campo de texto com o foco roubaria as teclas do jogo.
     if estado.jogo.trava.travada() {
-        ctx.memory_mut(|m| {
-            if let Some(foco) = m.focused() {
-                m.surrender_focus(foco);
-            }
-        });
+        soltar_foco(ctx);
     }
     let digitando = ctx.egui_wants_keyboard_input();
     estado.jogo.teclado_livre = !digitando;
@@ -981,8 +1014,12 @@ fn desenhar_editor(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
+                        let aba_antes = *estado.aba;
                         let abas = [(Aba::Cena, "Cena"), (Aba::Jogo, "Jogo")];
                         tema::segmentos(ui, &mut *estado.aba, &abas, tema::paleta().destaque);
+                        if !editando && aba_antes != Aba::Jogo && *estado.aba == Aba::Jogo {
+                            soltar_foco(ui.ctx());
+                        }
                         if *estado.aba == Aba::Cena {
                             let (_, _, transform, controle) = &mut *camera;
                             let antes = controle.modo_2d;
@@ -1052,6 +1089,11 @@ fn desenhar_editor(
                     &mut estado.selecionado,
                     &mut estado.gesto,
                 );
+            } else if resposta.hovered()
+                && ui.input(|i| i.pointer.any_pressed())
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                soltar_foco(ui.ctx());
             }
             // Uma cena se solta em qualquer ponto da vista.
             if let Some((Item::Cena, caminho)) = arrastar::arrastado(ui.ctx())
@@ -1306,6 +1348,11 @@ fn desenhar_editor(
         }
     }
     executar_comando(comando, &mut estado, &retrato, editando, alterada);
+    // Ao iniciar ou retomar o Play, devolve o foco do teclado para o jogo.
+    if *estado.modo_anterior != Modo::Jogando && estado.jogo.modo == Modo::Jogando {
+        soltar_foco(ctx);
+    }
+    *estado.modo_anterior = estado.jogo.modo;
     if editando && let Some((raiz, arquivo_do_prefab)) = estado.perguntas.first().cloned() {
         let mut lista = retrato.0.clone();
         let outras = prefab::contar(&lista, &arquivo_do_prefab).saturating_sub(1);
@@ -1395,6 +1442,8 @@ fn desenhar_editor(
     estado.scripts.definir_pontos(pontos);
     // Clique fora da vista do jogo não chega aos scripts.
     estado.jogo.mouse_livre = na_vista && *estado.aba == Aba::Jogo;
+    // Atualiza depois dos painéis e do Play, para o próximo PreUpdate já saber se o teclado é do jogo.
+    estado.jogo.teclado_livre = !ctx.egui_wants_keyboard_input();
     // Com uma janela ou um menu abertos, o cursor não fica preso.
     let sem_nada_por_cima = !estado.janela.aberta()
         && !estado.painel.com_janela()
@@ -1582,4 +1631,70 @@ fn desenhar_barra_de_status(
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn retem_teclado_no_jogo_so_jogando_com_vista_e_sem_campo_focado() {
+        let vista = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+        let mut jogo = Jogo::default();
+        assert!(!deve_reter_teclado_no_jogo(&jogo));
+
+        jogo.modo = Modo::Jogando;
+        jogo.teclado_livre = true;
+        jogo.area_do_jogo = vista;
+        assert!(deve_reter_teclado_no_jogo(&jogo));
+
+        // Digitando em um campo do Inspetor ou Script durante o Play.
+        jogo.teclado_livre = false;
+        assert!(!deve_reter_teclado_no_jogo(&jogo));
+
+        // Aba Cena, menu aberto ou modal sobre a vista.
+        jogo.teclado_livre = true;
+        jogo.area_do_jogo = None;
+        assert!(!deve_reter_teclado_no_jogo(&jogo));
+
+        // Jogo pausado pelo editor (ou em ponto de parada).
+        jogo.area_do_jogo = vista;
+        jogo.modo = Modo::Pausado;
+        assert!(!deve_reter_teclado_no_jogo(&jogo));
+    }
+
+    #[test]
+    fn reter_teclado_tira_tab_e_teclas_mas_mantem_mouse() {
+        let mut eventos = vec![
+            egui::Event::PointerMoved(egui::pos2(10.0, 20.0)),
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("a".into()),
+            egui::Event::Copy,
+            egui::Event::PointerButton {
+                pos: egui::pos2(10.0, 20.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+
+        reter_teclado(&mut eventos);
+
+        assert_eq!(eventos.len(), 2);
+        assert!(matches!(eventos[0], egui::Event::PointerMoved(_)));
+        assert!(matches!(eventos[1], egui::Event::PointerButton { .. }));
+    }
 }
