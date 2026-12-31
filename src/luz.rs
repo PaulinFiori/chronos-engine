@@ -24,7 +24,7 @@ use bevy::{
     image::{ImageSampler, ImageSamplerDescriptor},
     light::GlobalAmbientLight,
     math::Affine3A,
-    mesh::VertexAttributeValues,
+    mesh::{VertexAttributeValues, skinning::SkinnedMesh},
     pbr::Lightmap,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -83,10 +83,125 @@ impl Qualidade {
     }
 }
 
-/// Onde a luz de um objeto está no atlas.
+/// Resultado da validação do segundo canal UV (`TEXCOORD_1`) de uma malha para lightmap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidacaoUv2 {
+    Valido,
+    Ausente,
+    ForaDaFaixa,
+    Degenerado,
+    Sobreposto(u8),
+}
+
+impl ValidacaoUv2 {
+    pub fn motivo(self) -> Option<String> {
+        match self {
+            Self::Valido => None,
+            Self::Ausente => Some("sem segundo canal UV (TEXCOORD_1)".into()),
+            Self::ForaDaFaixa => Some("UV2 fora do intervalo [0, 1] ou inválido".into()),
+            Self::Degenerado => Some("UV2 com área nula (triângulos degenerados)".into()),
+            Self::Sobreposto(pct) => Some(format!("UV2 com sobreposição ({pct}% das células)")),
+        }
+    }
+}
+
+/// Valida se `malha` possui `ATTRIBUTE_UV_1` (`TEXCOORD_1`) válido e sem sobreposição grave.
+pub fn validar_uv2(malha: &Mesh) -> ValidacaoUv2 {
+    let Some(VertexAttributeValues::Float32x2(uvs)) = malha.attribute(Mesh::ATTRIBUTE_UV_1) else {
+        return ValidacaoUv2::Ausente;
+    };
+    if uvs.is_empty() {
+        return ValidacaoUv2::Ausente;
+    }
+    for &[u, v] in uvs {
+        if !u.is_finite()
+            || !v.is_finite()
+            || !(-0.01..=1.01).contains(&u)
+            || !(-0.01..=1.01).contains(&v)
+        {
+            return ValidacaoUv2::ForaDaFaixa;
+        }
+    }
+    let indices: Vec<u32> = match malha.indices() {
+        Some(i) => i.iter().map(|idx| idx as u32).collect(),
+        None => (0..uvs.len() as u32).collect(),
+    };
+    const GRADE: usize = 64;
+    let mut dono = vec![u32::MAX; GRADE * GRADE];
+    let mut cobertas = 0usize;
+    let mut sobrepostas = 0usize;
+    let mut area_total = 0.0_f32;
+    let mut sobre_ja = vec![false; GRADE * GRADE];
+
+    for (ti, tri) in indices.chunks_exact(3).enumerate() {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            uvs.get(tri[0] as usize),
+            uvs.get(tri[1] as usize),
+            uvs.get(tri[2] as usize),
+        ) else {
+            continue;
+        };
+        let (a, b, c) = (Vec2::from(a), Vec2::from(b), Vec2::from(c));
+        let area2 = (b - a).perp_dot(c - a);
+        let area = area2.abs() * 0.5;
+        if area < 1e-7 {
+            continue;
+        }
+        area_total += area;
+        let min_x = (a.x.min(b.x).min(c.x) * GRADE as f32)
+            .floor()
+            .clamp(0.0, (GRADE - 1) as f32) as usize;
+        let max_x = (a.x.max(b.x).max(c.x) * GRADE as f32)
+            .floor()
+            .clamp(0.0, (GRADE - 1) as f32) as usize;
+        let min_y = (a.y.min(b.y).min(c.y) * GRADE as f32)
+            .floor()
+            .clamp(0.0, (GRADE - 1) as f32) as usize;
+        let max_y = (a.y.max(b.y).max(c.y) * GRADE as f32)
+            .floor()
+            .clamp(0.0, (GRADE - 1) as f32) as usize;
+        let sinal = area2.signum();
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let p = Vec2::new(
+                    (x as f32 + 0.5) / GRADE as f32,
+                    (y as f32 + 0.5) / GRADE as f32,
+                );
+                let e0 = (b - a).perp_dot(p - a) * sinal;
+                let e1 = (c - b).perp_dot(p - b) * sinal;
+                let e2 = (a - c).perp_dot(p - c) * sinal;
+                if e0 >= -1e-4 && e1 >= -1e-4 && e2 >= -1e-4 {
+                    let idx = y * GRADE + x;
+                    if dono[idx] == u32::MAX {
+                        dono[idx] = ti as u32;
+                        cobertas += 1;
+                    } else if dono[idx] != ti as u32 && !sobre_ja[idx] {
+                        sobre_ja[idx] = true;
+                        sobrepostas += 1;
+                    }
+                }
+            }
+        }
+    }
+    if area_total < 1e-6 {
+        return ValidacaoUv2::Degenerado;
+    }
+    if cobertas > 0 {
+        let pct = ((sobrepostas * 100) / cobertas).min(100) as u8;
+        if pct > 15 {
+            return ValidacaoUv2::Sobreposto(pct);
+        }
+    }
+    ValidacaoUv2::Valido
+}
+
+/// Onde a luz de um objeto (ou primitiva de modelo GLB estático) está no atlas.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 struct Entrada {
     nome: String,
+    /// Índice da primitiva dentro de um modelo GLB/GLTF (`None` em formas e terrenos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primitiva: Option<usize>,
     /// Posição, forma e relevo de quando foi calculada.
     chave: u64,
     canto: (u32, u32),
@@ -130,6 +245,8 @@ pub struct Luz {
     assando: Option<Assando>,
     /// Objetos que mudaram desde o cálculo.
     pub velhos: usize,
+    /// Avisos do último cálculo (ex.: modelos GLB estáticos sem UV2 válido).
+    pub avisos: Vec<String>,
 }
 
 impl Luz {
@@ -279,13 +396,79 @@ type DadosDaLuz<'w, 's> = Query<
     With<NaCena>,
 >;
 
+type PrimitivasDoModelo<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Mesh3d,
+        &'static GlobalTransform,
+        Option<&'static MeshMaterial3d<StandardMaterial>>,
+        Option<&'static Lightmap>,
+        Has<SkinnedMesh>,
+    ),
+    Without<NaCena>,
+>;
+
 #[derive(SystemParam)]
 struct Entradas<'w, 's> {
     objetos: DadosDaLuz<'w, 's>,
+    filhos: Query<'w, 's, &'static Children>,
+    primitivas: PrimitivasDoModelo<'w, 's>,
     projeto: Res<'w, Projeto>,
     relevos: Res<'w, Relevos>,
     malhas: Res<'w, Assets<Mesh>>,
+    materiais_std: Option<Res<'w, Assets<StandardMaterial>>>,
     modelos: Malhas<'w, 's>,
+}
+
+struct PrimitivaModelo {
+    entidade: Entity,
+    malha: Handle<Mesh>,
+    transform: GlobalTransform,
+    material: Option<Handle<StandardMaterial>>,
+    lightmap: Option<Lightmap>,
+}
+
+fn coletar_primitivas_rec(
+    ent: Entity,
+    filhos: &Query<&Children>,
+    primitivas: &PrimitivasDoModelo,
+    tem_pele: &mut bool,
+    saida: &mut Vec<PrimitivaModelo>,
+) {
+    if let Ok((e, mesh, gt, mat, lm, pele)) = primitivas.get(ent) {
+        if pele {
+            *tem_pele = true;
+        }
+        saida.push(PrimitivaModelo {
+            entidade: e,
+            malha: mesh.0.clone(),
+            transform: *gt,
+            material: mat.map(|m| m.0.clone()),
+            lightmap: lm.cloned(),
+        });
+    }
+    if let Ok(ch) = filhos.get(ent) {
+        for filho in ch.iter() {
+            coletar_primitivas_rec(filho, filhos, primitivas, tem_pele, saida);
+        }
+    }
+}
+
+fn area_superficial(s: &Superficie) -> f32 {
+    let mut area = 0.0_f32;
+    for &[a, b, c] in &s.indices {
+        let (Some(&pa), Some(&pb), Some(&pc)) = (
+            s.vertices.get(a as usize),
+            s.vertices.get(b as usize),
+            s.vertices.get(c as usize),
+        ) else {
+            continue;
+        };
+        area += (pb - pa).cross(pc - pa).length() * 0.5;
+    }
+    area
 }
 
 /// A malha no mundo. `None` sem os atributos necessários.
@@ -317,19 +500,106 @@ fn superficie(malha: &Mesh, onde: Affine3A) -> Option<Superficie> {
     })
 }
 
-/// Junta as superfícies paradas, com o nome e a chave das que recebem luz.
-fn reunir(entradas: &Entradas, por_metro: f32) -> (Vec<Superficie>, Vec<Option<(String, u64)>>) {
+/// Junta as superfícies paradas, com `(nome, primitiva, chave)` das que recebem luz e eventuais avisos.
+type DonoLuz = Option<(String, Option<usize>, u64)>;
+
+fn reunir(entradas: &Entradas, por_metro: f32) -> (Vec<Superficie>, Vec<DonoLuz>, Vec<String>) {
     let raiz = &entradas.projeto.raiz;
     let mut medias = HashMap::new();
-    let (mut superficies, mut donos) = (Vec::new(), Vec::new());
+    let (mut superficies, mut donos, mut avisos) = (Vec::new(), Vec::new(), Vec::new());
     for (entidade, nome, transform, tipo, fisica, material, scripts, animacao, nav, _, malha, _) in
         &entradas.objetos
     {
         if !parado(fisica, scripts, animacao, nav) {
             continue;
         }
-        // Um modelo não tem o segundo UV: só faz sombra e rebate luz.
+        // Modelos GLB/GLTF estáticos sem esqueleto (SkinnedMesh): valida TEXCOORD_1 por primitiva.
         if matches!(tipo, Tipo::Modelo { .. }) {
+            let mut tem_pele = false;
+            let mut prims = Vec::new();
+            coletar_primitivas_rec(
+                entidade,
+                &entradas.filhos,
+                &entradas.primitivas,
+                &mut tem_pele,
+                &mut prims,
+            );
+            // Nunca aplica lightmap estático em personagens animados com esqueleto.
+            if tem_pele {
+                continue;
+            }
+            if !prims.is_empty() {
+                let chave_obj = chave(tipo, transform, None);
+                let mat_obj = material.and_then(|m| Material::ler(&raiz.join(&m.0)).ok());
+                for (idx, prim) in prims.into_iter().enumerate() {
+                    let Some(m) = entradas.malhas.get(&prim.malha) else {
+                        continue;
+                    };
+                    let (cor_prim, emissao_prim) = if let Some(ref mo) = mat_obj {
+                        (
+                            linear(mo.cor) * media(raiz, &mo.textura, &mut medias),
+                            linear(mo.cor_emissiva) * mo.brilho,
+                        )
+                    } else if let Some(mat_std) = prim
+                        .material
+                        .as_ref()
+                        .and_then(|h| entradas.materiais_std.as_deref()?.get(h))
+                    {
+                        let c = mat_std.base_color.to_linear();
+                        let e = mat_std.emissive;
+                        (
+                            Vec3::new(c.red, c.green, c.blue),
+                            Vec3::new(e.red, e.green, e.blue),
+                        )
+                    } else {
+                        (Vec3::splat(0.5), Vec3::ZERO)
+                    };
+                    let validacao = validar_uv2(m);
+                    if validacao == ValidacaoUv2::Valido
+                        && let Some(mut s) = superficie(m, prim.transform.affine())
+                    {
+                        let area = area_superficial(&s).max(0.01);
+                        let lado = (area.sqrt() * por_metro).ceil().clamp(8.0, MAIOR_LADO) as u32;
+                        s.lados = UVec2::splat(lado);
+                        s.cores = vec![cor_prim; s.indices.len()];
+                        s.emissao = emissao_prim;
+                        donos.push(Some((nome.to_string(), Some(idx), chave_obj)));
+                        superficies.push(s);
+                    } else {
+                        if let Some(motivo) = validacao.motivo() {
+                            avisos.push(format!(
+                                "Modelo \"{}\" (primitiva #{idx}): {motivo} — usado só para sombra/rebote.",
+                                nome.as_str()
+                            ));
+                        }
+                        if let Some(posicoes) = m
+                            .attribute(Mesh::ATTRIBUTE_POSITION)
+                            .and_then(|a| a.as_float3())
+                        {
+                            let onde = prim.transform.affine();
+                            let indices: Vec<u32> = match m.indices() {
+                                Some(i) => i.iter().map(|i| i as u32).collect(),
+                                None => (0..posicoes.len() as u32).collect(),
+                            };
+                            let tris = indices.as_chunks::<3>().0.to_vec();
+                            superficies.push(Superficie {
+                                cores: vec![cor_prim; tris.len()],
+                                vertices: posicoes
+                                    .iter()
+                                    .map(|&p| onde.transform_point3(p.into()))
+                                    .collect(),
+                                normais: Vec::new(),
+                                uvs: Vec::new(),
+                                indices: tris,
+                                emissao: emissao_prim,
+                                lados: UVec2::ZERO,
+                            });
+                            donos.push(None);
+                        }
+                    }
+                }
+                continue;
+            }
             if let Modelo::Pronto(t) = entradas.modelos.do_modelo(entidade) {
                 let onde = transform.compute_affine();
                 superficies.push(Superficie {
@@ -405,27 +675,35 @@ fn reunir(entradas: &Entradas, por_metro: f32) -> (Vec<Superficie>, Vec<Option<(
         }
         donos.push(Some((
             nome.to_string(),
+            None,
             chave(tipo, transform, relevo.as_deref()),
         )));
         superficies.push(s);
     }
-    (superficies, donos)
+    (superficies, donos, avisos)
 }
 
 fn lampadas(objetos: &DadosDaLuz) -> Vec<Lampada> {
-    let candelas = |lumens: f32| Vec3::splat(lumens / (4.0 * std::f32::consts::PI));
+    let candelas =
+        |lumens: f32, cor: (u8, u8, u8)| linear(cor) * (lumens / (4.0 * std::f32::consts::PI));
     objetos
         .iter()
         .filter_map(|o| {
             let (transform, tipo) = (o.2, o.3);
             Some(match *tipo {
-                Tipo::Sol { lux } => Lampada::Sol {
+                Tipo::Sol { lux, cor, ligada } if ligada => Lampada::Sol {
                     direcao: transform.forward().into(),
-                    forca: Vec3::splat(lux),
+                    forca: linear(cor) * lux,
                 },
-                Tipo::LuzPontual { lumens, alcance } => Lampada::Ponto {
+                Tipo::LuzPontual {
+                    lumens,
+                    alcance,
+                    cor,
+                    ligada,
+                    ..
+                } if ligada => Lampada::Ponto {
                     posicao: transform.translation,
-                    forca: candelas(lumens),
+                    forca: candelas(lumens, cor),
                     alcance,
                     cone: None,
                 },
@@ -433,16 +711,23 @@ fn lampadas(objetos: &DadosDaLuz) -> Vec<Lampada> {
                     lumens,
                     alcance,
                     angulo,
-                } => Lampada::Ponto {
-                    posicao: transform.translation,
-                    forca: candelas(lumens),
-                    alcance,
-                    cone: Some((
-                        transform.forward().into(),
-                        (angulo * 0.8).to_radians().cos(),
-                        angulo.to_radians().cos(),
-                    )),
-                },
+                    angulo_interno,
+                    cor,
+                    ligada,
+                    ..
+                } if ligada => {
+                    let interno = angulo_interno.unwrap_or(angulo * 0.8).clamp(0.0, angulo);
+                    Lampada::Ponto {
+                        posicao: transform.translation,
+                        forca: candelas(lumens, cor),
+                        alcance,
+                        cone: Some((
+                            transform.forward().into(),
+                            interno.to_radians().cos(),
+                            angulo.to_radians().cos(),
+                        )),
+                    }
+                }
                 _ => return None,
             })
         })
@@ -454,7 +739,7 @@ fn gravar_atlas(
     raiz: &Path,
     cena: &str,
     atlas: &assar::Atlas,
-    donos: Vec<Option<(String, u64)>>,
+    donos: Vec<DonoLuz>,
     lados_de: &[UVec2],
     qualidade: Qualidade,
 ) -> Result<(), String> {
@@ -474,9 +759,10 @@ fn gravar_atlas(
         .zip(&atlas.cantos)
         .zip(lados_de)
         .filter_map(|((dono, canto), lados)| {
-            let (nome, chave) = dono?;
+            let (nome, primitiva, chave) = dono?;
             (*lados != UVec2::ZERO).then_some(Entrada {
                 nome,
+                primitiva,
                 chave,
                 canto: (canto.x, canto.y),
                 lados: (lados.x, lados.y),
@@ -555,7 +841,11 @@ fn atender(
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     {
         let qualidade = luz.qualidade;
-        let (superficies, donos) = reunir(&entradas, qualidade.pontos_por_metro);
+        let (superficies, donos, avisos) = reunir(&entradas, qualidade.pontos_por_metro);
+        for aviso in &avisos {
+            console.escrever(format!("Aviso de luz: {aviso}"));
+        }
+        luz.avisos = avisos;
         if superficies.iter().all(|s| s.lados == UVec2::ZERO) {
             console.escrever("Não há objeto parado para receber luz.");
             return;
@@ -664,33 +954,102 @@ fn aplicar(
         }
     }
     let atlas = luz.carregada.as_ref().and_then(|c| c.atlas.as_ref());
-    let por_nome: HashMap<&str, &Entrada> = atlas
+    let por_chave: HashMap<(&str, Option<usize>), &Entrada> = atlas
         .iter()
         .flat_map(|(_, i)| &i.objetos)
-        .map(|e| (e.nome.as_str(), e))
+        .map(|e| ((e.nome.as_str(), e.primitiva), e))
         .collect();
     let mut velhos = 0;
     for objeto in &entradas.objetos {
-        let (entidade, nome, transform, tipo, atual) =
-            (objeto.0, objeto.1, objeto.2, objeto.3, objeto.11);
-        let querido = atlas
-            .zip(por_nome.get(nome.as_str()))
-            .and_then(|((imagem, i), e)| {
-                let relevo = match tipo {
-                    Tipo::Terreno { arquivo } => {
-                        entradas.relevos.obter(&projeto.raiz, arquivo).map(|r| r.0)
+        let (
+            entidade,
+            nome,
+            transform,
+            tipo,
+            fisica,
+            _,
+            scripts,
+            animacao,
+            nav,
+            _,
+            malha_obj,
+            atual,
+        ) = objeto;
+        if matches!(tipo, Tipo::Modelo { .. }) {
+            let mut tem_pele = false;
+            let mut prims = Vec::new();
+            coletar_primitivas_rec(
+                entidade,
+                &entradas.filhos,
+                &entradas.primitivas,
+                &mut tem_pele,
+                &mut prims,
+            );
+            let pode_receber = !tem_pele && parado(fisica, scripts, animacao, nav);
+            let chave_atual = chave(tipo, transform, None);
+            let mut contou_velho = false;
+            for (idx, prim) in prims.into_iter().enumerate() {
+                let querido = pode_receber
+                    .then(|| atlas.zip(por_chave.get(&(nome.as_str(), Some(idx)))))
+                    .flatten()
+                    .and_then(|((imagem, i), e)| {
+                        if chave_atual != e.chave {
+                            if !contou_velho {
+                                velhos += 1;
+                                contou_velho = true;
+                            }
+                            return None;
+                        }
+                        let lado = i.lado as f32;
+                        let canto = Vec2::new(e.canto.0 as f32, e.canto.1 as f32) / lado;
+                        let tamanho = Vec2::new(e.lados.0 as f32, e.lados.1 as f32) / lado;
+                        Some((imagem.clone(), Rect::from_corners(canto, canto + tamanho)))
+                    });
+                let m3d = Mesh3d(prim.malha);
+                match querido {
+                    Some((image, uv_rect)) => {
+                        if !prim
+                            .lightmap
+                            .as_ref()
+                            .is_some_and(|l| l.image == image && l.uv_rect == uv_rect)
+                        {
+                            commands.entity(prim.entidade).insert(Lightmap {
+                                image,
+                                uv_rect,
+                                bicubic_sampling: false,
+                            });
+                            refazer_shaders(&mut commands, prim.entidade, Some(&m3d));
+                        }
                     }
-                    _ => None,
-                };
-                if chave(tipo, transform, relevo.as_deref()) != e.chave {
-                    velhos += 1;
-                    return None;
+                    None => {
+                        if prim.lightmap.is_some() {
+                            commands.entity(prim.entidade).remove::<Lightmap>();
+                            refazer_shaders(&mut commands, prim.entidade, Some(&m3d));
+                        }
+                    }
                 }
-                let lado = i.lado as f32;
-                let canto = Vec2::new(e.canto.0 as f32, e.canto.1 as f32) / lado;
-                let tamanho = Vec2::new(e.lados.0 as f32, e.lados.1 as f32) / lado;
-                Some((imagem.clone(), Rect::from_corners(canto, canto + tamanho)))
-            });
+            }
+            continue;
+        }
+        let querido =
+            atlas
+                .zip(por_chave.get(&(nome.as_str(), None)))
+                .and_then(|((imagem, i), e)| {
+                    let relevo = match tipo {
+                        Tipo::Terreno { arquivo } => {
+                            entradas.relevos.obter(&projeto.raiz, arquivo).map(|r| r.0)
+                        }
+                        _ => None,
+                    };
+                    if chave(tipo, transform, relevo.as_deref()) != e.chave {
+                        velhos += 1;
+                        return None;
+                    }
+                    let lado = i.lado as f32;
+                    let canto = Vec2::new(e.canto.0 as f32, e.canto.1 as f32) / lado;
+                    let tamanho = Vec2::new(e.lados.0 as f32, e.lados.1 as f32) / lado;
+                    Some((imagem.clone(), Rect::from_corners(canto, canto + tamanho)))
+                });
         match querido {
             Some((image, uv_rect)) => {
                 if !atual.is_some_and(|l| l.image == image && l.uv_rect == uv_rect) {
@@ -699,13 +1058,13 @@ fn aplicar(
                         uv_rect,
                         bicubic_sampling: false,
                     });
-                    refazer_shaders(&mut commands, entidade, objeto.10);
+                    refazer_shaders(&mut commands, entidade, malha_obj);
                 }
             }
             None => {
                 if atual.is_some() {
                     commands.entity(entidade).remove::<Lightmap>();
-                    refazer_shaders(&mut commands, entidade, objeto.10);
+                    refazer_shaders(&mut commands, entidade, malha_obj);
                 }
             }
         }

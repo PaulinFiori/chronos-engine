@@ -112,3 +112,66 @@ fn mover_o_objeto_invalida_a_luz_dele() {
     b.translation.x = 2.0;
     assert_ne!(chave(&tipo, &a, None), chave(&tipo, &b, None));
 }
+
+#[test]
+fn valida_uv2_de_modelos_glb_para_lightmap() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        mesh::{Indices, PrimitiveTopology},
+    };
+
+    let criar = |uv2: Option<Vec<[f32; 2]>>| {
+        let mut m = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        m.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ],
+        );
+        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4]);
+        m.insert_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        );
+        if let Some(u) = uv2 {
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_1, u);
+        }
+        m.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+        m
+    };
+
+    assert_eq!(validar_uv2(&criar(None)), ValidacaoUv2::Ausente);
+    assert_eq!(
+        validar_uv2(&criar(Some(vec![
+            [0.0, 0.0],
+            [0.9, 0.0],
+            [0.9, 0.9],
+            [0.0, 0.9]
+        ]))),
+        ValidacaoUv2::Valido
+    );
+    assert_eq!(
+        validar_uv2(&criar(Some(vec![
+            [0.0, 0.0],
+            [1.5, 0.0],
+            [1.5, 1.0],
+            [0.0, 1.0]
+        ]))),
+        ValidacaoUv2::ForaDaFaixa
+    );
+    assert_eq!(
+        validar_uv2(&criar(Some(vec![[0.5, 0.5]; 4]))),
+        ValidacaoUv2::Degenerado
+    );
+
+    // Dois triângulos idênticos ocupando exatamente o mesmo espaço UV2 => sobreposto!
+    let mut m_sobre = criar(Some(vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.1]]));
+    m_sobre.insert_indices(Indices::U32(vec![0, 1, 2, 0, 1, 2]));
+    assert!(matches!(validar_uv2(&m_sobre), ValidacaoUv2::Sobreposto(_)));
+}

@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.12.2 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.13.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,51 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.13.0
+
+- **Evolução completa do sistema gráfico e de shaders (G1–G15)**:
+  - **Filtragem de texturas configurável**: modos `Padrão`, `Pixelado` (Nearest),
+    `Suave` (Trilinear/Anisotrópico) e `Personalizado` por material, por mapa,
+    em modelos `.glb`/`.gltf` animados e em partículas, com cache multi-sampler
+    e proteção automática para WebGPU.
+  - **Iluminação colorida e dinâmica**: cor RGB, estado ligado/desligado, raio,
+    ângulo interno e ajuste fino de bias em Sol, Luz pontual e Holofote, com
+    controle ao vivo em Rhai (`obj.cor_luz`, `obj.intensidade_luz`, `obj.alcance_luz`…)
+    e baking de lightmap respeitando as cores das luzes.
+  - **Shaders WGSL completos e editor integrado**: suporte a `fn vertice`
+    (pós-skinning/morph + prepass de sombras/profundidade para vertex snapping),
+    `fn superficie`, `fn apos_iluminacao` (HDR linear para toon/PSX/Bayer),
+    interpolação affine de UV (`@interpolate(linear)`), parâmetros nomeados
+    `//@param` (com controles automáticos no Inspetor e `obj.definir_parametro`/`obj.ler_parametro`),
+    destaque WGSL, numeração de linhas, prévia 3D de materiais e 13 exemplos funcionais.
+  - **Materiais PBR avançados e slots individuais em GLB/GLTF**: refletância,
+    cor especular, intensidade de normal/oclusão, emissão HDR, faces visíveis,
+    8 modos de transparência, rotação/canal de UV e substituição individual por
+    nome/`#indice` dos materiais internos de modelos `.glb`/`.gltf`.
+  - **Bloom avançado e sombras configuráveis**: limiar, suavidade, dispersão,
+    frequências, qualidade mip, escala, composição, modo seletivo explícito,
+    `PointLightShadowMap`, cascatas configuráveis e pré-ajustes de sombra.
+  - **Pós-processamento WGSL e resolução interna**: pilha ordenável no `Core3d`
+    (antes/depois do tonemapping e antes da interface) com cor, profundidade e
+    normais, mais resolução interna independente (`Nativa`, `Escala`, `Fixa`,
+    escala inteira, `Nearest`/`Linear`) mantendo a interface nítida e raycasts
+    de mouse exatos.
+  - **Partículas avançadas e Rastros contínuos (Trails)**: orientações/billboards,
+    rotação, alongamento por velocidade, variação de cor, mistura multiplicativa,
+    quadro inicial aleatório e componente `Rastro` independente para objetos e
+    ossos animados (`obj.rastro_ativo`).
+  - **Neblina avançada e volumétrica**: queda exponencial quadrática e atmosférica,
+    neblina por altura analítica, volumes locais (caixa/esfera com ruído e movimento)
+    e iluminação volumétrica nativa opcional (`VolumetricFog`/`FogVolume`).
+  - **Lightmaps em modelos GLB estáticos**: leitura e validação de `TEXCOORD_1`
+    (com detecção de sobreposição e avisos no editor) por primitiva estática.
+  - **Diagnóstico gráfico e MCP**: painel Desempenho com P95/P99/1% low, tempo
+    de GPU real via timestamp queries (quando suportado), geometria visível/culled,
+    VRAM estimada, 15 modos de visualização diagnóstica e nova ferramenta MCP
+    `metricas_graficas`.
+  - **Nova demonstração `testes/graficos`**: cena PSX HD-Retro completa com
+    toggles individuais por tecla (`1`–`6`).
 
 ## Novidades da 0.12.2
 
@@ -70,8 +115,16 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Tradução (idiomas)**: arquivos em `assets/idiomas/*.ron`, painel
   `Janela > Traduções` com prévia ao vivo, chaves `@chave` na interface, seletor
   de idioma para o jogador (`Opcao::Idioma`) e funções `traduzir()`/`idioma()` nos scripts.
-- **Visual**: céu, neblina, sombras, pós-processamento, materiais com texturas e
-  shaders (inclusive sobrescrevendo materiais de modelos `.glb`/`.gltf`).
+- **Visual e Shaders**: céu, neblina avançada (linear, exponencial, exponencial quadrática,
+  atmosférica, por altura, volumes locais e iluminação volumétrica opcional), sombras
+  configuráveis (cascatas, mapa pontual, filtros Duro/Suave/Temporal e bias fino),
+  luzes coloridas dinâmicas em Rhai, bloom avançado e seletivo, filtragem de texturas
+  configurável (`Padrão`, `Pixelado`, `Suave`, `Personalizado`), materiais PBR completos
+  com prévia 3D no editor, substituição individual de slots em modelos `.glb`/`.gltf`,
+  shaders WGSL com `fn vertice` (pós-skinning), `fn superficie`, `fn apos_iluminacao` (HDR),
+  interpolação affine de UV, parâmetros nomeados `//@param`, editor WGSL com destaque e
+  13 exemplos, pós-processamento WGSL ordenável, resolução interna independente da UI e
+  lightmaps com validação UV2 em modelos GLB estáticos.
 - **Mundo**: terreno esculpido e pintado, vegetação e prefabs com pincel, fases
   carregadas aos poucos e luz indireta pré-calculada.
 - **Jogos 2D**: projetos 2D e 3D (no editor e no Hub), câmera ortográfica e
@@ -94,7 +147,9 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   partículas, criar, destruir, trocar de cena e outras), com atraso.
 - **Animação**: misturas, camadas por osso, movimento pela raiz, painel Animador,
   objetos presos a ossos e quadros-chave para objetos sem modelo.
-- **Partículas**: texturas, curvas, formas de emissão, rastros, colisão e bloom.
+- **Partículas e Rastros**: texturas com filtragem configurável, curvas, formas de emissão,
+  orientações/billboards, rotação, mistura Alfa/Aditivo/Multiplicativo, colisão, bloom e
+  rastros contínuos (trails) para objetos e ossos animados.
 - **Navegação**: agentes com patrulha e desvio, obstáculos que se movem, saltos
   e áreas com custo.
 - **Controle**: todos os botões, vibração, até 4 jogadores e um painel de teste.
@@ -149,6 +204,7 @@ cargo run -- --projeto testes/agentes
 | `testes/brilho` | partículas e bloom |
 | `testes/mundo` | terreno, vegetação, trecho e luz pré-calculada, sem script |
 | `testes/visual` | céu, neblina, texturas e shaders, sem script |
+| `testes/graficos` | demonstração PSX HD-Retro completa: texturas pixeladas, vertex snapping, affine UV, iluminação quantizada, Bayer, GLB animado por slot, tocha dinâmica, rastro, neblina por altura, bloom, pós-processamento WGSL e resolução interna |
 | `testes/colisor` | caixa de dano e corpo côncavo |
 | `testes/agentes` | patrulha, perseguição, salto e obstáculo |
 | `testes/controle` | dois jogadores (precisa de controles) |

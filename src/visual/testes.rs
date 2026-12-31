@@ -28,7 +28,15 @@ fn confere_a_faixa_e_o_objeto() {
         sombra: Some(Sombra::default()),
         ..default()
     };
-    assert!(sombra.conferir(&Tipo::Sol { lux: 1.0 }).is_ok());
+    assert!(
+        sombra
+            .conferir(&Tipo::Sol {
+                lux: 1.0,
+                cor: (255, 255, 255),
+                ligada: true,
+            })
+            .is_ok()
+    );
     assert!(sombra.conferir(&Tipo::Camera).is_err());
     let neblina = |inicio, fim| Visual {
         neblina: Some(Neblina {
@@ -44,10 +52,24 @@ fn confere_a_faixa_e_o_objeto() {
         qualidade: Some(Qualidade {
             resolucao: 1000,
             suave: true,
+            ..default()
         }),
         ..default()
     };
     assert!(qualidade.conferir(&Tipo::Camera).is_err());
+    let bloom_ok = Visual {
+        bloom: Some(ConfigBloom::default()),
+        resolucao_interna: Some(ResolucaoInterna {
+            modo: ModoDeResolucao::Fixa {
+                largura: 640,
+                altura: 360,
+            },
+            ..default()
+        }),
+        ..default()
+    };
+    assert!(bloom_ok.conferir(&Tipo::Camera).is_ok());
+    assert!(bloom_ok.conferir(&Tipo::Vazio).is_err());
 }
 
 #[test]
@@ -116,6 +138,7 @@ fn o_visual_da_camera_vai_para_todas_as_cameras_e_sai_delas() {
         qualidade: Some(Qualidade {
             resolucao: 1024,
             suave: false,
+            ..default()
         }),
         ..default()
     };

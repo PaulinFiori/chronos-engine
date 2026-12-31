@@ -293,6 +293,44 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                 }
             }
             let origem_do_objeto = format!("{origem} ({})", obj.nome);
+            if let Some(vis) = &obj.visual {
+                for ef in &vis.efeitos_pos {
+                    if !ef.arquivo.is_empty() && !raiz.join(&ef.arquivo).is_file() {
+                        erros.push(format!(
+                            "{origem_do_objeto}: efeito de pós-processamento não encontrado: {}",
+                            ef.arquivo
+                        ));
+                    }
+                }
+            }
+            for emissor in obj.particulas.iter().flat_map(|p| p.emissores()) {
+                if let Err(erro) = emissor.amostragem.conferir() {
+                    erros.push(format!("{origem_do_objeto}: partículas: {erro}"));
+                }
+            }
+            if let Some(visual) = &obj.visual {
+                if let Err(erro) = visual.conferir(&obj.tipo) {
+                    erros.push(format!("{origem_do_objeto}: visual: {erro}"));
+                }
+                for (slot, sub) in &visual.materiais_do_modelo {
+                    if let Some(m) = &sub.material
+                        && !m.is_empty()
+                        && !raiz.join(m).is_file()
+                    {
+                        erros.push(format!(
+                            "{origem_do_objeto} (material {slot}): material não encontrado: {m}"
+                        ));
+                    }
+                    if let Some(s) = &sub.shader
+                        && !s.is_empty()
+                        && !raiz.join(s).is_file()
+                    {
+                        erros.push(format!(
+                            "{origem_do_objeto} (material {slot}): shader não encontrado: {s}"
+                        ));
+                    }
+                }
+            }
             let mut tambem = |rotulo: &str, arquivo: &str| {
                 citado(raiz, &origem_do_objeto, rotulo, arquivo, erros);
             };
@@ -302,6 +340,20 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
             for emissor in obj.particulas.iter().flat_map(|p| p.emissores()) {
                 if let Some(textura) = &emissor.textura {
                     tambem("textura de partícula", textura);
+                }
+                if let Some(mat) = &emissor.material {
+                    tambem("material de partícula", mat);
+                }
+                if let Some(shd) = &emissor.shader {
+                    tambem("shader de partícula", shd);
+                }
+            }
+            if let Some(rastro) = obj.visual.as_ref().and_then(|v| v.rastro.as_ref()) {
+                if let Some(tex) = &rastro.textura {
+                    tambem("textura de rastro", tex);
+                }
+                if let Some(mat) = &rastro.material {
+                    tambem("material de rastro", mat);
                 }
             }
             if let Some(Fundo::Imagem(imagem)) = obj
@@ -408,6 +460,24 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                     if !arq.is_empty() && !raiz.join(arq).is_file() {
                         rel.erros
                             .push(format!("{nome}: {rotulo} não encontrada: {arq}"));
+                    }
+                }
+                if let Err(erro) = mat.amostragem.conferir() {
+                    rel.erros.push(format!("{nome}: {erro}"));
+                }
+                for (mapa, a) in &mat.amostragem_por_mapa {
+                    if let Err(erro) = a.conferir() {
+                        rel.erros.push(format!("{nome} ({mapa}): {erro}"));
+                    }
+                }
+                for (pnome, pval) in &mat.parametros_nomeados {
+                    if let crate::visual::shader_params::ValorDeParametro::Textura(arq) = pval
+                        && !arq.is_empty()
+                        && !raiz.join(arq).is_file()
+                    {
+                        rel.erros.push(format!(
+                            "{nome} (parâmetro {pnome}): textura não encontrada: {arq}"
+                        ));
                     }
                 }
             }

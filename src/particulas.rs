@@ -5,15 +5,16 @@
 use std::{collections::HashMap, sync::Arc};
 
 mod forma;
+pub mod rastro;
 
 pub use forma::{FormaDeEmissao, Superficie};
+pub use rastro::Rastro;
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::{Hdr, visibility::NoFrustumCulling},
+    camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
-    post_process::bloom::Bloom,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -56,6 +57,63 @@ impl Default for Colisao {
     }
 }
 
+/// Como o quadrado de cada partícula é orientado no espaço 3D.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OrientacaoDaParticula {
+    /// Sempre de frente para a câmera (padrão).
+    #[default]
+    BillboardEsferico,
+    /// Gira apenas em torno do eixo vertical Y (ideal para fogo, tochas e fumaça).
+    BillboardCilindrico,
+    /// Alinhada à direção de velocidade da partícula.
+    PelaVelocidade,
+    /// Mantém a orientação fixa do objeto emissor no mundo.
+    FixoNoMundo,
+}
+
+impl OrientacaoDaParticula {
+    pub const TODAS: [Self; 4] = [
+        Self::BillboardEsferico,
+        Self::BillboardCilindrico,
+        Self::PelaVelocidade,
+        Self::FixoNoMundo,
+    ];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::BillboardEsferico => "Billboard esférico",
+            Self::BillboardCilindrico => "Billboard cilíndrico (Y)",
+            Self::PelaVelocidade => "Pela velocidade",
+            Self::FixoNoMundo => "Fixo no mundo",
+        }
+    }
+
+    fn e_padrao(&self) -> bool {
+        *self == Self::BillboardEsferico
+    }
+}
+
+/// Modo de mistura de cor das partículas.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModoMisturaParticula {
+    #[default]
+    Alfa,
+    Aditivo,
+    Multiplicativo,
+}
+
+impl ModoMisturaParticula {
+    pub const TODOS: [Self; 3] = [Self::Alfa, Self::Aditivo, Self::Multiplicativo];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Alfa => "Alfa (transparência)",
+            Self::Aditivo => "Aditivo (somar como luz)",
+            Self::Multiplicativo => "Multiplicativo",
+        }
+    }
+}
+
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Particulas {
@@ -89,9 +147,33 @@ pub struct Particulas {
     pub tamanho: (f32, f32),
     pub cor: (u8, u8, u8, u8),
     pub cor_final: (u8, u8, u8, u8),
+    /// Variação opcional sorteada junto com `cor` no nascimento.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cor_variacao: Option<(u8, u8, u8, u8)>,
     pub brilho: f32,
-    /// A cor se soma ao que está atrás, como luz.
+    /// A cor se soma ao que está atrás, como luz (retrocompatível; usado se `mistura` for `None`).
     pub aditivo: bool,
+    /// Modo de mistura explícito (`Alfa`, `Aditivo` ou `Multiplicativo`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mistura: Option<ModoMisturaParticula>,
+    /// Participa do bloom seletivo explícito (quando o modo explícito estiver ligado na câmera).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bloom_explicito: bool,
+    /// Modo de orientação do quad da partícula.
+    #[serde(skip_serializing_if = "OrientacaoDaParticula::e_padrao")]
+    pub orientacao: OrientacaoDaParticula,
+    /// Rotação inicial em graus, sorteada entre `(min, max)`.
+    #[serde(skip_serializing_if = "par_zero")]
+    pub rotacao_inicial: (f32, f32),
+    /// Velocidade angular em graus/s, sorteada entre `(min, max)`.
+    #[serde(skip_serializing_if = "par_zero")]
+    pub velocidade_angular: (f32, f32),
+    /// Alonga o quad proporcionalmente à rapidez da partícula.
+    #[serde(skip_serializing_if = "zero")]
+    pub alongamento_velocidade: f32,
+    /// Suavização de interseção / depth bias nas bordas com o cenário (0 = desativado).
+    #[serde(skip_serializing_if = "zero")]
+    pub suavizar_intersecao: f32,
     /// Depois de sair, não acompanham o objeto.
     pub no_mundo: bool,
     /// Ignoram a câmera lenta.
@@ -102,12 +184,24 @@ pub struct Particulas {
     /// Imagem no lugar do ponto macio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub textura: Option<String>,
+    /// Filtragem, mipmaps e repetição da textura das partículas.
+    #[serde(skip_serializing_if = "crate::visual::Amostragem::e_padrao")]
+    pub amostragem: crate::visual::Amostragem,
+    /// Material `.ron` personalizado opcional para o emissor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// Shader `.wgsl` personalizado opcional para o emissor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shader: Option<String>,
     /// (colunas, linhas) de quadros na imagem.
     #[serde(skip_serializing_if = "um_quadro")]
     pub folha: (u32, u32),
     /// 0 percorre a folha uma vez durante a vida.
     #[serde(skip_serializing_if = "zero")]
     pub quadros_por_segundo: f32,
+    /// Sorteia um quadro inicial da spritesheet no nascimento.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quadro_inicial_aleatorio: bool,
     /// (fração da vida, tamanho). Vazia, vale o começo e o fim de `tamanho`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub curva_de_tamanho: Vec<(f32, f32)>,
@@ -135,6 +229,10 @@ fn zero(valor: &f32) -> bool {
     *valor == 0.0
 }
 
+fn par_zero(valor: &(f32, f32)) -> bool {
+    *valor == (0.0, 0.0)
+}
+
 impl Default for Particulas {
     fn default() -> Self {
         Self {
@@ -156,14 +254,26 @@ impl Default for Particulas {
             tamanho: (0.1, 0.02),
             cor: (255, 200, 80, 255),
             cor_final: (255, 80, 20, 0),
+            cor_variacao: None,
             brilho: 1.5,
             aditivo: true,
+            mistura: None,
+            bloom_explicito: false,
+            orientacao: OrientacaoDaParticula::BillboardEsferico,
+            rotacao_inicial: (0.0, 0.0),
+            velocidade_angular: (0.0, 0.0),
+            alongamento_velocidade: 0.0,
+            suavizar_intersecao: 0.0,
             no_mundo: true,
             tempo_real: false,
             emissao: FormaDeEmissao::Esfera,
             textura: None,
+            amostragem: crate::visual::Amostragem::default(),
+            material: None,
+            shader: None,
             folha: (1, 1),
             quadros_por_segundo: 0.0,
+            quadro_inicial_aleatorio: false,
             curva_de_tamanho: Vec::new(),
             curva_de_cor: Vec::new(),
             rastro: 0.0,
@@ -203,33 +313,65 @@ impl Particulas {
             .max(0.0)
     }
 
-    /// A cor, já em linear.
-    pub fn cor_em(&self, t: f32) -> Vec4 {
+    pub fn mistura_efetiva(&self) -> ModoMisturaParticula {
+        self.mistura.unwrap_or(if self.aditivo {
+            ModoMisturaParticula::Aditivo
+        } else {
+            ModoMisturaParticula::Alfa
+        })
+    }
+
+    /// A cor, já em linear, aplicando eventual variação sorteada na cor inicial.
+    pub fn cor_em_com_variacao(&self, t: f32, fator_cor: f32) -> Vec4 {
         let linear = |(r, g, b, a): (u8, u8, u8, u8)| {
             let cor = Color::srgba_u8(r, g, b, a).to_linear();
             Vec4::new(cor.red, cor.green, cor.blue, cor.alpha)
         };
-        let curva: Vec<(f32, Vec4)> = self
-            .curva_de_cor
-            .iter()
-            .map(|&(t, c)| (t, linear(c)))
-            .collect();
-        na_curva(&curva, t, |a, b, f| a.lerp(b, f))
-            .unwrap_or_else(|| linear(self.cor).lerp(linear(self.cor_final), t))
+        let base_ini = match self.cor_variacao {
+            Some(v) => linear(self.cor).lerp(linear(v), fator_cor.clamp(0.0, 1.0)),
+            None => linear(self.cor),
+        };
+        if !self.curva_de_cor.is_empty() {
+            let curva: Vec<(f32, Vec4)> = self
+                .curva_de_cor
+                .iter()
+                .map(|&(p, c)| (p, linear(c)))
+                .collect();
+            let c = na_curva(&curva, t, |a, b, f| a.lerp(b, f)).unwrap_or(base_ini);
+            if self.cor_variacao.is_some() {
+                return c.lerp(base_ini, (1.0 - t) * 0.5);
+            }
+            return c;
+        }
+        base_ini.lerp(linear(self.cor_final), t)
+    }
+
+    /// A cor, já em linear.
+    #[allow(dead_code)]
+    pub fn cor_em(&self, t: f32) -> Vec4 {
+        self.cor_em_com_variacao(t, 0.0)
     }
 
     /// O canto de cima à esquerda e o tamanho do quadro da folha, em UV.
-    pub fn quadro_em(&self, idade: f32, t: f32) -> (Vec2, Vec2) {
+    pub fn quadro_em_com_offset(&self, idade: f32, t: f32, offset: u32) -> (Vec2, Vec2) {
         let (colunas, linhas) = (self.folha.0.clamp(1, 64), self.folha.1.clamp(1, 64));
         let total = colunas * linhas;
         let quadro = if self.quadros_por_segundo > 0.0 {
-            (idade * self.quadros_por_segundo) as u32 % total
+            ((idade * self.quadros_por_segundo) as u32 + offset) % total
+        } else if self.quadro_inicial_aleatorio {
+            (((t * total as f32) as u32) + offset) % total
         } else {
             ((t * total as f32) as u32).min(total - 1)
         };
         let passo = Vec2::new(1.0 / colunas as f32, 1.0 / linhas as f32);
         let canto = Vec2::new((quadro % colunas) as f32, (quadro / colunas) as f32);
         (canto * passo, passo)
+    }
+
+    /// O canto de cima à esquerda e o tamanho do quadro da folha, em UV.
+    #[allow(dead_code)]
+    pub fn quadro_em(&self, idade: f32, t: f32) -> (Vec2, Vec2) {
+        self.quadro_em_com_offset(idade, t, 0)
     }
 
     /// Os pontos de partida oferecidos pelo editor.
@@ -315,6 +457,14 @@ pub struct Particula {
     pub andou: f32,
     /// Por onde passou, com a idade que tinha: o rastro.
     pub trilha: Vec<(Vec3, f32)>,
+    /// Ângulo atual em radianos.
+    pub rotacao: f32,
+    /// Velocidade angular em radianos por segundo.
+    pub vel_angular: f32,
+    /// Fator sorteado (0..1) para `cor_variacao`.
+    pub fator_cor: f32,
+    /// Quadro inicial sorteado na spritesheet.
+    pub quadro_inicial: u32,
 }
 
 #[derive(Default)]
@@ -393,6 +543,7 @@ impl Emissor {
         let freio = (-p.arrasto.max(0.0) * dt).exp();
         for particula in &mut self.particulas {
             particula.idade += dt;
+            particula.rotacao += particula.vel_angular * dt;
             particula.velocidade = (particula.velocidade + queda * dt) * freio;
             if p.rastro > 0.0 {
                 particula.trilha.push((particula.posicao, particula.idade));
@@ -450,6 +601,15 @@ impl Emissor {
                 posicao = volta * (posicao - emissor.translation);
                 velocidade = volta * velocidade;
             }
+            let rotacao = self.entre(p.rotacao_inicial).to_radians();
+            let vel_angular = self.entre(p.velocidade_angular).to_radians();
+            let fator_cor = self.sortear();
+            let total_quadros = (p.folha.0.clamp(1, 64) * p.folha.1.clamp(1, 64)).max(1);
+            let quadro_inicial = if p.quadro_inicial_aleatorio && total_quadros > 1 {
+                ((self.sortear() * total_quadros as f32) as u32).min(total_quadros - 1)
+            } else {
+                0
+            };
             self.particulas.push(Particula {
                 posicao,
                 velocidade,
@@ -457,6 +617,10 @@ impl Emissor {
                 vida: vida.max(0.001),
                 andou: 0.0,
                 trilha: Vec::new(),
+                rotacao,
+                vel_angular,
+                fator_cor,
+                quadro_inicial,
             });
             self.emitiu = true;
         }
@@ -759,11 +923,12 @@ fn geometria(
     emissor: &Emissor,
     onde: &Transform,
     camera: &GlobalTransform,
+    fator_brilho: f32,
 ) -> Geometria {
     let mut g = Geometria::default();
-    let brilho = Vec4::new(p.brilho, p.brilho, p.brilho, 1.0);
+    let brilho = Vec4::new(fator_brilho, fator_brilho, fator_brilho, 1.0);
     let olho = camera.translation();
-    let (direita, cima) = (camera.right(), camera.up());
+    let (direita, cima) = (*camera.right(), *camera.up());
     let no_mundo = |v: Vec3| {
         if p.no_mundo {
             v
@@ -774,13 +939,13 @@ fn geometria(
     for particula in &emissor.particulas {
         let t = (particula.idade / particula.vida).clamp(0.0, 1.0);
         let meio = p.tamanho_em(t) / 2.0;
-        let cor = p.cor_em(t) * brilho;
+        let cor = p.cor_em_com_variacao(t, particula.fator_cor) * brilho;
         let posicao = no_mundo(particula.posicao);
         let mut velocidade = particula.velocidade;
         if !p.no_mundo {
             velocidade = onde.rotation * velocidade;
         }
-        let uv = p.quadro_em(particula.idade, t);
+        let uv = p.quadro_em_com_offset(particula.idade, t, particula.quadro_inicial);
         // O rastro é uma fita que afina e some para trás.
         let pontos = particula.trilha.len();
         if pontos > 0 {
@@ -815,14 +980,50 @@ fn geometria(
                 );
             }
         }
-        let (ao_longo, ao_lado, comprimento) = match p.forma {
+        let esticar = if p.alongamento_velocidade > 0.0 {
+            (velocidade.length() * p.alongamento_velocidade).min(particula.andou.max(meio * 2.0))
+        } else {
+            0.0
+        };
+        let (mut ao_longo, mut ao_lado, comprimento) = match p.forma {
             FormaDaParticula::Traco { comprimento } => {
                 let ao_longo = velocidade.normalize_or_zero();
                 let ao_lado = ao_longo.cross(olho - posicao).normalize_or_zero();
-                (ao_longo, ao_lado, comprimento.min(particula.andou))
+                (
+                    ao_longo,
+                    ao_lado,
+                    (comprimento + esticar).min(particula.andou),
+                )
             }
-            FormaDaParticula::Ponto => (*cima, *direita, 0.0),
+            FormaDaParticula::Ponto => match p.orientacao {
+                OrientacaoDaParticula::BillboardEsferico => (cima, direita, esticar),
+                OrientacaoDaParticula::BillboardCilindrico => {
+                    let para_cam = Vec3::new(olho.x - posicao.x, 0.0, olho.z - posicao.z)
+                        .try_normalize()
+                        .unwrap_or(Vec3::Z);
+                    let lado = Vec3::Y.cross(para_cam).normalize_or_zero();
+                    (Vec3::Y, lado, esticar)
+                }
+                OrientacaoDaParticula::PelaVelocidade => {
+                    let dir = velocidade.try_normalize().unwrap_or(cima);
+                    let lado = dir.cross(olho - posicao).try_normalize().unwrap_or(direita);
+                    (dir, lado, esticar)
+                }
+                OrientacaoDaParticula::FixoNoMundo => {
+                    (onde.rotation * Vec3::Y, onde.rotation * Vec3::X, esticar)
+                }
+            },
         };
+        if particula.rotacao.abs() > 1e-4
+            && matches!(p.forma, FormaDaParticula::Ponto)
+            && !matches!(p.orientacao, OrientacaoDaParticula::PelaVelocidade)
+        {
+            let (s, c) = particula.rotacao.sin_cos();
+            let novo_longo = ao_longo * c + ao_lado * s;
+            let novo_lado = ao_lado * c - ao_longo * s;
+            ao_longo = novo_longo;
+            ao_lado = novo_lado;
+        }
         let frente = posicao + ao_longo * meio;
         let atras = posicao - ao_longo * (meio + comprimento.max(0.0));
         g.quadrado(
@@ -861,18 +1062,56 @@ fn desenhar(
     mut malhas: ResMut<Assets<Mesh>>,
     mut materiais: ResMut<Assets<StandardMaterial>>,
     mut imagens: ResMut<Assets<Image>>,
+    mut texturas: Option<ResMut<crate::visual::Texturas>>,
+    projeto: Option<Res<crate::projeto::Projeto>>,
+    bloom_exp: Option<Res<crate::visual::BloomExplicitoAtivo>>,
     servidor: Res<AssetServer>,
     mut ponto: Local<Option<Handle<Image>>>,
 ) {
     let Some((_, camera)) = cameras.iter().find(|(c, _)| c.is_active) else {
         return;
     };
+    let brilho_efetivo = |p: &Particulas| -> f32 {
+        let base = p.brilho.max(0.0);
+        if let Some(be) = bloom_exp.as_deref()
+            && be.ativo
+        {
+            if p.bloom_explicito {
+                base.max(be.limiar_explicito + 1.0)
+            } else {
+                base.min((be.limiar_explicito - 1.0).max(0.5))
+            }
+        } else {
+            base
+        }
+    };
     let ponto = ponto
         .get_or_insert_with(|| imagens.add(ponto_macio()))
         .clone();
-    let textura = |p: &Particulas| match &p.textura {
-        Some(arquivo) => servidor.load(arquivo.clone()),
-        None => ponto.clone(),
+    let mut textura = |p: &Particulas| {
+        if let Some(arquivo) = &p.textura {
+            if let (Some(texturas), Some(projeto)) = (texturas.as_deref_mut(), projeto.as_deref())
+                && let Some(h) =
+                    texturas.carregar_particula(&projeto.raiz, arquivo, &p.amostragem, &mut imagens)
+            {
+                return h;
+            }
+            return servidor.load(arquivo.clone());
+        }
+        if let (Some(mat_arq), Some(projeto)) = (p.material.as_deref(), projeto.as_deref())
+            && let Ok(mat) = crate::projeto::Material::ler(&projeto.raiz.join(mat_arq))
+            && !mat.textura.is_empty()
+            && let Some(texturas) = texturas.as_deref_mut()
+            && let Some(h) = texturas.carregar_particula(
+                &projeto.raiz,
+                &mat.textura,
+                &mat.amostragem_de("cor"),
+                &mut imagens,
+            )
+        {
+            return h;
+        }
+        ponto.clone()
     };
     let mut feitos = Vec::new();
     for (entidade, desenho, mut visivel, material) in &mut desenhos {
@@ -895,17 +1134,32 @@ fn desenhar(
             continue;
         };
         visivel.set_if_neq(Visibility::Inherited);
-        let (modo, imagem) = (modo_de(definido), Some(textura(definido)));
-        if materiais
-            .get(&material.0)
-            .is_some_and(|m| m.alpha_mode != modo || m.base_color_texture != imagem)
-            && let Some(mut material) = materiais.get_mut(&material.0)
+        let (modo, imagem, bias) = (
+            modo_de(definido),
+            Some(textura(definido)),
+            definido.suavizar_intersecao.clamp(0.0, 10.0),
+        );
+        if materiais.get(&material.0).is_some_and(|m| {
+            m.alpha_mode != modo
+                || m.base_color_texture != imagem
+                || (m.depth_bias - bias).abs() > 1e-4
+        }) && let Some(mut material) = materiais.get_mut(&material.0)
         {
             material.alpha_mode = modo;
             material.base_color_texture = imagem;
+            material.depth_bias = bias;
         }
         if let Some(mut malha) = malhas.get_mut(&desenho.malha) {
-            preencher(&mut malha, geometria(definido, emissor, transform, camera));
+            preencher(
+                &mut malha,
+                geometria(
+                    definido,
+                    emissor,
+                    transform,
+                    camera,
+                    brilho_efetivo(definido),
+                ),
+            );
         }
     }
     // O desenho nasce com a primeira partícula, já com a malha preenchida.
@@ -924,13 +1178,23 @@ fn desenhar(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             );
-            preencher(&mut malha, geometria(definido, emissor, transform, camera));
+            preencher(
+                &mut malha,
+                geometria(
+                    definido,
+                    emissor,
+                    transform,
+                    camera,
+                    brilho_efetivo(definido),
+                ),
+            );
             let malha = malhas.add(malha);
             let material = materiais.add(StandardMaterial {
                 base_color_texture: Some(textura(definido)),
                 unlit: true,
                 cull_mode: None,
                 alpha_mode: modo_de(definido),
+                depth_bias: definido.suavizar_intersecao.clamp(0.0, 10.0),
                 ..default()
             });
             commands.spawn((
@@ -951,41 +1215,14 @@ fn desenhar(
 }
 
 fn modo_de(p: &Particulas) -> AlphaMode {
-    if p.aditivo {
-        AlphaMode::Add
-    } else {
-        AlphaMode::Blend
+    match p.mistura_efetiva() {
+        ModoMisturaParticula::Alfa => AlphaMode::Blend,
+        ModoMisturaParticula::Aditivo => AlphaMode::Add,
+        ModoMisturaParticula::Multiplicativo => AlphaMode::Multiply,
     }
 }
 
-/// Liga o bloom nas câmeras conforme o projeto. Desligado, não mexe em nada.
-fn brilho_ao_redor(
-    mut commands: Commands,
-    config: Option<Res<crate::config::ConfigDoProjeto>>,
-    cameras: Query<(Entity, Option<&Bloom>), With<Camera3d>>,
-) {
-    let intensidade = config.map_or(0.0, |c| c.brilho_ao_redor.clamp(0.0, 1.0));
-    for (camera, atual) in &cameras {
-        match atual {
-            None if intensidade > 0.0 => {
-                commands.entity(camera).insert(Bloom {
-                    intensity: intensidade,
-                    ..Bloom::NATURAL
-                });
-            }
-            Some(_) if intensidade <= 0.0 => {
-                commands.entity(camera).remove::<(Bloom, Hdr)>();
-            }
-            Some(bloom) if bloom.intensity != intensidade => {
-                commands.entity(camera).insert(Bloom {
-                    intensity: intensidade,
-                    ..bloom.clone()
-                });
-            }
-            _ => {}
-        }
-    }
-}
+// O controle de Bloom foi unificado em `src/visual.rs` (compatível com `brilho_ao_redor`).
 
 pub struct ParticulasPlugin;
 
@@ -993,9 +1230,13 @@ impl Plugin for ParticulasPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Emissores>()
             .init_resource::<PreviaDeParticulas>()
+            .init_resource::<rastro::RastrosAtivos>()
             .add_systems(FixedUpdate, avancar.in_set(FimDoPasso).after(despachar))
-            .add_systems(Update, (previa, brilho_ao_redor))
-            .add_systems(PostUpdate, desenhar.after(TransformSystems::Propagate));
+            .add_systems(Update, previa)
+            .add_systems(
+                PostUpdate,
+                (desenhar, rastro::atualizar_e_desenhar_rastros).after(TransformSystems::Propagate),
+            );
     }
 }
 

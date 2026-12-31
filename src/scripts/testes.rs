@@ -299,6 +299,7 @@ fn camera_para_teste(
         transform: GlobalTransform::from(transform),
         canto,
         mouse,
+        layout_resolucao: None,
     }
 }
 

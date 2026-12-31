@@ -102,7 +102,7 @@ pub fn lista() -> Vec<Value> {
             "logica": ou_nulo("object", "variaveis {nome: {\"Numero\": 2.0}}, grupos, jogador, oculto, na_pausa, salva e eventos [{evento, alvo, acao ou funcao, atraso}], como {\"evento\": \"ao_clicar\", \"acao\": {\"TrocarCena\": \"cenas/fase1.ron\"}}. Todas as ações: formato acoes."),
             "animacao": ou_nulo("object", "inicial, transicao, clipes e eventos por quadro; proprias (quadros-chave); quadros (folha de um Sprite); misturas, transicoes e camadas do Animador; movimento_da_raiz."),
             "particulas": ou_nulo("object", "emissão, movimento, aparência, textura, curvas, rastro, colisao e outros emissores."),
-            "visual": ou_nulo("object", "na Camera: ortografica, ceu, ambiente, neblina, pos e qualidade; em luzes: sombra."),
+            "visual": ou_nulo("object", "na Camera: ortografica, ceu, ambiente, neblina (com altura/volumetrica), pos, bloom, efeitos_pos, resolucao_interna e qualidade; em luzes: sombra; em Modelo 3D: amostragem, materiais_do_modelo; em objetos: parametros_material, projetar_sombras, receber_sombras, bloom_explicito, rastro e volume_de_neblina."),
             "navegacao": ou_nulo("object", "agente (anda até o destino ou patrulha), obstaculo, salto e area."),
             "no_osso": ou_nulo("object", "preso a um osso do Modelo que é o pai: osso, posicao, giro."),
             "rede": ou_nulo("object", "multiplayer: dono, posicao, animacao, prever, so_com_jogador e variaveis."),
@@ -117,6 +117,14 @@ pub fn lista() -> Vec<Value> {
             "estado",
             "Projeto, cena aberta (e se está salva), modo (editando, jogando ou pausado), \
              escala do tempo, valores globais dos scripts e scripts não salvos.",
+            json!({}),
+        ),
+        ferramenta(
+            "metricas_graficas",
+            "Métricas detalhadas de desempenho e renderização do quadro atual (FPS, percentis P95/P99/1% low, \
+             GPU real via timestamp quando disponível, scripts CPU, visíveis/culled, triângulos, vértices, \
+             draw calls estimados, VRAM de texturas estimada, luzes, partículas e efeitos de pós-processamento), \
+             diferenciando medições reais de estimativas.",
             json!({}),
         ),
         ferramenta(
@@ -471,6 +479,7 @@ pub fn lista() -> Vec<Value> {
 pub fn chamar(nome: &str, argumentos: &Value, contexto: &Contexto) -> Option<Value> {
     let resultado = match nome {
         "estado" => consultar(contexto, Consulta::Estado),
+        "metricas_graficas" => consultar(contexto, Consulta::MetricasGraficas),
         "estado_da_rede" => consultar(contexto, Consulta::Rede),
         "listar_objetos" => consultar(contexto, Consulta::Objetos),
         "ler_objeto" => ler_objeto(argumentos, contexto),

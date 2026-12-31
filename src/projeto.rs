@@ -2,6 +2,7 @@
 
 use crate::guardados::Dados as _;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
     sync::OnceLock,
@@ -384,6 +385,93 @@ fn atualizar(obj, dt, jogo) {
 }
 ";
 
+/// Quais faces de uma malha são desenhadas.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FacesVisiveis {
+    #[default]
+    Frente,
+    Tras,
+    Ambas,
+}
+
+impl FacesVisiveis {
+    pub const TODAS: [Self; 3] = [Self::Frente, Self::Tras, Self::Ambas];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Frente => "Frente (padrão)",
+            Self::Tras => "Trás (invertido)",
+            Self::Ambas => "Ambas (dupla face)",
+        }
+    }
+}
+
+/// Modo de transparência explícito do material. `Automatico` usa `opacidade`/`recorte`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModoDeTransparencia {
+    #[default]
+    Automatico,
+    Opaco,
+    Recorte,
+    Mistura,
+    PreMultiplicado,
+    Aditivo,
+    Multiplicativo,
+    AlphaToCoverage,
+}
+
+impl ModoDeTransparencia {
+    pub const TODOS: [Self; 8] = [
+        Self::Automatico,
+        Self::Opaco,
+        Self::Recorte,
+        Self::Mistura,
+        Self::PreMultiplicado,
+        Self::Aditivo,
+        Self::Multiplicativo,
+        Self::AlphaToCoverage,
+    ];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Automatico => "Automático",
+            Self::Opaco => "Opaco",
+            Self::Recorte => "Recorte (Alpha clip)",
+            Self::Mistura => "Mistura (Blend)",
+            Self::PreMultiplicado => "Pré-multiplicado",
+            Self::Aditivo => "Aditivo",
+            Self::Multiplicativo => "Multiplicativo",
+            Self::AlphaToCoverage => "Alpha to Coverage",
+        }
+    }
+}
+
+/// Canal de coordenadas UV usado pelas texturas do material.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CanalUv {
+    #[default]
+    Uv0,
+    Uv1,
+}
+
+impl CanalUv {
+    pub const TODOS: [Self; 2] = [Self::Uv0, Self::Uv1];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Uv0 => "UV 0 (principal)",
+            Self::Uv1 => "UV 1 (secundário)",
+        }
+    }
+
+    pub fn do_bevy(self) -> bevy::mesh::UvChannel {
+        match self {
+            Self::Uv0 => bevy::mesh::UvChannel::Uv0,
+            Self::Uv1 => bevy::mesh::UvChannel::Uv1,
+        }
+    }
+}
+
 /// Material guardado em arquivo, para vários objetos usarem o mesmo. Os
 /// campos no padrão ficam fora do arquivo.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -416,6 +504,12 @@ pub struct Material {
     pub repeticao: (f32, f32),
     #[serde(default, skip_serializing_if = "e_origem")]
     pub deslocamento: (f32, f32),
+    /// Rotação de UV em graus.
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub rotacao_uv: f32,
+    /// Canal UV principal usado pelos mapas do material.
+    #[serde(default, skip_serializing_if = "e_uv0")]
+    pub canal_uv: CanalUv,
     /// Abaixo de 1 é transparente.
     #[serde(default = "um", skip_serializing_if = "e_um")]
     pub opacidade: f32,
@@ -424,15 +518,98 @@ pub struct Material {
     pub recorte: f32,
     #[serde(default, skip_serializing_if = "desligado")]
     pub dupla_face: bool,
+    /// Controle explícito das faces visíveis (sobrescreve `dupla_face` se diferente de `Frente`).
+    #[serde(default, skip_serializing_if = "e_faces_padrao")]
+    pub faces: FacesVisiveis,
+    /// Modo de transparência explícito (`Automatico` mantém o comportamento legado).
+    #[serde(default, skip_serializing_if = "e_transp_padrao")]
+    pub modo_transparencia: ModoDeTransparencia,
     /// Sem luz nem sombra: a cor como está.
     #[serde(default, skip_serializing_if = "desligado")]
     pub sem_luz: bool,
+    /// Refletância / intensidade especular para não-metais (0 a 1; padrão 0.5).
+    #[serde(default = "meio", skip_serializing_if = "e_meio")]
+    pub refletancia: f32,
+    /// Cor que tinge os reflexos especulares de não-metais.
+    #[serde(default = "branco", skip_serializing_if = "e_branco")]
+    pub cor_especular: (u8, u8, u8),
+    /// Inverte o eixo Y do normal map (DirectX -> OpenGL).
+    #[serde(default, skip_serializing_if = "desligado")]
+    pub inverter_normal_y: bool,
+    /// Escala da intensidade do normal map (padrão 1.0).
+    #[serde(default = "um", skip_serializing_if = "e_um")]
+    pub intensidade_normal: f32,
+    /// Força da oclusão ambiente (padrão 1.0).
+    #[serde(default = "um", skip_serializing_if = "e_um")]
+    pub intensidade_oclusao: f32,
+    /// Cor emissiva direta em HDR linear (sobrescreve `cor_emissiva * brilho` se presente).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cor_emissiva_hdr: Option<(f32, f32, f32)>,
+    /// Peso da exposição da câmera na emissão (0 = independente, 1 = acompanha).
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub peso_exposicao_emissiva: f32,
+    /// Se o material recebe neblina da câmera (padrão true).
+    #[serde(default = "verdadeiro", skip_serializing_if = "e_verdadeiro")]
+    pub receber_neblina: bool,
+    /// Se objetos com este material recebem sombras (padrão true).
+    #[serde(default = "verdadeiro", skip_serializing_if = "e_verdadeiro")]
+    pub receber_sombras: bool,
+    /// Se objetos com este material projetam sombras (padrão true).
+    #[serde(default = "verdadeiro", skip_serializing_if = "e_verdadeiro")]
+    pub projetar_sombras: bool,
+    /// Deslocamento de profundidade no depth buffer (evita z-fighting em decalques).
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub vies_profundidade: f32,
+    /// Interpolação affine de UV sem correção de perspectiva (0 = normal, 1 = affine PS1).
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub intensidade_affine: f32,
+    /// Margem extra de culling (em metros) para malhas deformadas por vertex shader.
+    #[serde(default, skip_serializing_if = "e_zero")]
+    pub expansao_culling: f32,
+    /// Marca o material para o modo de bloom seletivo explícito.
+    #[serde(default, skip_serializing_if = "desligado")]
+    pub bloom_explicito: bool,
     /// Arquivo `.wgsl` de `shaders/`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub shader: String,
-    /// Os quatro números que o shader recebe.
+    /// Os quatro números que o shader recebe (compatibilidade legada).
     #[serde(default, skip_serializing_if = "sem_parametros")]
     pub parametros: (f32, f32, f32, f32),
+    /// Parâmetros nomeados declarados por `//@param` no shader.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parametros_nomeados: BTreeMap<String, crate::visual::shader_params::ValorDeParametro>,
+    /// Filtragem, mipmaps e repetição das texturas deste material.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::visual::texturas::Amostragem::e_padrao"
+    )]
+    pub amostragem: crate::visual::texturas::Amostragem,
+    /// Sobrescrita opcional de amostragem por mapa ("textura", "normal",
+    /// "textura_de_metal", "oclusao", "textura_emissiva").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub amostragem_por_mapa: BTreeMap<String, crate::visual::texturas::Amostragem>,
+}
+
+fn meio() -> f32 {
+    0.5
+}
+fn e_meio(v: &f32) -> bool {
+    *v == 0.5
+}
+fn verdadeiro() -> bool {
+    true
+}
+fn e_verdadeiro(v: &bool) -> bool {
+    *v
+}
+fn e_faces_padrao(f: &FacesVisiveis) -> bool {
+    *f == FacesVisiveis::Frente
+}
+fn e_transp_padrao(m: &ModoDeTransparencia) -> bool {
+    *m == ModoDeTransparencia::Automatico
+}
+fn e_uv0(c: &CanalUv) -> bool {
+    *c == CanalUv::Uv0
 }
 
 fn branco() -> (u8, u8, u8) {
@@ -481,17 +658,45 @@ impl Default for Material {
             textura_emissiva: String::new(),
             repeticao: um_por_um(),
             deslocamento: (0.0, 0.0),
+            rotacao_uv: 0.0,
+            canal_uv: CanalUv::Uv0,
             opacidade: 1.0,
             recorte: 0.0,
             dupla_face: false,
+            faces: FacesVisiveis::Frente,
+            modo_transparencia: ModoDeTransparencia::Automatico,
             sem_luz: false,
+            refletancia: 0.5,
+            cor_especular: branco(),
+            inverter_normal_y: false,
+            intensidade_normal: 1.0,
+            intensidade_oclusao: 1.0,
+            cor_emissiva_hdr: None,
+            peso_exposicao_emissiva: 0.0,
+            receber_neblina: true,
+            receber_sombras: true,
+            projetar_sombras: true,
+            vies_profundidade: 0.0,
+            intensidade_affine: 0.0,
+            expansao_culling: 0.0,
+            bloom_explicito: false,
             shader: String::new(),
             parametros: (0.0, 0.0, 0.0, 0.0),
+            parametros_nomeados: BTreeMap::new(),
+            amostragem: crate::visual::texturas::Amostragem::default(),
+            amostragem_por_mapa: BTreeMap::new(),
         }
     }
 }
 
 impl Material {
+    /// Configuração de amostragem efetiva de um mapa específico do material.
+    pub fn amostragem_de(&self, mapa: &str) -> &crate::visual::texturas::Amostragem {
+        self.amostragem_por_mapa
+            .get(mapa)
+            .unwrap_or(&self.amostragem)
+    }
+
     pub fn ler(caminho: &Path) -> Result<Self, String> {
         let texto = crate::arquivos::ler_texto(caminho).map_err(|e| e.to_string())?;
         ron::from_str(&texto).map_err(|e| e.to_string())

@@ -10,6 +10,7 @@ mod comandos;
 mod completar;
 mod controle;
 mod desempenho;
+pub(crate) mod diagnostico;
 mod dobras;
 pub mod eventos;
 pub(crate) mod extensoes;
@@ -33,7 +34,9 @@ mod orientacao;
 mod paineis;
 mod pincel;
 pub(crate) mod prefab;
+mod previa_material;
 mod realce;
+mod realce_wgsl;
 mod recarregar;
 mod rede;
 mod script;
@@ -93,7 +96,7 @@ pub struct EditorPlugin;
 
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(EguiPlugin::default())
+        app.add_plugins((EguiPlugin::default(), diagnostico::DiagnosticoVisualPlugin))
             .init_gizmo_group::<Frente>()
             .init_resource::<Selecionado>()
             .init_resource::<hierarquia::Busca>()
@@ -106,8 +109,23 @@ impl Plugin for EditorPlugin {
             .insert_resource(Preferencias::carregar())
             .insert_resource(paineis::Layout::carregar())
             .init_resource::<pincel::Pincel>()
-            .add_systems(Update, (pincel::criar_arquivos, pincel::desenhar))
-            .add_systems(Startup, (criar_camera_da_interface, vista::criar_camera))
+            .init_resource::<previa_material::PreviaDeMaterial>()
+            .add_systems(
+                Update,
+                (
+                    pincel::criar_arquivos,
+                    pincel::desenhar,
+                    previa_material::atualizar,
+                ),
+            )
+            .add_systems(
+                Startup,
+                (
+                    criar_camera_da_interface,
+                    vista::criar_camera,
+                    previa_material::iniciar,
+                ),
+            )
             .add_message::<MudouFora>()
             .add_systems(
                 Update,
@@ -262,6 +280,7 @@ struct Estado<'w, 's> {
     clipes: Res<'w, Clipes>,
     previa: ResMut<'w, Previa>,
     previa_de_particulas: ResMut<'w, PreviaDeParticulas>,
+    previa_de_material: ResMut<'w, previa_material::PreviaDeMaterial>,
     scripts: ResMut<'w, Scripts>,
     mundo: ResMut<'w, Mundo>,
     mcp: ResMut<'w, Mcp>,
@@ -299,6 +318,7 @@ struct Estado<'w, 's> {
     traducoes_painel: Local<'s, traducoes::Painel>,
     traducoes: ResMut<'w, crate::idioma::Traducoes>,
     desempenho: ResMut<'w, crate::registro::Desempenho>,
+    diagnostico: ResMut<'w, diagnostico::DiagnosticoVisual>,
     extensoes: Local<'s, extensoes::Gerenciador>,
     versionamento: Local<'s, versionamento::Painel>,
     mudancas_de_fora: MessageReader<'w, 's, MudouFora>,
@@ -843,6 +863,7 @@ fn desenhar_editor(
             desempenho::desenhar(
                 ui,
                 &mut estado.desempenho,
+                Some(&mut estado.diagnostico),
                 &estado.projeto,
                 &mut estado.console,
             );
@@ -920,6 +941,7 @@ fn desenhar_editor(
                         &estado.projeto,
                         &mut estado.console,
                         &mut estado.versao,
+                        &mut estado.previa_de_material,
                     );
                     if let Some(arquivos::Pedido::Editar(caminho)) = pedido {
                         editar = Some(caminho);

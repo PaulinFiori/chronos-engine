@@ -1,0 +1,18 @@
+(
+    cor: (215, 215, 225),
+    metalico: 0.15,
+    rugosidade: 0.45,
+    textura: "imagens/ladrilho.png",
+    normal: "imagens/ladrilho_relevo.png",
+    repeticao: (2.0, 2.0),
+    amostragem: (
+        modo: Suave,
+        ampliacao: Linear,
+        reducao: Linear,
+        mipmaps: true,
+        filtro_mipmap: Linear,
+        anisotropia: 8,
+        repeticao_u: Repetir,
+        repeticao_v: Repetir,
+    ),
+)

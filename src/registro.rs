@@ -23,9 +23,9 @@ use std::{
 };
 use std::{collections::VecDeque, path::Path};
 
-use bevy::prelude::*;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use bevy::window::PrimaryWindow;
+use bevy::{camera::visibility::ViewVisibility, diagnostic::DiagnosticsStore, prelude::*};
 
 use crate::{cena::NaCena, jogo::Jogo};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -163,22 +163,77 @@ struct Registro {
 /// Quantos quadros o gráfico do painel Desempenho guarda.
 pub const AMOSTRAS_DO_GRAFICO: usize = 180;
 
-/// Métricas ao vivo para o painel Desempenho, o MCP (`estado`) e `jogo.fps`.
+/// Métricas ao vivo para o painel Desempenho, o MCP (`estado` e `metricas_graficas`) e `jogo.fps`.
+///
+/// Diferencia explicitamente valores medidos na CPU, medições reais de GPU
+/// (quando timestamp queries estão disponíveis no driver) e estimativas.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct Desempenho {
     pub historico: VecDeque<f32>,
     pub ultimo_ms: f32,
     pub media_ms: f32,
     pub pior_ms: f32,
+    /// Percentil 95 do tempo de quadro no histórico atual (ms).
+    pub p95_ms: f32,
+    /// Percentil 99 do tempo de quadro no histórico atual (ms).
+    pub p99_ms: f32,
+    /// 1% low FPS (derivado do percentil 99).
+    pub fps_1_low: f32,
     pub fps: f32,
     pub scripts_ms: f32,
+    /// Tempo real de renderização na GPU (ms), preenchido SOMENTE via timestamp queries de GPU.
+    /// `None` quando indisponível (nunca é preenchido com tempo de CPU).
+    pub gpu_ms: Option<f32>,
+    /// Tempo de GPU dos passes de sombra (ms), quando disponível via timestamp queries.
+    pub sombras_gpu_ms: Option<f32>,
+    /// Tempo de GPU dos passes de pós-processamento (ms), quando disponível via timestamp queries.
+    pub pos_gpu_ms: Option<f32>,
+    /// Tempo de CPU reportado pelos passes de renderização (ms), quando disponível.
+    pub render_cpu_ms: Option<f32>,
     pub objetos: usize,
     pub entidades: usize,
     pub malhas: usize,
     pub materiais: usize,
+    pub materiais_shader: usize,
     pub imagens: usize,
+    /// Malhas com `ViewVisibility` ativa (estimativa superior de draw calls antes de batching).
+    pub draw_calls_estimados: usize,
+    pub objetos_visiveis: usize,
+    pub objetos_descartados: usize,
+    pub triangulos_visiveis: usize,
+    pub vertices_visiveis: usize,
+    /// Memória estimada das texturas carregadas na CPU/GPU (MB).
+    pub vram_texturas_estimada_mb: f32,
+    /// Memória total de GPU (wgpu não expõe diretamente; `None` quando indisponível).
+    pub memoria_gpu_mb: Option<f32>,
+    pub luzes_ativas: usize,
+    pub luzes_com_sombra: usize,
+    pub emissores_ativos: usize,
+    pub particulas_vivas: usize,
+    pub efeitos_pos_ativos: usize,
     pub memoria_mb: Option<u64>,
     pub pausado: bool,
+}
+
+/// Métricas gráficas detalhadas coletadas no quadro.
+#[derive(Default, Clone, Copy)]
+pub struct MetricasGraficasQuadro {
+    pub gpu_ms: Option<f32>,
+    pub sombras_gpu_ms: Option<f32>,
+    pub pos_gpu_ms: Option<f32>,
+    pub render_cpu_ms: Option<f32>,
+    pub materiais_shader: usize,
+    pub draw_calls_estimados: usize,
+    pub objetos_visiveis: usize,
+    pub objetos_descartados: usize,
+    pub triangulos_visiveis: usize,
+    pub vertices_visiveis: usize,
+    pub vram_texturas_estimada_mb: f32,
+    pub luzes_ativas: usize,
+    pub luzes_com_sombra: usize,
+    pub emissores_ativos: usize,
+    pub particulas_vivas: usize,
+    pub efeitos_pos_ativos: usize,
 }
 
 /// Métricas de um quadro registradas no painel Desempenho.
@@ -190,6 +245,15 @@ pub struct AmostraDoQuadro {
     pub materiais: usize,
     pub imagens: usize,
     pub memoria_mb: Option<u64>,
+    pub graficas: MetricasGraficasQuadro,
+}
+
+fn percentil(ordenado: &[f32], p: f32) -> f32 {
+    if ordenado.is_empty() {
+        return 0.0;
+    }
+    let idx = ((ordenado.len() - 1) as f32 * p).round() as usize;
+    ordenado[idx.min(ordenado.len() - 1)]
 }
 
 impl Desempenho {
@@ -202,6 +266,7 @@ impl Desempenho {
             materiais,
             imagens,
             memoria_mb,
+            graficas,
         } = amostra;
         if self.pausado {
             return;
@@ -215,6 +280,15 @@ impl Desempenho {
         let soma: f32 = self.historico.iter().sum();
         self.media_ms = soma / self.historico.len().max(1) as f32;
         self.pior_ms = self.pior_ms.max(ms);
+        let mut ord: Vec<f32> = self.historico.iter().copied().collect();
+        ord.sort_by(f32::total_cmp);
+        self.p95_ms = percentil(&ord, 0.95);
+        self.p99_ms = percentil(&ord, 0.99);
+        self.fps_1_low = if self.p99_ms > 0.01 {
+            1000.0 / self.p99_ms
+        } else {
+            0.0
+        };
         self.fps = if self.media_ms > 0.01 {
             1000.0 / self.media_ms
         } else {
@@ -224,8 +298,24 @@ impl Desempenho {
         self.entidades = entidades;
         self.malhas = malhas;
         self.materiais = materiais;
+        self.materiais_shader = graficas.materiais_shader;
         self.imagens = imagens;
         self.memoria_mb = memoria_mb;
+        self.gpu_ms = graficas.gpu_ms;
+        self.sombras_gpu_ms = graficas.sombras_gpu_ms;
+        self.pos_gpu_ms = graficas.pos_gpu_ms;
+        self.render_cpu_ms = graficas.render_cpu_ms;
+        self.draw_calls_estimados = graficas.draw_calls_estimados;
+        self.objetos_visiveis = graficas.objetos_visiveis;
+        self.objetos_descartados = graficas.objetos_descartados;
+        self.triangulos_visiveis = graficas.triangulos_visiveis;
+        self.vertices_visiveis = graficas.vertices_visiveis;
+        self.vram_texturas_estimada_mb = graficas.vram_texturas_estimada_mb;
+        self.luzes_ativas = graficas.luzes_ativas;
+        self.luzes_com_sombra = graficas.luzes_com_sombra;
+        self.emissores_ativos = graficas.emissores_ativos;
+        self.particulas_vivas = graficas.particulas_vivas;
+        self.efeitos_pos_ativos = graficas.efeitos_pos_ativos;
     }
 
     pub fn limpar_picos(&mut self) {
@@ -299,6 +389,7 @@ fn medir_o_quadro_simples(
         materiais: materiais.as_deref().map_or(0, Assets::len),
         imagens: imagens.as_deref().map_or(0, Assets::len),
         memoria_mb: None,
+        graficas: MetricasGraficasQuadro::default(),
     });
     if !jogo.rodando() {
         desempenho.scripts_ms = 0.0;
@@ -359,6 +450,147 @@ struct Medida {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[derive(bevy::ecs::system::SystemParam)]
+struct ColetaGrafica<'w, 's> {
+    diagnosticos: Option<Res<'w, DiagnosticsStore>>,
+    materiais_shader: Option<Res<'w, Assets<crate::visual::shader::ComShader>>>,
+    malhas_visiveis: Query<'w, 's, (&'static Mesh3d, &'static ViewVisibility)>,
+    luzes_sol: Query<'w, 's, &'static DirectionalLight>,
+    luzes_ponto: Query<'w, 's, &'static PointLight>,
+    luzes_holofote: Query<'w, 's, &'static SpotLight>,
+    emissores: Option<Res<'w, crate::particulas::Emissores>>,
+    pilhas_pos: Query<'w, 's, &'static crate::visual::PilhaDePos>,
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn coletar_metricas_graficas(
+    coleta: &ColetaGrafica,
+    malhas: Option<&Assets<Mesh>>,
+    imagens: Option<&Assets<Image>>,
+) -> MetricasGraficasQuadro {
+    let mut g = MetricasGraficasQuadro {
+        materiais_shader: coleta.materiais_shader.as_deref().map_or(0, Assets::len),
+        ..default()
+    };
+    if let Some(store) = coleta.diagnosticos.as_deref() {
+        let mut soma_gpu = 0.0_f64;
+        let mut tem_gpu = false;
+        let mut soma_sombras = 0.0_f64;
+        let mut tem_sombras = false;
+        let mut soma_pos = 0.0_f64;
+        let mut tem_pos = false;
+        let mut soma_cpu = 0.0_f64;
+        let mut tem_cpu = false;
+        for d in store.iter() {
+            let p = d.path().as_str();
+            let Some(v) = d.smoothed() else {
+                continue;
+            };
+            if p.ends_with("/elapsed_gpu") {
+                soma_gpu += v;
+                tem_gpu = true;
+                if p.contains("shadow") {
+                    soma_sombras += v;
+                    tem_sombras = true;
+                }
+                if p.contains("bloom")
+                    || p.contains("tonemapping")
+                    || p.contains("post_process")
+                    || p.contains("chronos_pos")
+                    || p.contains("chronos_neblina")
+                {
+                    soma_pos += v;
+                    tem_pos = true;
+                }
+            } else if p.starts_with("render/") && p.ends_with("/elapsed_cpu") {
+                soma_cpu += v;
+                tem_cpu = true;
+            }
+        }
+        if tem_gpu {
+            g.gpu_ms = Some(soma_gpu as f32);
+        }
+        if tem_sombras {
+            g.sombras_gpu_ms = Some(soma_sombras as f32);
+        }
+        if tem_pos {
+            g.pos_gpu_ms = Some(soma_pos as f32);
+        }
+        if tem_cpu {
+            g.render_cpu_ms = Some(soma_cpu as f32);
+        }
+    }
+    for (mesh_h, vis) in &coleta.malhas_visiveis {
+        if vis.get() {
+            g.objetos_visiveis += 1;
+            g.draw_calls_estimados += 1;
+            if let Some(m) = malhas.and_then(|ms| ms.get(&mesh_h.0)) {
+                g.vertices_visiveis += m.count_vertices();
+                let tris = match m.indices() {
+                    Some(idx) => idx.len() / 3,
+                    None => m.count_vertices() / 3,
+                };
+                g.triangulos_visiveis += tris;
+            }
+        } else {
+            g.objetos_descartados += 1;
+        }
+    }
+    if let Some(imgs) = imagens {
+        let bytes: usize = imgs
+            .iter()
+            .map(|(_, img)| img.data.as_ref().map_or(0, Vec::len))
+            .sum();
+        g.vram_texturas_estimada_mb = bytes as f32 / (1024.0 * 1024.0);
+    }
+    for l in &coleta.luzes_sol {
+        if l.illuminance > 0.0 {
+            g.luzes_ativas += 1;
+            if l.shadow_maps_enabled {
+                g.luzes_com_sombra += 1;
+            }
+        }
+    }
+    for l in &coleta.luzes_ponto {
+        if l.intensity > 0.0 {
+            g.luzes_ativas += 1;
+            if l.shadow_maps_enabled {
+                g.luzes_com_sombra += 1;
+            }
+        }
+    }
+    for l in &coleta.luzes_holofote {
+        if l.intensity > 0.0 {
+            g.luzes_ativas += 1;
+            if l.shadow_maps_enabled {
+                g.luzes_com_sombra += 1;
+            }
+        }
+    }
+    if let Some(ems) = coleta.emissores.as_deref() {
+        for em in ems.0.values() {
+            let mut contar = |e: &crate::particulas::Emissor| {
+                if !e.particulas.is_empty() {
+                    g.emissores_ativos += 1;
+                    g.particulas_vivas += e.particulas.len();
+                }
+            };
+            contar(em);
+            for outro in &em.outros {
+                contar(outro);
+            }
+        }
+    }
+    g.efeitos_pos_ativos = coleta
+        .pilhas_pos
+        .iter()
+        .map(|p| p.efeitos.len())
+        .max()
+        .unwrap_or(0);
+    g
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[allow(clippy::too_many_arguments)]
 fn medir_o_quadro(
     registro: Res<Registro>,
@@ -369,6 +601,7 @@ fn medir_o_quadro(
     malhas: Option<Res<Assets<Mesh>>>,
     materiais: Option<Res<Assets<StandardMaterial>>>,
     imagens: Option<Res<Assets<Image>>>,
+    coleta: ColetaGrafica,
     mut desempenho: ResMut<Desempenho>,
     mut medida: Local<Medida>,
 ) {
@@ -389,6 +622,7 @@ fn medir_o_quadro(
     } else {
         desempenho.memoria_mb
     };
+    let graficas = coletar_metricas_graficas(&coleta, malhas.as_deref(), imagens.as_deref());
     desempenho.registrar_quadro(AmostraDoQuadro {
         ms: durou.as_secs_f32() * 1000.0,
         objetos: n_obj,
@@ -397,6 +631,7 @@ fn medir_o_quadro(
         materiais: n_mat,
         imagens: n_img,
         memoria_mb: mem,
+        graficas,
     });
     if !jogo.rodando() {
         desempenho.scripts_ms = 0.0;
@@ -477,11 +712,15 @@ mod testes {
             materiais: 2,
             imagens: 1,
             memoria_mb: Some(128),
+            graficas: MetricasGraficasQuadro::default(),
         };
         d.registrar_quadro(amostra(10.0));
         d.registrar_quadro(amostra(20.0));
         assert!((d.media_ms - 15.0).abs() < 1e-3);
         assert!((d.pior_ms - 20.0).abs() < 1e-3);
+        assert!((d.p95_ms - 20.0).abs() < 1e-3);
+        assert!((d.fps_1_low - 50.0).abs() < 1e-1);
+        assert!(d.gpu_ms.is_none());
         assert!((d.fps - (1000.0 / 15.0)).abs() < 1e-1);
         d.pausado = true;
         d.registrar_quadro(amostra(50.0));

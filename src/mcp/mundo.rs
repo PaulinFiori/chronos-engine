@@ -37,6 +37,7 @@ use crate::{
 
 pub enum Consulta {
     Estado,
+    MetricasGraficas,
     Objetos,
     Objeto {
         id: Option<u32>,
@@ -124,6 +125,7 @@ pub fn atender(world: &mut World, pedido: Pedido) {
             Err(erro) => Err(erro),
         },
         Consulta::Estado => Ok(estado(world)),
+        Consulta::MetricasGraficas => Ok(metricas_graficas(world)),
         Consulta::Objetos => objetos(world),
         Consulta::Rede => Ok(rede(world)),
         Consulta::Objeto { id, nome } => objeto(world, id, nome.as_deref()),
@@ -462,20 +464,29 @@ fn estado(world: &mut World) -> Value {
             "calculada": luz.tem_atlas(),
             "calculando": luz.andamento(),
             "objetos_mudados_desde_o_calculo": luz.velhos,
+            "avisos": luz.avisos,
         });
     }
     if let Some(d) = world.get_resource::<crate::registro::Desempenho>() {
         saida["desempenho"] = json!({
             "fps": d.fps,
+            "fps_1_low": d.fps_1_low,
             "quadro_ms": d.ultimo_ms,
             "media_ms": d.media_ms,
+            "p95_ms": d.p95_ms,
+            "p99_ms": d.p99_ms,
             "pior_ms": d.pior_ms,
+            "gpu_ms": d.gpu_ms,
             "scripts_ms": d.scripts_ms,
             "objetos": d.objetos,
             "entidades": d.entidades,
             "malhas": d.malhas,
             "materiais": d.materiais,
+            "materiais_shader": d.materiais_shader,
             "imagens": d.imagens,
+            "triangulos_visiveis": d.triangulos_visiveis,
+            "draw_calls_estimados": d.draw_calls_estimados,
+            "vram_texturas_estimada_mb": d.vram_texturas_estimada_mb,
             "memoria_mb": d.memoria_mb,
         });
     }
@@ -521,6 +532,67 @@ fn estado(world: &mut World) -> Value {
         }
     }
     saida
+}
+
+fn metricas_graficas(world: &mut World) -> Value {
+    let diag_modo = world
+        .get_resource::<crate::editor::diagnostico::DiagnosticoVisual>()
+        .map_or("Normal", |d| d.modo.nome());
+    let Some(d) = world.get_resource::<crate::registro::Desempenho>() else {
+        return json!({
+            "disponivel": false,
+            "modo_diagnostico": diag_modo,
+        });
+    };
+    json!({
+        "disponivel": true,
+        "modo_diagnostico": diag_modo,
+        "tempos_medidos": {
+            "fps": d.fps,
+            "fps_1_low": d.fps_1_low,
+            "quadro_ms": d.ultimo_ms,
+            "media_ms": d.media_ms,
+            "p95_ms": d.p95_ms,
+            "p99_ms": d.p99_ms,
+            "pior_ms": d.pior_ms,
+            "scripts_cpu_ms": d.scripts_ms,
+            "render_cpu_ms": d.render_cpu_ms,
+            "gpu_timestamp_ms": d.gpu_ms,
+            "sombras_gpu_ms": d.sombras_gpu_ms,
+            "pos_gpu_ms": d.pos_gpu_ms,
+        },
+        "geometria": {
+            "objetos_visiveis": d.objetos_visiveis,
+            "objetos_descartados": d.objetos_descartados,
+            "triangulos_visiveis": d.triangulos_visiveis,
+            "vertices_visiveis": d.vertices_visiveis,
+            "draw_calls_estimados": d.draw_calls_estimados,
+        },
+        "recursos": {
+            "objetos_cena": d.objetos,
+            "entidades": d.entidades,
+            "malhas": d.malhas,
+            "materiais_pbr": d.materiais,
+            "materiais_shader": d.materiais_shader,
+            "imagens": d.imagens,
+            "vram_texturas_estimada_mb": d.vram_texturas_estimada_mb,
+            "memoria_gpu_total_mb": d.memoria_gpu_mb,
+            "memoria_processo_mb": d.memoria_mb,
+        },
+        "cena": {
+            "luzes_ativas": d.luzes_ativas,
+            "luzes_com_sombra": d.luzes_com_sombra,
+            "emissores_ativos": d.emissores_ativos,
+            "particulas_vivas": d.particulas_vivas,
+            "efeitos_pos_ativos": d.efeitos_pos_ativos,
+        },
+        "origem": {
+            "gpu_timestamp_ms": if d.gpu_ms.is_some() { "medido_gpu" } else { "indisponivel_neste_driver" },
+            "draw_calls_estimados": "estimativa_pre_batching",
+            "vram_texturas_estimada_mb": "estimativa_cpu_imagens",
+            "memoria_gpu_total_mb": "indisponivel_wgpu",
+        },
+    })
 }
 
 /// O que está tocando: quem, o quê e com que volume em cada ouvido.

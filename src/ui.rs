@@ -1262,16 +1262,17 @@ fn sincronizar(
     menus: Res<Menus>,
     opcoes: Res<Opcoes>,
     traducoes: Option<Res<crate::idioma::Traducoes>>,
+    resolucao: Option<Res<crate::visual::EstadoResolucaoInterna>>,
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))] selecionado: Option<
         Res<Selecionado>,
     >,
     mut desenhados: ResMut<Desenhados>,
 ) {
-    // A interface é a da câmera da cena: a do editor não a mostra.
-    let camera = objetos
-        .iter()
-        .find(|o| *o.3 == Tipo::Camera)
-        .and_then(|o| Some((o.0, cameras.get(o.0).ok()?.logical_viewport_size()?)));
+    // A interface é a da câmera da cena (ou da câmera de apresentação em resolução nativa).
+    let camera = objetos.iter().find(|o| *o.3 == Tipo::Camera).and_then(|o| {
+        let alvo = resolucao.as_deref().map_or(o.0, |r| r.camera_da_ui(o.0));
+        Some((alvo, cameras.get(alvo).ok()?.logical_viewport_size()?))
+    });
     let rodando = jogo.rodando();
     // No editor, o que está escondido aparece enquanto se mexe nele (ou no que
     // está dentro ou em volta dele).

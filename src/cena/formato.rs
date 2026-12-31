@@ -141,6 +141,10 @@ pub enum Tipo {
     },
     Sol {
         lux: f32,
+        #[serde(default = "branco", skip_serializing_if = "e_branco")]
+        cor: (u8, u8, u8),
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ligada: bool,
     },
     Camera,
     /// Campo de alturas pintável, de um arquivo em `terrenos/`.
@@ -165,13 +169,28 @@ pub enum Tipo {
     LuzPontual {
         lumens: f32,
         alcance: f32,
+        #[serde(default = "branco", skip_serializing_if = "e_branco")]
+        cor: (u8, u8, u8),
+        #[serde(default, skip_serializing_if = "e_zero_f32")]
+        raio: f32,
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ligada: bool,
     },
     /// Ilumina em cone, na direção para onde o objeto aponta (-Z).
     Holofote {
         lumens: f32,
         alcance: f32,
-        /// Abertura do cone, em graus, do centro até a borda.
+        /// Abertura do cone externo, em graus, do centro até a borda.
         angulo: f32,
+        /// Abertura do cone interno (graus); `None` usa `angulo * 0.8`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angulo_interno: Option<f32>,
+        #[serde(default = "branco", skip_serializing_if = "e_branco")]
+        cor: (u8, u8, u8),
+        #[serde(default, skip_serializing_if = "e_zero_f32")]
+        raio: f32,
+        #[serde(default = "sim", skip_serializing_if = "e_sim")]
+        ligada: bool,
     },
     /// Um modelo 3D importado (`.glb` ou `.gltf`), relativo a `assets/`.
     Modelo {
@@ -343,6 +362,14 @@ fn inteiro() -> f32 {
 
 fn branco() -> (u8, u8, u8) {
     (255, 255, 255)
+}
+
+fn e_branco(c: &(u8, u8, u8)) -> bool {
+    *c == (255, 255, 255)
+}
+
+fn e_zero_f32(v: &f32) -> bool {
+    *v == 0.0
 }
 
 fn um_por_um() -> (f32, f32) {

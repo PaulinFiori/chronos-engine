@@ -324,41 +324,88 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
             copiar(a1, b1, camada);
             copiar(a2, b2, ordem);
         }
-        (Sol { lux: a }, Sol { lux: b }, Sol { lux }) => copiar(a, b, lux),
+        (
+            Sol {
+                lux: a,
+                cor: ca,
+                ligada: la,
+            },
+            Sol {
+                lux: b,
+                cor: cb,
+                ligada: lb,
+            },
+            Sol { lux, cor, ligada },
+        ) => {
+            copiar(a, b, lux);
+            copiar(ca, cb, cor);
+            copiar(la, lb, ligada);
+        }
         (
             LuzPontual {
                 lumens: a,
                 alcance: b,
+                cor: ca,
+                raio: ra,
+                ligada: la,
             },
             LuzPontual {
                 lumens: c,
                 alcance: d,
+                cor: cb,
+                raio: rb,
+                ligada: lb,
             },
-            LuzPontual { lumens, alcance },
+            LuzPontual {
+                lumens,
+                alcance,
+                cor,
+                raio,
+                ligada,
+            },
         ) => {
             copiar(a, c, lumens);
             copiar(b, d, alcance);
+            copiar(ca, cb, cor);
+            copiar(ra, rb, raio);
+            copiar(la, lb, ligada);
         }
         (
             Holofote {
                 lumens: a,
                 alcance: b,
                 angulo: c,
+                angulo_interno: ia,
+                cor: ca,
+                raio: ra,
+                ligada: la,
             },
             Holofote {
                 lumens: d,
                 alcance: e,
                 angulo: f,
+                angulo_interno: ib,
+                cor: cb,
+                raio: rb,
+                ligada: lb,
             },
             Holofote {
                 lumens,
                 alcance,
                 angulo,
+                angulo_interno,
+                cor,
+                raio,
+                ligada,
             },
         ) => {
             copiar(a, d, lumens);
             copiar(b, e, alcance);
             copiar(c, f, angulo);
+            copiar(ia, ib, angulo_interno);
+            copiar(ca, cb, cor);
+            copiar(ra, rb, raio);
+            copiar(la, lb, ligada);
         }
         (
             Canvas {
@@ -813,8 +860,7 @@ fn editar_particulas(
         return;
     }
     // A prévia é só do principal, então o botão de repetir fica de fora.
-    let mudanca =
-        inspetor_particulas::desenhar(ui, particulas, false, &projeto.todos(Item::Imagem));
+    let mudanca = inspetor_particulas::desenhar(ui, particulas, false, projeto);
     let Some(nova) = mudanca.particulas else {
         return;
     };

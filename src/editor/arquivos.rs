@@ -1,6 +1,7 @@
 //! Painel Projeto (árvore de arquivos e Console) e o inspetor de arquivos.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -9,12 +10,15 @@ use bevy_egui::egui;
 
 use super::inspetor::escolher;
 use super::inspetor_visual::{barra, cor};
-use super::{arrastar, tema};
+use super::{arrastar, previa_material, realce_wgsl, tema};
 use crate::{
     cena::{ArquivoDaCena, VersaoDosMateriais},
     console::Console,
-    projeto::{Item, Material, Projeto},
-    visual::shader,
+    projeto::{CanalUv, FacesVisiveis, Item, Material, ModoDeTransparencia, Projeto},
+    visual::{
+        shader,
+        shader_params::{DefinicaoDeParametro, TipoDeParametro, ValorDeParametro},
+    },
 };
 
 #[derive(Default)]
@@ -512,24 +516,215 @@ fn mapa(ui: &mut egui::Ui, rotulo: &str, valor: &mut String, imagens: &[String])
     });
 }
 
+/// Gera automaticamente controles do Inspetor para parâmetros `//@param` de um shader.
+pub fn editar_parametros_shader(
+    ui: &mut egui::Ui,
+    id: &str,
+    shader_arquivo: &str,
+    valores: &mut BTreeMap<String, ValorDeParametro>,
+    base_material: Option<&BTreeMap<String, ValorDeParametro>>,
+    projeto: &Projeto,
+) {
+    if shader_arquivo.is_empty() {
+        return;
+    }
+    let Ok(codigo) = crate::arquivos::ler_texto(&projeto.raiz.join(shader_arquivo)) else {
+        return;
+    };
+    let Ok(analise) = shader::analisar(&codigo) else {
+        return;
+    };
+    let ordenados = analise.layout.ordenados_para_inspetor();
+    if ordenados.is_empty() {
+        return;
+    }
+    let imagens = projeto.todos(Item::Imagem);
+    let mut categoria_atual = "";
+    for def in ordenados {
+        if !def.categoria.is_empty() && def.categoria != categoria_atual {
+            categoria_atual = def.categoria.as_str();
+            ui.add_space(4.0);
+            ui.weak(categoria_atual);
+        }
+        editar_um_parametro(ui, id, def, valores, base_material, &imagens);
+    }
+}
+
+fn editar_um_parametro(
+    ui: &mut egui::Ui,
+    id: &str,
+    def: &DefinicaoDeParametro,
+    valores: &mut BTreeMap<String, ValorDeParametro>,
+    base_material: Option<&BTreeMap<String, ValorDeParametro>>,
+    imagens: &[String],
+) {
+    let padrao_efetivo = base_material
+        .and_then(|b| b.get(&def.nome))
+        .unwrap_or(&def.padrao);
+    let mut atual = valores
+        .get(&def.nome)
+        .cloned()
+        .unwrap_or_else(|| padrao_efetivo.clone());
+    let antes = atual.clone();
+    let passo = def.passo.unwrap_or(0.02);
+
+    ui.horizontal(|ui| {
+        let lbl = ui.label(&def.rotulo);
+        if !def.descricao.is_empty() {
+            lbl.on_hover_text(&def.descricao);
+        }
+        match (&def.tipo, &mut atual) {
+            (TipoDeParametro::Float, ValorDeParametro::Float(v)) => {
+                if let (Some(min), Some(max)) = (def.minimo, def.maximo) {
+                    ui.add(egui::Slider::new(v, min..=max).step_by(f64::from(passo)));
+                } else {
+                    ui.add(egui::DragValue::new(v).speed(passo));
+                }
+            }
+            (TipoDeParametro::Inteiro, ValorDeParametro::Inteiro(v)) => {
+                if let (Some(min), Some(max)) = (def.minimo, def.maximo) {
+                    ui.add(egui::Slider::new(v, (min as i32)..=(max as i32)));
+                } else {
+                    ui.add(egui::DragValue::new(v));
+                }
+            }
+            (TipoDeParametro::Booleano, ValorDeParametro::Booleano(v)) => {
+                ui.checkbox(v, "");
+            }
+            (TipoDeParametro::Vec2, ValorDeParametro::Vec2(x, y)) => {
+                ui.add(egui::DragValue::new(x).speed(passo));
+                ui.add(egui::DragValue::new(y).speed(passo));
+            }
+            (TipoDeParametro::Vec3, ValorDeParametro::Vec3(x, y, z)) => {
+                ui.add(egui::DragValue::new(x).speed(passo));
+                ui.add(egui::DragValue::new(y).speed(passo));
+                ui.add(egui::DragValue::new(z).speed(passo));
+            }
+            (TipoDeParametro::Vec4, ValorDeParametro::Vec4(x, y, z, w)) => {
+                ui.add(egui::DragValue::new(x).speed(passo));
+                ui.add(egui::DragValue::new(y).speed(passo));
+                ui.add(egui::DragValue::new(z).speed(passo));
+                ui.add(egui::DragValue::new(w).speed(passo));
+            }
+            (TipoDeParametro::CorRgb, ValorDeParametro::Cor(r, g, b)) => {
+                let mut rgb = [*r, *g, *b];
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    (*r, *g, *b) = (rgb[0], rgb[1], rgb[2]);
+                }
+            }
+            (TipoDeParametro::CorRgba, ValorDeParametro::CorRgba(r, g, b, a)) => {
+                let mut rgba = [*r, *g, *b, *a];
+                if ui.color_edit_button_srgba_unmultiplied(&mut rgba).changed() {
+                    (*r, *g, *b, *a) = (rgba[0], rgba[1], rgba[2], rgba[3]);
+                }
+            }
+            (TipoDeParametro::Textura, ValorDeParametro::Textura(arq)) => {
+                let opt = (!arq.is_empty()).then(|| arq.clone());
+                if let Some(novo) = escolher(
+                    ui,
+                    &format!("{id}_{}", def.nome),
+                    opt,
+                    imagens.to_vec(),
+                    false,
+                ) {
+                    *arq = novo.unwrap_or_default();
+                }
+            }
+            (TipoDeParametro::Enum(opcoes), ValorDeParametro::Enum(idx)) => {
+                let texto = opcoes.get(*idx as usize).map_or("", String::as_str);
+                egui::ComboBox::from_id_salt((id, &def.nome))
+                    .selected_text(texto)
+                    .show_ui(ui, |ui| {
+                        for (i, nome) in opcoes.iter().enumerate() {
+                            ui.selectable_value(idx, i as u32, nome);
+                        }
+                    });
+            }
+            _ => {}
+        }
+        if valores.contains_key(&def.nome)
+            && ui
+                .small_button("↺")
+                .on_hover_text("Voltar ao padrão")
+                .clicked()
+        {
+            valores.remove(&def.nome);
+            return;
+        }
+    });
+    if atual != antes {
+        if &atual == padrao_efetivo {
+            valores.remove(&def.nome);
+        } else {
+            valores.insert(def.nome.clone(), atual);
+        }
+    }
+}
+
 fn editar_material(ui: &mut egui::Ui, m: &mut Material, projeto: &Projeto) {
     let imagens = projeto.todos(Item::Imagem);
     cor(ui, "Cor", &mut m.cor);
     mapa(ui, "Textura", &mut m.textura, &imagens);
     barra(ui, "Metálico", &mut m.metalico, 0.0..=1.0);
     barra(ui, "Rugosidade", &mut m.rugosidade, 0.05..=1.0);
+    barra(ui, "Refletância", &mut m.refletancia, 0.0..=1.0);
+    cor(ui, "Cor especular", &mut m.cor_especular);
     ui.collapsing("Relevo e outros mapas", |ui| {
         mapa(ui, "Normal", &mut m.normal, &imagens);
+        if !m.normal.is_empty() {
+            barra(
+                ui,
+                "Intensidade normal",
+                &mut m.intensidade_normal,
+                0.0..=4.0,
+            );
+            ui.checkbox(&mut m.inverter_normal_y, "Inverter Y do normal (DirectX)");
+        }
         mapa(ui, "Metal/rugosidade", &mut m.textura_de_metal, &imagens);
         mapa(ui, "Oclusão", &mut m.oclusao, &imagens);
+        if !m.oclusao.is_empty() {
+            barra(
+                ui,
+                "Força da oclusão",
+                &mut m.intensidade_oclusao,
+                0.0..=2.0,
+            );
+        }
         ui.weak("Com o mapa de metal/rugosidade, os números acima o multiplicam.");
     });
-    ui.collapsing("Luz própria", |ui| {
-        cor(ui, "Cor", &mut m.cor_emissiva);
-        barra(ui, "Brilho", &mut m.brilho, 0.0..=20.0);
+    ui.collapsing("Luz própria (Emissão HDR)", |ui| {
+        let mut hdr = m.cor_emissiva_hdr.is_some();
+        if ui.checkbox(&mut hdr, "Cor HDR direta (linear)").changed() {
+            m.cor_emissiva_hdr = hdr.then(|| {
+                let c = bevy::prelude::Color::srgb_u8(
+                    m.cor_emissiva.0,
+                    m.cor_emissiva.1,
+                    m.cor_emissiva.2,
+                )
+                .to_linear();
+                (c.red * m.brilho, c.green * m.brilho, c.blue * m.brilho)
+            });
+        }
+        if let Some((r, g, b)) = &mut m.cor_emissiva_hdr {
+            ui.horizontal(|ui| {
+                ui.label("RGB HDR");
+                ui.add(egui::DragValue::new(r).speed(0.1).range(0.0..=200.0));
+                ui.add(egui::DragValue::new(g).speed(0.1).range(0.0..=200.0));
+                ui.add(egui::DragValue::new(b).speed(0.1).range(0.0..=200.0));
+            });
+        } else {
+            cor(ui, "Cor", &mut m.cor_emissiva);
+            barra(ui, "Brilho", &mut m.brilho, 0.0..=20.0);
+        }
+        barra(
+            ui,
+            "Peso da exposição",
+            &mut m.peso_exposicao_emissiva,
+            0.0..=1.0,
+        );
         mapa(ui, "Textura", &mut m.textura_emissiva, &imagens);
     });
-    ui.collapsing("Repetição e transparência", |ui| {
+    ui.collapsing("UV, faces e transparência", |ui| {
         for (rotulo, par) in [
             ("Repetir", &mut m.repeticao),
             ("Deslocar", &mut m.deslocamento),
@@ -540,10 +735,94 @@ fn editar_material(ui: &mut egui::Ui, m: &mut Material, projeto: &Projeto) {
                 ui.add(egui::DragValue::new(&mut par.1).speed(0.05));
             });
         }
+        barra(ui, "Rotação UV (°)", &mut m.rotacao_uv, -360.0..=360.0);
+        ui.horizontal(|ui| {
+            ui.label("Canal UV");
+            egui::ComboBox::from_id_salt("mat_canal_uv")
+                .selected_text(m.canal_uv.nome())
+                .show_ui(ui, |ui| {
+                    for c in CanalUv::TODOS {
+                        ui.selectable_value(&mut m.canal_uv, c, c.nome());
+                    }
+                });
+        });
+        barra(ui, "Affine (PSX)", &mut m.intensidade_affine, 0.0..=1.0);
+        ui.horizontal(|ui| {
+            ui.label("Transparência");
+            egui::ComboBox::from_id_salt("mat_transp")
+                .selected_text(m.modo_transparencia.nome())
+                .show_ui(ui, |ui| {
+                    for t in ModoDeTransparencia::TODOS {
+                        ui.selectable_value(&mut m.modo_transparencia, t, t.nome());
+                    }
+                });
+        });
         barra(ui, "Opacidade", &mut m.opacidade, 0.0..=1.0);
-        barra(ui, "Recorte", &mut m.recorte, 0.0..=1.0);
-        ui.checkbox(&mut m.dupla_face, "Visível dos dois lados");
+        barra(ui, "Recorte (Alpha clip)", &mut m.recorte, 0.0..=1.0);
+        ui.horizontal(|ui| {
+            ui.label("Faces visíveis");
+            let mut faces = if m.faces != FacesVisiveis::Frente {
+                m.faces
+            } else if m.dupla_face {
+                FacesVisiveis::Ambas
+            } else {
+                FacesVisiveis::Frente
+            };
+            let antes = faces;
+            egui::ComboBox::from_id_salt("mat_faces")
+                .selected_text(faces.nome())
+                .show_ui(ui, |ui| {
+                    for f in FacesVisiveis::TODAS {
+                        ui.selectable_value(&mut faces, f, f.nome());
+                    }
+                });
+            if faces != antes {
+                m.faces = faces;
+                m.dupla_face = faces == FacesVisiveis::Ambas;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Depth bias");
+            ui.add(egui::DragValue::new(&mut m.vies_profundidade).speed(0.01));
+        });
         ui.checkbox(&mut m.sem_luz, "Sem luz (cor pura)");
+        ui.checkbox(&mut m.receber_neblina, "Receber neblina");
+        ui.checkbox(&mut m.projetar_sombras, "Projetar sombras");
+        ui.checkbox(&mut m.receber_sombras, "Receber sombras");
+        ui.checkbox(&mut m.bloom_explicito, "Bloom explícito");
+        barra(
+            ui,
+            "Margem culling (m)",
+            &mut m.expansao_culling,
+            0.0..=20.0,
+        );
+    });
+    ui.collapsing("Filtragem e amostragem", |ui| {
+        super::inspetor_visual::editar_amostragem(ui, "mat_amostragem", &mut m.amostragem);
+        ui.collapsing("Sobrescrever por textura", |ui| {
+            for (chave, rotulo) in [
+                ("textura", "Textura base"),
+                ("normal", "Normal"),
+                ("textura_de_metal", "Metal/rugosidade"),
+                ("oclusao", "Oclusão"),
+                ("textura_emissiva", "Emissiva"),
+            ] {
+                let mut ativo = m.amostragem_por_mapa.contains_key(chave);
+                if ui.checkbox(&mut ativo, rotulo).changed() {
+                    if ativo {
+                        m.amostragem_por_mapa
+                            .insert(chave.into(), m.amostragem.clone());
+                    } else {
+                        m.amostragem_por_mapa.remove(chave);
+                    }
+                }
+                if let Some(a) = m.amostragem_por_mapa.get_mut(chave) {
+                    ui.indent(chave, |ui| {
+                        super::inspetor_visual::editar_amostragem(ui, chave, a);
+                    });
+                }
+            }
+        });
     });
     ui.horizontal(|ui| {
         ui.label("Shader");
@@ -554,12 +833,21 @@ fn editar_material(ui: &mut egui::Ui, m: &mut Material, projeto: &Projeto) {
         }
     });
     if !m.shader.is_empty() {
-        ui.horizontal(|ui| {
-            ui.label("Parâmetros");
-            let (a, b, c, d) = &mut m.parametros;
-            for v in [a, b, c, d] {
-                ui.add(egui::DragValue::new(v).speed(0.02));
-            }
+        editar_parametros_shader(
+            ui,
+            "mat_param",
+            &m.shader,
+            &mut m.parametros_nomeados,
+            None,
+            projeto,
+        );
+        ui.collapsing("Parâmetros legados (1 a 4)", |ui| {
+            ui.horizontal(|ui| {
+                let (a, b, c, d) = &mut m.parametros;
+                for v in [a, b, c, d] {
+                    ui.add(egui::DragValue::new(v).speed(0.02));
+                }
+            });
         });
     }
 }
@@ -572,6 +860,7 @@ pub fn inspecionar(
     projeto: &Projeto,
     console: &mut Console,
     versao: &mut VersaoDosMateriais,
+    previa_mat: &mut previa_material::PreviaDeMaterial,
 ) -> Option<Pedido> {
     let caminho = painel.selecionado.clone()?;
     let mut pedido = None;
@@ -581,6 +870,7 @@ pub fn inspecionar(
             let mut material = Material::ler(&caminho).ok()?;
             let antes = material.clone();
             ui.weak("Material");
+            previa_material::widget(ui, previa_mat, material.clone());
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editar_material(ui, &mut material, projeto);
@@ -615,41 +905,132 @@ pub fn inspecionar(
                 let texto = std::fs::read_to_string(&caminho).unwrap_or_default();
                 painel.previa = Some((caminho.clone(), mudado, texto));
             }
-            let (_, _, texto) = painel.previa.as_mut()?;
-            ui.weak("Shader (WGSL). Escolha-o num material.");
-            match shader::conferir(texto) {
-                Ok(()) => ui.colored_label(tema::paleta().sucesso, "Sem erros"),
-                Err(erro) => ui.colored_label(tema::paleta().parado, erro),
+            let (_, ultima_data, texto) = painel.previa.as_mut()?;
+            let relativo = projeto.relativo(&caminho);
+            let analise = shader::analisar(texto);
+            let conferencia = shader::conferir(texto);
+            let linha_erro = conferencia
+                .as_ref()
+                .err()
+                .and_then(|e| realce_wgsl::linha_do_erro(e));
+
+            if analise.as_ref().is_ok_and(|a| {
+                !a.eh_pos_processamento
+                    || a.tem_superficie
+                    || a.tem_vertice
+                    || a.tem_apos_iluminacao
+            }) {
+                let mat_previa = Material {
+                    cor: (220, 220, 220),
+                    shader: relativo.clone(),
+                    ..Default::default()
+                };
+                previa_material::widget(ui, previa_mat, mat_previa);
+            }
+            ui.weak("Shader WGSL (recompila ao salvar; erros preservam a última versão válida).");
+            match &conferencia {
+                Ok(()) => ui.colored_label(tema::paleta().sucesso, "Sem erros (Naga OK)"),
+                Err(erro) => ui.colored_label(tema::paleta().perigo, erro),
             };
-            ui.horizontal(|ui| {
+            let mut salvar_agora = false;
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Salvar").clicked() {
-                    match std::fs::write(&caminho, texto.as_str()) {
-                        Ok(()) => {
-                            crate::vigia::anotar(&caminho);
-                            versao.0 += 1;
-                        }
-                        Err(erro) => console.escrever(format!("Erro: {erro}")),
-                    }
+                    salvar_agora = true;
                 }
-                ui.menu_button("Usar um exemplo", |ui| {
+                ui.menu_button("Exemplos (13)", |ui| {
                     for (nome, codigo) in shader::EXEMPLOS {
                         if ui.button(nome).clicked() {
                             *texto = codigo.to_string();
+                            salvar_agora = true;
                             ui.close();
                         }
                     }
-                })
-                .response
-                .on_hover_text("Troca o texto; só vale depois de salvar");
+                });
+                ui.menu_button("+ Inserir", |ui| {
+                    for &(nome, desc, trecho) in realce_wgsl::SUGESTOES {
+                        if ui.button(nome).on_hover_text(desc).clicked() {
+                            if !texto.ends_with('\n') && !texto.is_empty() {
+                                texto.push('\n');
+                            }
+                            texto.push_str(trecho);
+                            ui.close();
+                        }
+                    }
+                });
             });
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(texto)
-                        .code_editor()
-                        .desired_rows(20)
-                        .desired_width(f32::INFINITY),
+            if let Ok(info) = &analise
+                && !info.layout.itens.is_empty()
+            {
+                ui.collapsing(
+                    format!("Parâmetros detectados ({})", info.layout.itens.len()),
+                    |ui| {
+                        for def in info.layout.ordenados_para_inspetor() {
+                            ui.horizontal(|ui| {
+                                ui.strong(&def.nome);
+                                ui.weak(format!("{:?}", def.tipo));
+                                if !def.descricao.is_empty() {
+                                    ui.weak(&def.descricao);
+                                }
+                            });
+                        }
+                    },
                 );
+            }
+            ui.collapsing("Variáveis e funções da Chronos", |ui| {
+                for &(titulo, desc) in realce_wgsl::REFERENCIA {
+                    ui.strong(titulo);
+                    ui.weak(desc);
+                }
             });
+            let mut alterou = false;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let total_linhas = texto.lines().count().max(1);
+                ui.horizontal_top(|ui| {
+                    let numeros: String = (1..=total_linhas)
+                        .map(|n| {
+                            if linha_erro == Some(n) {
+                                format!("!{n:>3}\n")
+                            } else {
+                                format!(" {n:>3}\n")
+                            }
+                        })
+                        .collect();
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(numeros)
+                                .monospace()
+                                .size(12.5)
+                                .color(tema::paleta().fraco),
+                        )
+                        .selectable(false),
+                    );
+                    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                        let job = realce_wgsl::diagramar(ui, buf.as_str(), wrap, linha_erro);
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    };
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(texto)
+                            .code_editor()
+                            .layouter(&mut layouter)
+                            .desired_rows(22)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if resp.changed() {
+                        alterou = true;
+                    }
+                });
+            });
+            // Recompilação automática quando válido e modificado, ou ao clicar em Salvar.
+            if salvar_agora || (alterou && conferencia.is_ok()) {
+                match std::fs::write(&caminho, texto.as_str()) {
+                    Ok(()) => {
+                        crate::vigia::anotar(&caminho);
+                        *ultima_data = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok();
+                        versao.0 += 1;
+                    }
+                    Err(erro) => console.escrever(format!("Erro: {erro}")),
+                }
+            }
         }
         Some(Item::Script) => {
             // Relê quando o arquivo muda, por exemplo ao salvar no editor externo.

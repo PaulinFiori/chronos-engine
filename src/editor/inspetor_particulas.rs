@@ -3,7 +3,13 @@
 use bevy_egui::egui;
 
 use super::{inspetor::secao, inspetor_fisica, tema};
-use crate::particulas::{Colisao, FormaDaParticula, FormaDeEmissao, Particulas};
+use crate::{
+    particulas::{
+        Colisao, FormaDaParticula, FormaDeEmissao, ModoMisturaParticula, OrientacaoDaParticula,
+        Particulas,
+    },
+    projeto::{Item, Projeto},
+};
 
 #[derive(Default)]
 pub struct Mudanca {
@@ -83,7 +89,10 @@ fn subtitulo(ui: &mut egui::Ui, texto: &str) {
     ui.weak(texto);
 }
 
-fn campos(ui: &mut egui::Ui, p: &mut Particulas, imagens: &[String]) {
+fn campos(ui: &mut egui::Ui, p: &mut Particulas, projeto: &Projeto) {
+    let imagens = projeto.todos(Item::Imagem);
+    let materiais = projeto.todos(Item::Material);
+    let shaders = projeto.todos(Item::Shader);
     subtitulo(ui, "Emissão");
     ui.checkbox(&mut p.emitindo, "Emitindo");
     numero(ui, "Por segundo", &mut p.por_segundo, 0.0..=2000.0);
@@ -122,12 +131,55 @@ fn campos(ui: &mut egui::Ui, p: &mut Particulas, imagens: &[String]) {
     curva_de_tamanho(ui, p);
     if p.curva_de_cor.is_empty() {
         cor(ui, "Cor", &mut p.cor);
+        let mut tem_var = p.cor_variacao.is_some();
+        if ui
+            .checkbox(&mut tem_var, "Variação da cor inicial")
+            .changed()
+        {
+            p.cor_variacao = tem_var.then_some(p.cor);
+        }
+        if let Some(cv) = &mut p.cor_variacao {
+            cor(ui, "Cor variação", cv);
+        }
         cor(ui, "Cor no fim", &mut p.cor_final);
     }
     curva_de_cor(ui, p);
-    textura(ui, p, imagens);
-    numero(ui, "Brilho", &mut p.brilho, 0.0..=20.0);
-    ui.checkbox(&mut p.aditivo, "Somar como luz");
+    linha(ui, "Orientação", |ui| {
+        egui::ComboBox::from_id_salt("orientacao_particula")
+            .selected_text(p.orientacao.nome())
+            .show_ui(ui, |ui| {
+                for o in OrientacaoDaParticula::TODAS {
+                    ui.selectable_value(&mut p.orientacao, o, o.nome());
+                }
+            });
+    });
+    par(ui, "Rotação (°)", &mut p.rotacao_inicial, -360.0..=360.0);
+    par(
+        ui,
+        "Vel. angular",
+        &mut p.velocidade_angular,
+        -720.0..=720.0,
+    );
+    numero(ui, "Alongar vel.", &mut p.alongamento_velocidade, 0.0..=5.0);
+    textura(ui, p, &imagens, &materiais, &shaders);
+    numero(ui, "Brilho (HDR)", &mut p.brilho, 0.0..=20.0);
+    let mut mistura = p.mistura_efetiva();
+    let antes_mistura = mistura;
+    linha(ui, "Mistura", |ui| {
+        egui::ComboBox::from_id_salt("mistura_particula")
+            .selected_text(mistura.nome())
+            .show_ui(ui, |ui| {
+                for m in ModoMisturaParticula::TODOS {
+                    ui.selectable_value(&mut mistura, m, m.nome());
+                }
+            });
+    });
+    if mistura != antes_mistura {
+        p.mistura = Some(mistura);
+        p.aditivo = mistura == ModoMisturaParticula::Aditivo;
+    }
+    numero(ui, "Suavizar borda", &mut p.suavizar_intersecao, 0.0..=5.0);
+    ui.checkbox(&mut p.bloom_explicito, "Bloom explícito");
 
     subtitulo(ui, "Tempo e espaço");
     ui.checkbox(&mut p.no_mundo, "Ficam no mundo");
@@ -248,9 +300,15 @@ fn curva_de_cor(ui: &mut egui::Ui, p: &mut Particulas) {
     }
 }
 
-fn textura(ui: &mut egui::Ui, p: &mut Particulas, imagens: &[String]) {
+fn textura(
+    ui: &mut egui::Ui,
+    p: &mut Particulas,
+    imagens: &[String],
+    materiais: &[String],
+    shaders: &[String],
+) {
+    let nome = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
     linha(ui, "Textura", |ui| {
-        let nome = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
         egui::ComboBox::from_id_salt("textura_da_particula")
             .selected_text(p.textura.as_deref().map_or("Ponto macio".into(), nome))
             .show_ui(ui, |ui| {
@@ -262,13 +320,37 @@ fn textura(ui: &mut egui::Ui, p: &mut Particulas, imagens: &[String]) {
             });
     });
     if p.textura.is_some() {
+        super::inspetor_visual::editar_amostragem(ui, "particula_amostragem", &mut p.amostragem);
         linha(ui, "Folha (col, lin)", |ui| {
             for v in [&mut p.folha.0, &mut p.folha.1] {
                 ui.add(egui::DragValue::new(v).range(1..=64));
             }
         });
         numero(ui, "Quadros/s", &mut p.quadros_por_segundo, 0.0..=120.0);
+        ui.checkbox(&mut p.quadro_inicial_aleatorio, "Quadro inicial aleatório");
     }
+    linha(ui, "Material", |ui| {
+        egui::ComboBox::from_id_salt("material_da_particula")
+            .selected_text(p.material.as_deref().map_or("Padrão".into(), nome))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut p.material, None, "Padrão");
+                for arquivo in materiais {
+                    let valor = Some(arquivo.clone());
+                    ui.selectable_value(&mut p.material, valor, nome(arquivo));
+                }
+            });
+    });
+    linha(ui, "Shader", |ui| {
+        egui::ComboBox::from_id_salt("shader_da_particula")
+            .selected_text(p.shader.as_deref().map_or("Nenhum".into(), nome))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut p.shader, None, "Nenhum");
+                for arquivo in shaders {
+                    let valor = Some(arquivo.clone());
+                    ui.selectable_value(&mut p.shader, valor, nome(arquivo));
+                }
+            });
+    });
 }
 
 /// Qual emissor o Inspetor mostra, e os botões de criar e remover.
@@ -314,12 +396,7 @@ fn escolher_emissor(ui: &mut egui::Ui, p: &mut Particulas) -> usize {
 }
 
 /// `previa`: fora do Play, o botão que repete a rajada.
-pub fn desenhar(
-    ui: &mut egui::Ui,
-    atual: &Particulas,
-    previa: bool,
-    imagens: &[String],
-) -> Mudanca {
+pub fn desenhar(ui: &mut egui::Ui, atual: &Particulas, previa: bool, projeto: &Projeto) -> Mudanca {
     let mut saida = Mudanca::default();
     let mut p = atual.clone();
     let mut remover = false;
@@ -337,7 +414,7 @@ pub fn desenhar(
                 ui.add(egui::TextEdit::singleline(&mut escolhido.nome).desired_width(110.0))
                     .on_hover_text("Para o rajada_de() dos scripts");
             });
-            campos(ui, escolhido, imagens);
+            campos(ui, escolhido, projeto);
         });
         remover = inspetor_fisica::botao_remover(ui);
     });

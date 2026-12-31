@@ -1,0 +1,16 @@
+(
+    cor: (180, 65, 55),
+    metalico: 0.25,
+    rugosidade: 0.65,
+    shader: "shaders/psx_hd_retro.wgsl",
+    amostragem: (
+        modo: Pixelado,
+        ampliacao: Nearest,
+        reducao: Nearest,
+        mipmaps: false,
+        filtro_mipmap: Nearest,
+        anisotropia: 1,
+        repeticao_u: Repetir,
+        repeticao_v: Repetir,
+    ),
+)

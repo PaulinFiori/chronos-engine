@@ -1,0 +1,61 @@
+(
+    nome: "Chronos — Demonstração Gráfica PSX HD-Retro",
+    cena_inicial: "cenas/principal.ron",
+    gravidade: 9.81,
+    largura: 1280,
+    altura: 720,
+    tela_cheia: false,
+    acoes: [
+        (
+            nome: "frente",
+            entradas: [
+                "w",
+                "cima",
+                "lstick_cima",
+                "controle_cima",
+            ],
+        ),
+        (
+            nome: "tras",
+            entradas: [
+                "s",
+                "baixo",
+                "lstick_baixo",
+                "controle_baixo",
+            ],
+        ),
+        (
+            nome: "esquerda",
+            entradas: [
+                "a",
+                "esquerda",
+                "lstick_esquerda",
+                "controle_esquerda",
+            ],
+        ),
+        (
+            nome: "direita",
+            entradas: [
+                "d",
+                "direita",
+                "lstick_direita",
+                "controle_direita",
+            ],
+        ),
+        (
+            nome: "pular",
+            entradas: [
+                "espaco",
+                "controle_a",
+            ],
+        ),
+        (
+            nome: "atirar",
+            entradas: [
+                "mouse_esquerdo",
+                "controle_rt",
+            ],
+        ),
+    ],
+    versao_do_editor: "0.12.2",
+)

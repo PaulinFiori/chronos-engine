@@ -77,10 +77,15 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/navegacao.rs` | Área navegável: junta o cenário e atende o `caminho()` |
 | `src/navegacao/grade.rs` | Grade de pisos e busca de caminho, só geometria |
 | `src/navegacao/agente.rs` | `Nav`: agente, obstáculo, salto e área; o andar dos agentes |
-| `src/visual.rs` | `Visual`: céu, luz ambiente, neblina, pós-processamento e sombras; aplica nas câmeras |
+| `src/visual.rs` | `Visual`: céu, luz ambiente, neblina (linear/exp/exp²/atmosférica/altura/volumétrica), bloom avançado, pós-processamento, resolução interna, sombras e rastro; aplica nas câmeras |
 | `src/visual/ceu.rs` | Panorama, degradê ou cor transformados em cubo |
-| `src/visual/texturas.rs` | Imagens dos materiais, com repetição e mipmaps |
-| `src/visual/shader.rs` | Shaders do projeto: conferência, encaixe no PBR e exemplos |
+| `src/visual/texturas.rs` | Imagens dos materiais, modelos e partículas com amostragem configurável (Nearest/Linear/Trilinear/anisotropia/mipmaps/repetição) e cache multi-sampler |
+| `src/visual/shader.rs` | Shaders WGSL do projeto: `fn vertice` (pós-skinning + prepass), `fn superficie`, `fn apos_iluminacao` (HDR), interpolação affine e validação com Naga |
+| `src/visual/shader_params.rs` | Parser `//@param`, empacotamento std140 (16 slots Vec4 + 4 texturas auxiliares) e ponte Rhai (`definir_parametro`/`ler_parametro`) |
+| `src/visual/shader_exemplos.rs` | 13 exemplos funcionais de shaders WGSL da Chronos (PSX HD-Retro, Toon, Bayer, Vertex Snapping, Pós-paleta etc.) |
+| `src/visual/pos_efeitos.rs` | Pós-processamento WGSL ordenável no `Core3d` (Antes/Depois do Tonemapping e Antes da UI) com cor, profundidade e normais |
+| `src/visual/resolucao.rs` | Resolução interna independente da janela e da interface (nativa, escala, fixa, proporção, escala inteira, nearest/linear) |
+| `src/visual/neblina.rs` | Neblina por altura analítica, volumes locais (caixa/esfera com ruído e movimento) e integração opcional com `VolumetricFog`/`FogVolume` |
 | `src/terreno.rs` | Terreno: relevo, pincéis, camadas, malha; `desenho.rs` mistura as texturas |
 | `src/vegetacao.rs` | Vegetação: espécies e mudas; `desenho.rs` desenha |
 | `src/sprite.rs` | Sprites 2D (`Tipo::Sprite`): camadas, folha de quadros, animação e variáveis no Play |
@@ -91,8 +96,9 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/luz/assar.rs` | O cálculo na CPU: raios, rebotes e atlas |
 | `src/editor/pincel.rs` | Pincéis do terreno, da vegetação, de prefabs e do mapa de blocos |
 | `src/mcp/escrita/cenario.rs` | `editar_terreno`, `editar_vegetacao`, `editar_mapa`, `calcular_luz` |
-| `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, desenho e bloom |
+| `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, orientações/billboards, mistura Alfa/Aditivo/Multiplicativo, rotação e desenho |
 | `src/particulas/forma.rs` | Formas de emissão |
+| `src/particulas/rastro.rs` | `Rastro`: rastros contínuos (trails) independentes para objetos e ossos animados |
 | `src/audio.rs` | `Audio` (Fonte de áudio), grupos, mixer, som 3D, transições e os sons do Play |
 | `src/audio/faixa.rs` | A fonte que o Bevy toca: volume por ouvido e repetição |
 | `src/animacao.rs` | `Animacao`: relógio das animações, eventos, mistura e prévia |
@@ -194,7 +200,10 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/editor/arrastar.rs` | Arrastar arquivos do Projeto para a vista e o Inspetor |
 | `src/editor/prefab.rs` | Prefabs (inclusive aninhados): criar, comparar cópias, propagar e impedir ciclos |
 | `src/editor/traducoes.rs` | Painel Traduções: tabela de idiomas, chaves e prévia ao vivo |
-| `src/editor/desempenho.rs` | Painel Desempenho: gráfico de quadros, FPS, scripts, contagens, memória e CSV |
+| `src/editor/desempenho.rs` | Painel Desempenho: gráfico de quadros, FPS, 1% low, P95/P99, GPU real (timestamp), geometria, luzes, partículas, CSV e diagnóstico visual |
+| `src/editor/diagnostico.rs` | Modos opcionais de visualização diagnóstica na vista do editor (Wireframe, Normais, Profundidade, UV, Albedo, Rugosidade, Metálico, Emissão, Overdraw, Complexidade etc.) |
+| `src/editor/previa_material.rs` | Prévia 3D interativa de materiais no editor (Esfera, Cubo, Plano, luz e fundo) |
+| `src/editor/realce_wgsl.rs` | Destaque de sintaxe WGSL, sugestões, referência e localização de linha de erro no editor de shaders |
 | `src/editor/extensoes.rs` | Extensões do editor em `assets/extensoes/*.rhai`, menu e execução com desfazer |
 | `src/editor/historico.rs` | Desfazer e refazer, da cena e dos arquivos mudados pela IA |
 | `src/editor/versionamento.rs` | Painel Versionamento: alterações, diff, commit, ramos, histórico e travas |
@@ -254,6 +263,13 @@ testes/brilho             bloom, folha de quadros, curvas, formas, rastro e
 testes/visual             céu, neblina, sombras, texturas e os shaders, sem
                           script; as imagens saem de
                           `ferramentas/imagens_de_teste.py`
+testes/graficos           demonstração PSX HD-Retro completa (G2–G14): texturas
+                          pixeladas vs. suaves, shader com vertex snapping +
+                          affine + iluminação quantizada + Bayer, GLB animado
+                          com materiais individuais por slot, luzes coloridas e
+                          tocha oscilante, rastro contínuo, neblina por altura e
+                          volume local, bloom, pós-processamento WGSL e toggles
+                          por tecla 1–6 com HUD independente
 testes/particulas         faísca, traçante e brasa (Espaço atira, F faísca, C lenta)
 testes/controle           dois jogadores, cada um com seu controle, e vibração
 testes/eventos            gatilho que abre uma porta, sem nenhum script
@@ -729,61 +745,57 @@ terminar.
   Traçante e Brasa são só valores de partida.
 - `emissao`: `Esfera` (padrão), `Cone`, `Caixa(tamanho)`, `Anel` ou `Malha`
   (superfície do próprio objeto, parada como no arquivo) — `forma.rs`.
-- Aparência: `textura` (imagem de `imagens/`), `folha` (colunas, linhas),
-  `quadros_por_segundo`, `curva_de_tamanho` e `curva_de_cor` (pontos de 0 a 1 da
-  vida) e `rastro` (segundos). Campos no padrão ficam fora do arquivo.
-- `colisao: Some((quique, desgaste))`: contra os colisores que o `raio()` vê
-  (`Scripts::primeiro_toque`), só no Play e nas que ficam `no_mundo`. São um
-  ponto, sem tamanho; não empurram nada.
-- Calculadas na CPU. `particulas::avancar` roda no `FixedUpdate` depois de
-  `despachar` (seguem escala do tempo, pausa e "Quadro"; `tempo_real` ignora a
-  escala) e o estado fica em `Emissores`, nunca no objeto. Destruído o objeto, as
-  partículas dele somem.
-- O desenho é uma malha por emissor, fora da cena, virada para a câmera ativa.
-- Fora do Play o editor mostra o selecionado (`PreviaDeParticulas`), com a
-  emissão contínua mesmo desligada e sem colisão.
-- Bloom: `brilho_ao_redor` no `projeto.ron` (0, o padrão, desliga), em
-  Configurações do projeto. Vale para as câmeras do jogo e do editor.
+- Aparência: `textura` (imagem de `imagens/`), `amostragem` (Nearest/Linear/Trilinear/mipmaps),
+  `material`/`shader` opcionais, `folha` (colunas, linhas), `quadros_por_segundo`,
+  `quadro_inicial_aleatorio`, `orientacao` (`BillboardEsferico`, `BillboardCilindrico`,
+  `PelaVelocidade`, `FixoNoMundo`), `rotacao_inicial`, `velocidade_angular`,
+  `alongamento_velocidade`, `cor_variacao`, `mistura` (`Alfa`, `Aditivo`, `Multiplicativo`),
+  `suavizar_intersecao`, `bloom_explicito`, `curva_de_tamanho`, `curva_de_cor` e `rastro`.
+- Rastros contínuos independentes (`particulas/rastro.rs`, salvos em `Visual::rastro`):
+  suportam 2 pontos (objetos ou ossos animados, ex.: guarda e ponta de espada) ou fita
+  centrada por largura, curvas de largura/cor, textura, emissão HDR, bloom explícito e
+  controle por Rhai (`obj.rastro_ativo`).
+- Bloom: controlado em `Visual::bloom` na câmera (intensidade, limiar, suavidade,
+  dispersão, frequências, qualidade mip, escala, composição e modo seletivo `Luminosidade`
+  ou `Explicito`), com fallback automático a `ConfigDoProjeto::brilho_ao_redor` para projetos antigos.
 
 ## Visual
 
-- Campo `visual: Some((...))` do objeto. Na **Camera**: `ceu`, `ambiente`,
-  `neblina`, `pos` e `qualidade`; em Sol, Luz pontual e Holofote: `sombra`. Sem
-  o campo, tudo como antes. Vale para a câmera do jogo e a do editor.
-- `ceu`: `fundo` `Cor`, `Degrade(alto, horizonte, chao)` ou `Imagem` (panorama
-  360° 2:1, `.png` ou `.hdr`), `brilho`, `giro` e `luz` (ilumina e reflete nos
-  objetos; 0 desliga). Vira um cubo de 512 por face, calculado na CPU.
-- `neblina`: `cor`, `queda` (`Linear(inicio, fim)` ou `Densidade`) e
-  `cor_do_sol`. O céu não recebe neblina.
-- `pos`: `tom` (tonemapping), `exposicao`, `saturacao`, `contraste`,
-  `temperatura`, `matiz`, `vinheta`, `aberracao`, `desfoque` (profundidade de
-  campo), `suavizacao` (MSAA 4x ou 2x, FXAA, nenhuma) e `oclusao` (SSAO, que
-  desliga o MSAA). O bloom continua em `brilho_ao_redor`, no `projeto.ron`.
-- `qualidade`: resolução do mapa de sombra do Sol e bordas suaves. `sombra`:
-  `ligada`, `distancia` (só o Sol) e `vies`.
-- Script muda por cima (`VisualNoPlay`), sem alterar a cena; some no Parar e na
-  troca de cena. Não há ações prontas na aba Eventos para isso.
+- Campo `visual: Some((...))` do objeto. Na **Camera**: `ortografica`, `ceu`,
+  `ambiente`, `neblina` (Linear, Exponencial, ExponencialQuadratica, Atmosferica,
+  `altura` por altura analítica e `volumetrica` opcional desligada por padrão),
+  `pos`, `bloom` (`ConfigBloom`), `efeitos_pos` (pilha ordenável de shaders WGSL
+  no `Core3d`), `resolucao_interna` (`Nativa`/`Escala`/`Fixa` com upscaling
+  `Nearest`/`Linear` e UI independente em resolução nativa) e `qualidade`
+  (mapa do Sol, mapa pontual, filtro Duro/Suave/Temporal e cascatas).
+- Em luzes (`Sol`, `LuzPontual`, `Holofote`): `cor` RGB, `ligada`, `raio`,
+  `angulo_interno` e `sombra` (`ligada`, `distancia`, `vies`, `vies_profundidade`,
+  `vies_normal`), tudo editável em tempo real por Rhai sem recriar componentes.
+- Em objetos/modelos 3D: `amostragem`, `materiais_do_modelo` (substituição por
+  nome/`#indice` de slots GLB), `parametros_material` (sobrescritas individuais),
+  `projetar_sombras`, `receber_sombras`, `bloom_explicito`, `rastro` e `volume_de_neblina`.
 
 ### Materiais e shaders
 
-- Só Plano, Capsula, Caixa e Esfera usam material; um Modelo usa os do arquivo.
-  Editados no painel Projeto, e salvos na hora. Campos no padrão ficam fora do
-  arquivo (um material antigo continua igual).
-- `textura`, `normal` (verde para cima, como no glTF), `textura_de_metal`
-  (verde: rugosidade; azul: metálico), `oclusao`, `textura_emissiva`,
-  `cor_emissiva` e `brilho`, `repeticao`, `deslocamento`, `opacidade`,
-  `recorte`, `dupla_face`, `sem_luz`, `shader` e `parametros` (4 números).
-- O shader (`shaders/*.wgsl`) é WGSL puro, sem `import` nem `@group`:
-  `fn superficie(e: Entrada, s: Superficie) -> Superficie`. `Entrada`: `uv`,
-  `posicao`, `normal`, `vista`, `tempo`, `parametros`; `Superficie`: `cor`,
-  `brilho`, `metalico`, `rugosidade`; `textura(uv)` lê a do material. Nomes
-  `chronos_` são da engine.
-- `shader::conferir` (naga) recusa antes de chegar à GPU, com a linha; com erro
-  vale a última versão boa. `montar` gera o WESL do Bevy 0.20.
-- `tempo` é o relógio do programa: não segue pausa nem câmera lenta. Sombras e
-  profundidade usam o material comum (um `discard` não recorta a sombra).
-- Texturas são lidas por `texturas.rs`, não pelo `AssetServer` (mipmaps,
-  repetição e sRGB só na cor).
+- Materiais `.ron` funcionam em formas 3D e modelos `.glb`/`.gltf` (global ou por slot
+  em `Visual::materiais_do_modelo`), com prévia 3D no editor (`previa_material.rs`),
+  amostragem configurável (`Padrao`/`Pixelado`/`Suave`/`Personalizado`, global e por mapa),
+  PBR completo (`refletancia`, `cor_especular`, `intensidade_normal`, `intensidade_oclusao`,
+  `cor_emissiva_hdr`, `faces`, `modo_transparencia`, `rotacao_uv`, `canal_uv`,
+  `receber_neblina`, `receber_sombras`, `projetar_sombras`, `vies_profundidade`,
+  `intensidade_affine`, `expansao_culling`, `bloom_explicito`) e `parametros_nomeados`.
+- Shaders de material (`shaders/*.wgsl`, WGSL puro sem `import`/`@group`):
+  - `fn vertice(e: EntradaVertice, v: Vertice) -> Vertice` (opcional, pós-skinning/morph,
+    com suporte a `prepass_shader` para sombras/profundidade e `v.usar_clip` para vertex snapping).
+  - `fn superficie(e: Entrada, s: Superficie) -> Superficie` (pré-iluminação PBR).
+  - `fn apos_iluminacao(e: Entrada, r: Iluminacao) -> Iluminacao` (opcional, pós-PBR em HDR linear).
+  - `//@param nome: tipo = padrao [min..max passo=p] "desc" @categoria "Cat" @ordem N`
+    (float, int, bool, vec2, vec3, vec4, cor, cor_rgba, textura, enum; até 16 slots Vec4 e 4 texturas auxiliares).
+- Shaders de pós-processamento (`fn efeito(e: EntradaPos) -> vec4<f32>`): rodam no `Core3d`
+  em `AntesDoTonemapping`, `DepoisDoTonemapping` ou `AntesDaInterface`, com `cor_da_cena(uv)`,
+  `profundidade(uv)` e `normal_da_cena(uv)`. A UI (`ui_pass`) permanece fora por padrão.
+- `shader::conferir` (Naga) valida antes da GPU com número de linha; o editor WGSL traz destaque,
+  numeração de linhas, autocompletar, referência e 13 exemplos originais (`shader_exemplos.rs`).
 
 ## Terreno e vegetação
 
@@ -818,9 +830,12 @@ terminar.
 - Só a luz indireta (céu, ambiente e rebatida) vai para o atlas; Sol, lâmpadas
   e sombras continuam em tempo real. Calcula-se no Inspetor da câmera, com o
   jogo parado, numa thread à parte.
-- Recebem luz: formas e terreno sem script, animação, agente ou Rigidbody
-  móvel. Modelos só fazem sombra e rebatem (não têm o segundo UV).
-  Vegetação não participa.
+- Recebem luz: formas, terrenos e **modelos `.glb`/`.gltf` estáticos sem esqueleto**
+  (`SkinnedMesh` ausente) cujas primitivas possuam segundo canal UV (`TEXCOORD_1`)
+  válido (verificado por `luz::validar_uv2`: existência, faixa `[0,1]`, área e detecção
+  de sobreposição). Primitivas sem UV2 válido geram aviso no editor e continuam
+  participando como oclusoras e rebatedoras de luz. Personagens animados e objetos móveis
+  nunca recebem lightmap estático. Luzes coloridas entram com sua cor linear no cálculo.
 - Cada entrada guarda uma chave (transformação, forma, relevo): objeto mudado
   perde o lightmap e o editor avisa. Mudar o Sol, o céu ou outro objeto não é
   percebido: calcule de novo.
@@ -1201,9 +1216,16 @@ exposicao(1.0);                     // +1 dobra a luz
 saturacao(0.0);                     // 0 = preto e branco
 brilho_do_ceu(0.3);
 giro_do_ceu(90.0);                  // em graus
+bloom(0.3, 1.2);                    // intensidade e limiar HDR do bloom
+ativar_efeito_pos("shaders/pos_psx.wgsl", true);
+parametro_pos("shaders/pos_psx.wgsl", "niveis_cor", 16.0);
+escala_resolucao(0.5);              // 0.0 ou 1.0 volta para nativa
+resolucao_interna(640, 360);        // 0, 0 volta para nativa
 ```
 
-Em objetos (formas e **Modelos 3D** `.glb`/`.gltf`) cujo material usa shader customizado, `obj.parametro_1` até `obj.parametro_4` enviam números ao shader e `obj.cor` pinta o material. Em um `Modelo`, escolher um material em arquivo sobrescreve os materiais internos do glTF; remover o material restaura os originais.
+- **Parâmetros de shader por objeto**: `obj.definir_parametro("nome", valor)` e `obj.ler_parametro("nome")` alteram e leem parâmetros `//@param` individualmente neste objeto sem afetar outros objetos que compartilham o material; `obj.parametro_1`..`obj.parametro_4` e `obj.cor` continuam funcionando.
+- **Luzes dinâmicas** (Sol, Luz pontual e Holofote): leia e altere em tempo real `obj.cor_luz = [255, 132, 45]`, `obj.intensidade_luz`, `obj.alcance_luz`, `obj.raio_luz`, `obj.angulo_luz`, `obj.angulo_interno_luz`, `obj.sombra_luz` e `obj.luz_ligada` sem recriar componentes.
+- **Rastro contínuo (Trail)**: `obj.rastro_ativo = true/false` liga ou pausa a emissão do rastro e `obj.rastro_limpar = true` limpa segmentos antigos.
 
 ### Partículas
 

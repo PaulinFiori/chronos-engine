@@ -7,7 +7,7 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 138] = [
+pub const DA_ENGINE: [&str; 143] = [
     "mouse_no_chao",
     "mouse_2d",
     "raio_do_mouse",
@@ -86,6 +86,11 @@ pub const DA_ENGINE: [&str; 138] = [
     "saturacao",
     "brilho_do_ceu",
     "giro_do_ceu",
+    "bloom",
+    "ativar_efeito_pos",
+    "parametro_pos",
+    "escala_resolucao",
+    "resolucao_interna",
     "tom_do_som",
     "tocar_som_em",
     "parar_som_em",

@@ -580,12 +580,22 @@ pub fn modelos() -> [(&'static str, Tipo); 21] {
                 cor: cinza,
             },
         ),
-        ("Sol", Tipo::Sol { lux: 10_000.0 }),
+        (
+            "Sol",
+            Tipo::Sol {
+                lux: 10_000.0,
+                cor: (255, 255, 255),
+                ligada: true,
+            },
+        ),
         (
             "Luz pontual",
             Tipo::LuzPontual {
                 lumens: 1_000_000.0,
                 alcance: 20.0,
+                cor: (255, 255, 255),
+                raio: 0.0,
+                ligada: true,
             },
         ),
         (
@@ -594,6 +604,10 @@ pub fn modelos() -> [(&'static str, Tipo); 21] {
                 lumens: 1_000_000.0,
                 alcance: 20.0,
                 angulo: 35.0,
+                angulo_interno: None,
+                cor: (255, 255, 255),
+                raio: 0.0,
+                ligada: true,
             },
         ),
         ("Vazio", Tipo::Vazio),

@@ -137,6 +137,24 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
         evento,
         vec![valor]
     ));
+    // Parâmetros nomeados de shader em `obj`: `obj.definir_parametro(nome, valor)` e `obj.ler_parametro(nome)`.
+    motor.register_fn(
+        "definir_parametro",
+        |obj: &mut Map, nome: &str, valor: Dynamic| {
+            let mut mapa = obj
+                .get("__parametros__")
+                .and_then(|v| v.clone().try_cast::<Map>())
+                .unwrap_or_default();
+            mapa.insert(nome.into(), valor);
+            obj.insert("__parametros__".into(), Dynamic::from(mapa));
+        },
+    );
+    motor.register_fn("ler_parametro", |obj: &mut Map, nome: &str| -> Dynamic {
+        obj.get("__parametros__")
+            .and_then(|v| v.clone().try_cast::<Map>())
+            .and_then(|m| m.get(nome).cloned())
+            .unwrap_or(Dynamic::UNIT)
+    });
     let ligacao = |evento: &str, alvo: &str, funcao: &str| Ligacao {
         evento: evento.to_string(),
         alvo: alvo.to_string(),
@@ -504,6 +522,33 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
         &mut h,
         Visual::Ortografica(n(&altura))
     ));
+    registrar!("bloom", |h, intensidade: Dynamic, limiar: Dynamic| {
+        no_visual(&mut h, Visual::Bloom(n(&intensidade), n(&limiar)))
+    });
+    registrar!("ativar_efeito_pos", |h, alvo: &str, ativo: bool| {
+        no_visual(&mut h, Visual::AtivarEfeitoPos(alvo.to_string(), ativo))
+    });
+    registrar!(
+        "parametro_pos",
+        |h, alvo: &str, nome: &str, valor: Dynamic| {
+            if let Some(v) = crate::visual::shader_params::ValorDeParametro::de_rhai_livre(&valor) {
+                no_visual(
+                    &mut h,
+                    Visual::ParametroPos(alvo.to_string(), nome.to_string(), v),
+                );
+            }
+        }
+    );
+    registrar!("escala_resolucao", |h, fator: Dynamic| no_visual(
+        &mut h,
+        Visual::ResolucaoEscala(n(&fator))
+    ));
+    registrar!("resolucao_interna", |h, largura: i64, altura: i64| {
+        no_visual(
+            &mut h,
+            Visual::ResolucaoFixa(largura.max(0) as u32, altura.max(0) as u32),
+        )
+    });
     fn mapa_do_raio(raio: Ray3d) -> Dynamic {
         let mut m = Map::new();
         for (chave, valor) in [

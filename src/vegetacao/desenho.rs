@@ -270,14 +270,16 @@ fn aplicar(
                             rugosidade: 0.9,
                             ..default()
                         });
-                    let mut textura = |arquivo: &str, e_cor: bool| {
-                        texturas.as_mut()?.carregar(
-                            &projeto.raiz,
-                            arquivo,
-                            e_cor,
-                            imagens.as_mut()?,
-                        )
-                    };
+                    let mut textura =
+                        |arquivo: &str, e_cor: bool, amostragem: &crate::visual::Amostragem| {
+                            texturas.as_mut()?.carregar_com(
+                                &projeto.raiz,
+                                arquivo,
+                                e_cor,
+                                amostragem,
+                                imagens.as_mut()?,
+                            )
+                        };
                     let mut material = crate::cena::material_padrao(&dados, &mut textura);
                     if especie.forma == Forma::Placas {
                         material.double_sided = true;

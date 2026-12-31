@@ -3,26 +3,38 @@
 //! vale para a câmera do jogo e a do editor.
 
 pub mod ceu;
+pub mod neblina;
+pub mod pos_efeitos;
+pub mod resolucao;
 pub mod shader;
+pub mod shader_exemplos;
+pub mod shader_params;
 pub mod texturas;
-pub use texturas::Texturas;
+pub use neblina::{FormaDoVolumeDeNeblina, NeblinaPorAltura, NeblinaVolumetrica, VolumeDeNeblina};
+pub use pos_efeitos::{EfeitoDePos, EtapaDePos, PilhaDePos};
+pub use resolucao::{EstadoResolucaoInterna, ModoDeResolucao, ResolucaoInterna};
+pub use texturas::{Amostragem, FiltroDeTextura, ModoDeFiltragem, RepeticaoDeTextura, Texturas};
 
-use std::time::SystemTime;
+use std::{collections::BTreeMap, time::SystemTime};
 
 use bevy::{
     anti_alias::fxaa::Fxaa,
-    camera::{ClearColorConfig, ScalingMode},
+    camera::{ClearColorConfig, Hdr, ScalingMode},
     core_pipeline::prepass::{DepthPrepass, NormalPrepass},
     light::{
-        DirectionalLightShadowMap, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox,
+        CascadeShadowConfigBuilder, DirectionalLightShadowMap, FogVolume,
+        GeneratedEnvironmentMapLight, PointLightShadowMap, ShadowFilteringMethod, Skybox,
+        VolumetricFog, VolumetricLight,
     },
     pbr::{DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion},
     post_process::{
+        bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
         dof::{DepthOfField, DepthOfFieldMode},
         effect_stack::{ChromaticAberration, Vignette},
     },
     prelude::*,
     render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection, Tonemapping},
+    shader::Shader,
 };
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +48,33 @@ use crate::{
 const AMBIENTE: f32 = 80.0;
 /// Com a exposição padrão da câmera, mostra o céu com as cores da imagem.
 const CEU: f32 = 1000.0;
+
+/// Substituição individual de um slot de material interno de um modelo `.glb`/`.gltf`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubstituicaoDeMaterial {
+    /// Material `.ron` do projeto (vazio mantém o material original do GLB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// Shader `.wgsl` aplicado sobre este slot (sobrescreve o shader do material ou envolve o original).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shader: Option<String>,
+    /// Sobrescrita de parâmetros nomeados para este slot.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parametros: BTreeMap<String, shader_params::ValorDeParametro>,
+    /// Sobrescrita de filtragem/amostragem para este slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amostragem: Option<Amostragem>,
+}
+
+impl SubstituicaoDeMaterial {
+    pub fn vazia(&self) -> bool {
+        self.material.is_none()
+            && self.shader.is_none()
+            && self.parametros.is_empty()
+            && self.amostragem.is_none()
+    }
+}
 
 #[derive(Component, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -55,12 +94,45 @@ pub struct Visual {
     /// Só na câmera: tratamento da imagem pronta.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<Pos>,
+    /// Só na câmera: bloom avançado (quando ausente, usa `brilho_ao_redor` do projeto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bloom: Option<ConfigBloom>,
+    /// Só na câmera: lista ordenável de shaders WGSL de pós-processamento.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub efeitos_pos: Vec<EfeitoDePos>,
+    /// Só na câmera: resolução interna independente da janela e da interface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolucao_interna: Option<ResolucaoInterna>,
     /// Só na câmera: a qualidade das sombras da cena.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qualidade: Option<Qualidade>,
     /// Só em Sol, Luz pontual e Holofote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sombra: Option<Sombra>,
+    /// Só em Modelo 3D: sobrescreve a filtragem/amostragem das texturas do GLB/GLTF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amostragem: Option<Amostragem>,
+    /// Sobrescritas individuais de parâmetros de shader neste objeto (sem afetar outros objetos).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parametros_material: BTreeMap<String, shader_params::ValorDeParametro>,
+    /// Só em Modelo 3D: substituição individual por nome (ou `#indice`) dos materiais do GLB/GLTF.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub materiais_do_modelo: BTreeMap<String, SubstituicaoDeMaterial>,
+    /// Controle por objeto: projetar sombras (`None` segue o material/padrão).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projetar_sombras: Option<bool>,
+    /// Controle por objeto: receber sombras (`None` segue o material/padrão).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receber_sombras: Option<bool>,
+    /// Controle por objeto: participa do bloom seletivo explícito (`None` segue o material).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bloom_explicito: Option<bool>,
+    /// Rastro contínuo (trail) independente para objetos e ossos animados.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rastro: Option<crate::particulas::Rastro>,
+    /// Volume local de neblina (caixa ou esfera, usando a posição/rotação/escala do objeto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_de_neblina: Option<VolumeDeNeblina>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -133,6 +205,19 @@ pub struct Neblina {
     /// O brilho em volta do sol visto através dela.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cor_do_sol: Option<(u8, u8, u8)>,
+    /// Foco do brilho direcional do sol na neblina (padrão 30.0).
+    #[serde(skip_serializing_if = "eh_30")]
+    pub expoente_do_sol: f32,
+    /// Neblina exponencial por altura (névoa próxima ao chão, pântanos, criptas).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub altura: Option<NeblinaPorAltura>,
+    /// Iluminação volumétrica nativa do Bevy (desligada por padrão).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volumetrica: Option<NeblinaVolumetrica>,
+}
+
+fn eh_30(v: &f32) -> bool {
+    (*v - 30.0).abs() < 1e-6
 }
 
 impl Default for Neblina {
@@ -141,6 +226,9 @@ impl Default for Neblina {
             cor: (180, 195, 210),
             queda: QuedaDaNeblina::default(),
             cor_do_sol: None,
+            expoente_do_sol: 30.0,
+            altura: None,
+            volumetrica: None,
         }
     }
 }
@@ -149,8 +237,15 @@ impl Default for Neblina {
 pub enum QuedaDaNeblina {
     /// Começa em `inicio` e cobre tudo em `fim`, em metros da câmera.
     Linear { inicio: f32, fim: f32 },
-    /// Engrossa com a distância.
+    /// Engrossa exponencialmente com a distância.
     Densidade(f32),
+    /// Queda exponencial quadrática (mais suave perto, mais densa longe).
+    ExponencialQuadratica(f32),
+    /// Queda atmosférica por canal RGB (extinção e dispersão).
+    Atmosferica {
+        extincao: (f32, f32, f32),
+        dispersao: (f32, f32, f32),
+    },
 }
 
 impl Default for QuedaDaNeblina {
@@ -296,13 +391,157 @@ impl Default for Desfoque {
     }
 }
 
+/// Modo de composição do bloom.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModoComposicaoBloom {
+    #[default]
+    Conservador,
+    Aditivo,
+}
+
+impl ModoComposicaoBloom {
+    pub const TODOS: [Self; 2] = [Self::Conservador, Self::Aditivo];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Conservador => "Conservador de energia",
+            Self::Aditivo => "Aditivo",
+        }
+    }
+}
+
+/// Como o bloom escolhe quais pixels brilham.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelecaoDeBloom {
+    /// Qualquer pixel acima do limiar HDR produz bloom.
+    #[default]
+    Luminosidade,
+    /// Apenas materiais, objetos e partículas marcados com `bloom_explicito` ultrapassam o limiar.
+    Explicito,
+}
+
+impl SelecaoDeBloom {
+    pub const TODOS: [Self; 2] = [Self::Luminosidade, Self::Explicito];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Luminosidade => "Por luminosidade (HDR)",
+            Self::Explicito => "Explícito (por material/objeto)",
+        }
+    }
+}
+
+/// Estado global que informa a materiais e partículas se o modo de bloom explícito está ligado.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct BloomExplicitoAtivo {
+    pub ativo: bool,
+    pub limiar_explicito: f32,
+}
+
+/// Configurações avançadas de Bloom por câmera.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConfigBloom {
+    pub ligado: bool,
+    pub intensidade: f32,
+    pub limiar: f32,
+    pub suavidade_limiar: f32,
+    pub dispersao: f32,
+    pub curvatura_dispersao: f32,
+    pub frequencia_alta: f32,
+    pub qualidade_mip: u32,
+    pub escala: (f32, f32),
+    pub composicao: ModoComposicaoBloom,
+    pub selecao: SelecaoDeBloom,
+    pub so_na_camera_do_jogo: bool,
+}
+
+impl Default for ConfigBloom {
+    fn default() -> Self {
+        Self {
+            ligado: true,
+            intensidade: 0.2,
+            limiar: 1.0,
+            suavidade_limiar: 0.2,
+            dispersao: 0.7,
+            curvatura_dispersao: 0.95,
+            frequencia_alta: 1.0,
+            qualidade_mip: 512,
+            escala: (1.0, 1.0),
+            composicao: ModoComposicaoBloom::Conservador,
+            selecao: SelecaoDeBloom::Luminosidade,
+            so_na_camera_do_jogo: false,
+        }
+    }
+}
+
+/// Método de filtragem das bordas das sombras.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FiltroDeSombra {
+    Duro,
+    #[default]
+    Suave,
+    Temporal,
+}
+
+impl FiltroDeSombra {
+    pub const TODOS: [Self; 3] = [Self::Duro, Self::Suave, Self::Temporal];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Duro => "Duro (Hardware 2x2)",
+            Self::Suave => "Suave (Gaussiano)",
+            Self::Temporal => "Temporal",
+        }
+    }
+
+    pub fn do_bevy(self) -> ShadowFilteringMethod {
+        match self {
+            Self::Duro => ShadowFilteringMethod::Hardware2x2,
+            Self::Suave => ShadowFilteringMethod::Gaussian,
+            Self::Temporal => ShadowFilteringMethod::Temporal,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Qualidade {
     /// Pontos de cada mapa de sombra do Sol: potência de 2, de 512 a 8192.
     pub resolucao: u32,
-    /// Falso deixa a borda da sombra dura.
+    /// Falso deixa a borda da sombra dura (retrocompatível; usado se `filtro` for `None`).
     pub suave: bool,
+    /// Método de filtragem explícito (`None` usa `suave`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filtro: Option<FiltroDeSombra>,
+    /// Resolução dos mapas de sombra de luzes pontuais e holofotes (256..=4096).
+    #[serde(skip_serializing_if = "eh_1024")]
+    pub resolucao_pontual: u32,
+    /// Quantidade de cascatas do Sol (1 a 4).
+    #[serde(skip_serializing_if = "eh_4_u32")]
+    pub cascatas: u32,
+    /// Distância máxima da primeira cascata do Sol (metros).
+    #[serde(skip_serializing_if = "eh_10")]
+    pub primeira_cascata: f32,
+    /// Sobreposição entre cascatas (0.0 a 0.9).
+    #[serde(skip_serializing_if = "eh_02")]
+    pub sobreposicao_cascatas: f32,
+}
+
+fn eh_1024(v: &u32) -> bool {
+    *v == 1024
+}
+
+fn eh_4_u32(v: &u32) -> bool {
+    *v == 4
+}
+
+fn eh_10(v: &f32) -> bool {
+    (*v - 10.0).abs() < 1e-6
+}
+
+fn eh_02(v: &f32) -> bool {
+    (*v - 0.2).abs() < 1e-6
 }
 
 impl Default for Qualidade {
@@ -310,6 +549,45 @@ impl Default for Qualidade {
         Self {
             resolucao: 2048,
             suave: true,
+            filtro: None,
+            resolucao_pontual: 1024,
+            cascatas: 4,
+            primeira_cascata: 10.0,
+            sobreposicao_cascatas: 0.2,
+        }
+    }
+}
+
+impl Qualidade {
+    pub fn filtro_efetivo(&self) -> FiltroDeSombra {
+        self.filtro.unwrap_or(if self.suave {
+            FiltroDeSombra::Suave
+        } else {
+            FiltroDeSombra::Duro
+        })
+    }
+
+    pub fn retro() -> Self {
+        Self {
+            resolucao: 512,
+            suave: false,
+            filtro: Some(FiltroDeSombra::Duro),
+            resolucao_pontual: 256,
+            cascatas: 2,
+            primeira_cascata: 12.0,
+            sobreposicao_cascatas: 0.1,
+        }
+    }
+
+    pub fn alto() -> Self {
+        Self {
+            resolucao: 4096,
+            suave: true,
+            filtro: Some(FiltroDeSombra::Suave),
+            resolucao_pontual: 2048,
+            cascatas: 4,
+            primeira_cascata: 12.0,
+            sobreposicao_cascatas: 0.25,
         }
     }
 }
@@ -322,6 +600,12 @@ pub struct Sombra {
     pub distancia: f32,
     /// Multiplica o afastamento que evita manchas na superfície (1 é o padrão).
     pub vies: f32,
+    /// Ajuste direto de depth bias; `None` usa `padrão * vies`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vies_profundidade: Option<f32>,
+    /// Ajuste direto de normal bias; `None` usa `padrão * vies`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vies_normal: Option<f32>,
 }
 
 impl Default for Sombra {
@@ -330,7 +614,19 @@ impl Default for Sombra {
             ligada: true,
             distancia: 150.0,
             vies: 1.0,
+            vies_profundidade: None,
+            vies_normal: None,
         }
+    }
+}
+
+impl Sombra {
+    pub fn depth_bias(&self, padrao: f32) -> f32 {
+        self.vies_profundidade.unwrap_or(padrao * self.vies)
+    }
+
+    pub fn normal_bias(&self, padrao: f32) -> f32 {
+        self.vies_normal.unwrap_or(padrao * self.vies)
     }
 }
 
@@ -353,14 +649,23 @@ impl Visual {
             || self.ambiente.is_some()
             || self.neblina.is_some()
             || self.pos.is_some()
+            || self.bloom.is_some()
+            || !self.efeitos_pos.is_empty()
+            || self.resolucao_interna.is_some()
             || self.qualidade.is_some();
         if da_camera && *tipo != Tipo::Camera {
             return Err(
-                "ortografica, ceu, ambiente, neblina, pos e qualidade são da Camera".into(),
+                "ortografica, ceu, ambiente, neblina, pos, bloom, efeitos_pos, resolucao_interna e qualidade são da Camera".into(),
             );
         }
         if self.sombra.is_some() && !e_luz(tipo) {
             return Err("sombra é do Sol, da Luz pontual e do Holofote".into());
+        }
+        if self.amostragem.is_some() && !matches!(tipo, Tipo::Modelo { .. }) {
+            return Err("amostragem no objeto é só para Modelo 3D".into());
+        }
+        if !self.materiais_do_modelo.is_empty() && !matches!(tipo, Tipo::Modelo { .. }) {
+            return Err("materiais_do_modelo é só para Modelo 3D".into());
         }
         let dentro = |nome: &str, v: f32, minimo: f32, maximo: f32| {
             if v.is_finite() && (minimo..=maximo).contains(&v) {
@@ -380,13 +685,42 @@ impl Visual {
         if let Some(a) = &self.ambiente {
             dentro("ambiente.intensidade", a.intensidade, 0.0, 100.0)?;
         }
-        match self.neblina.as_ref().map(|n| n.queda) {
-            Some(QuedaDaNeblina::Linear { inicio, fim }) => {
-                dentro("neblina.inicio", inicio, 0.0, 100_000.0)?;
-                dentro("neblina.fim", fim, inicio, 100_000.0)?;
+        if let Some(n) = &self.neblina {
+            match n.queda {
+                QuedaDaNeblina::Linear { inicio, fim } => {
+                    dentro("neblina.inicio", inicio, 0.0, 100_000.0)?;
+                    dentro("neblina.fim", fim, inicio, 100_000.0)?;
+                }
+                QuedaDaNeblina::Densidade(d) => dentro("neblina.densidade", d, 0.0, 10.0)?,
+                QuedaDaNeblina::ExponencialQuadratica(d) => {
+                    dentro("neblina.densidade", d, 0.0, 10.0)?;
+                }
+                QuedaDaNeblina::Atmosferica {
+                    extincao,
+                    dispersao,
+                } => {
+                    for v in [
+                        extincao.0,
+                        extincao.1,
+                        extincao.2,
+                        dispersao.0,
+                        dispersao.1,
+                        dispersao.2,
+                    ] {
+                        dentro("neblina.atmosferica", v, 0.0, 10.0)?;
+                    }
+                }
             }
-            Some(QuedaDaNeblina::Densidade(d)) => dentro("neblina.densidade", d, 0.0, 10.0)?,
-            None => {}
+            dentro("neblina.expoente_do_sol", n.expoente_do_sol, 0.1, 256.0)?;
+            if let Some(alt) = &n.altura {
+                alt.conferir()?;
+            }
+            if let Some(vol) = &n.volumetrica {
+                vol.conferir()?;
+            }
+        }
+        if let Some(vol) = &self.volume_de_neblina {
+            vol.conferir()?;
         }
         if let Some(p) = &self.pos {
             dentro("pos.exposicao", p.exposicao, -10.0, 10.0)?;
@@ -401,14 +735,64 @@ impl Visual {
                 dentro("pos.desfoque.abertura", d.abertura, 0.05, 64.0)?;
             }
         }
-        if let Some(q) = &self.qualidade
-            && !(q.resolucao.is_power_of_two() && (512..=8192).contains(&q.resolucao))
-        {
-            return Err("qualidade.resolucao precisa ser 512, 1024, 2048, 4096 ou 8192".into());
+        if let Some(b) = &self.bloom {
+            dentro("bloom.intensidade", b.intensidade, 0.0, 2.0)?;
+            dentro("bloom.limiar", b.limiar, 0.0, 100.0)?;
+            dentro("bloom.suavidade_limiar", b.suavidade_limiar, 0.0, 1.0)?;
+            dentro("bloom.dispersao", b.dispersao, 0.0, 1.0)?;
+            dentro("bloom.curvatura_dispersao", b.curvatura_dispersao, 0.0, 1.0)?;
+            dentro("bloom.frequencia_alta", b.frequencia_alta, 0.0, 1.0)?;
+            dentro("bloom.escala.0", b.escala.0, 0.1, 4.0)?;
+            dentro("bloom.escala.1", b.escala.1, 0.1, 4.0)?;
+            if !(b.qualidade_mip.is_power_of_two() && (64..=2048).contains(&b.qualidade_mip)) {
+                return Err("bloom.qualidade_mip precisa ser potência de 2 entre 64 e 2048".into());
+            }
+        }
+        if let Some(r) = &self.resolucao_interna {
+            r.conferir()?;
+        }
+        if let Some(q) = &self.qualidade {
+            if !(q.resolucao.is_power_of_two() && (512..=8192).contains(&q.resolucao)) {
+                return Err("qualidade.resolucao precisa ser 512, 1024, 2048, 4096 ou 8192".into());
+            }
+            if !(q.resolucao_pontual.is_power_of_two()
+                && (256..=4096).contains(&q.resolucao_pontual))
+            {
+                return Err(
+                    "qualidade.resolucao_pontual precisa ser potência de 2 entre 256 e 4096".into(),
+                );
+            }
+            if !(1..=4).contains(&q.cascatas) {
+                return Err("qualidade.cascatas precisa ficar entre 1 e 4".into());
+            }
+            dentro("qualidade.primeira_cascata", q.primeira_cascata, 1.0, 500.0)?;
+            dentro(
+                "qualidade.sobreposicao_cascatas",
+                q.sobreposicao_cascatas,
+                0.0,
+                0.9,
+            )?;
         }
         if let Some(s) = &self.sombra {
             dentro("sombra.distancia", s.distancia, 1.0, 10_000.0)?;
             dentro("sombra.vies", s.vies, 0.0, 20.0)?;
+            if let Some(v) = s.vies_profundidade {
+                dentro("sombra.vies_profundidade", v, 0.0, 10.0)?;
+            }
+            if let Some(v) = s.vies_normal {
+                dentro("sombra.vies_normal", v, 0.0, 10.0)?;
+            }
+        }
+        if let Some(a) = &self.amostragem {
+            a.conferir()?;
+        }
+        if let Some(r) = &self.rastro {
+            r.conferir()?;
+        }
+        for (slot, sub) in &self.materiais_do_modelo {
+            if let Some(a) = &sub.amostragem {
+                a.conferir().map_err(|e| format!("slot {slot}: {e}"))?;
+            }
         }
         Ok(())
     }
@@ -432,6 +816,11 @@ pub enum Ajuste {
     BrilhoDoCeu(f32),
     GiroDoCeu(f32),
     Ortografica(f32),
+    Bloom(f32, f32),
+    AtivarEfeitoPos(String, bool),
+    ParametroPos(String, String, shader_params::ValorDeParametro),
+    ResolucaoEscala(f32),
+    ResolucaoFixa(u32, u32),
 }
 
 impl Ajuste {
@@ -444,34 +833,78 @@ impl Ajuste {
                 minimo.max(0.0)
             }
         };
-        match *self {
+        match self {
             Self::Neblina(inicio, fim) => {
-                let inicio = faixa(inicio, 0.0, 100_000.0);
+                let inicio = faixa(*inicio, 0.0, 100_000.0);
                 v.neblina.get_or_insert_default().queda = QuedaDaNeblina::Linear {
                     inicio,
-                    fim: faixa(fim, inicio, 100_000.0),
+                    fim: faixa(*fim, inicio, 100_000.0),
                 };
             }
             Self::Densidade(d) => {
                 v.neblina.get_or_insert_default().queda =
-                    QuedaDaNeblina::Densidade(faixa(d, 0.0, 10.0));
+                    QuedaDaNeblina::Densidade(faixa(*d, 0.0, 10.0));
             }
-            Self::CorDaNeblina(r, g, b) => v.neblina.get_or_insert_default().cor = (r, g, b),
+            Self::CorDaNeblina(r, g, b) => {
+                v.neblina.get_or_insert_default().cor = (*r, *g, *b);
+            }
             Self::SemNeblina => v.neblina = None,
-            Self::Exposicao(e) => v.pos.get_or_insert_default().exposicao = faixa(e, -10.0, 10.0),
-            Self::Saturacao(s) => v.pos.get_or_insert_default().saturacao = faixa(s, 0.0, 3.0),
+            Self::Exposicao(e) => v.pos.get_or_insert_default().exposicao = faixa(*e, -10.0, 10.0),
+            Self::Saturacao(s) => v.pos.get_or_insert_default().saturacao = faixa(*s, 0.0, 3.0),
             Self::BrilhoDoCeu(b) => {
                 if let Some(c) = &mut v.ceu {
-                    c.brilho = faixa(b, 0.0, 100.0);
+                    c.brilho = faixa(*b, 0.0, 100.0);
                 }
             }
             Self::GiroDoCeu(g) => {
                 if let Some(c) = &mut v.ceu {
-                    c.giro = faixa(g, -360.0, 360.0);
+                    c.giro = faixa(*g, -360.0, 360.0);
                 }
             }
             Self::Ortografica(altura) => {
-                v.ortografica = Some(faixa(altura, 0.1, 10_000.0));
+                v.ortografica = Some(faixa(*altura, 0.1, 10_000.0));
+            }
+            Self::Bloom(intensidade, limiar) => {
+                let b = v.bloom.get_or_insert_default();
+                b.intensidade = faixa(*intensidade, 0.0, 2.0);
+                b.limiar = faixa(*limiar, 0.0, 100.0);
+                b.ligado = b.intensidade > 0.0;
+            }
+            Self::AtivarEfeitoPos(alvo, ativo) => {
+                for (idx, ef) in v.efeitos_pos.iter_mut().enumerate() {
+                    if ef.arquivo == *alvo || ef.arquivo.ends_with(alvo) || idx.to_string() == *alvo
+                    {
+                        ef.ativo = *ativo;
+                    }
+                }
+            }
+            Self::ParametroPos(alvo, nome, valor) => {
+                for (idx, ef) in v.efeitos_pos.iter_mut().enumerate() {
+                    if ef.arquivo == *alvo || ef.arquivo.ends_with(alvo) || idx.to_string() == *alvo
+                    {
+                        ef.parametros_nomeados.insert(nome.clone(), valor.clone());
+                    }
+                }
+            }
+            Self::ResolucaoEscala(f) => {
+                let r = v.resolucao_interna.get_or_insert_default();
+                let f = faixa(*f, 0.0, 2.0);
+                if f <= 0.0 || (f - 1.0).abs() < 1e-4 {
+                    r.modo = ModoDeResolucao::Nativa;
+                } else {
+                    r.modo = ModoDeResolucao::Escala(f.clamp(0.1, 2.0));
+                }
+            }
+            Self::ResolucaoFixa(l, a) => {
+                let r = v.resolucao_interna.get_or_insert_default();
+                if *l == 0 || *a == 0 {
+                    r.modo = ModoDeResolucao::Nativa;
+                } else {
+                    r.modo = ModoDeResolucao::Fixa {
+                        largura: (*l).clamp(64, 4096),
+                        altura: (*a).clamp(64, 4096),
+                    };
+                }
             }
         }
     }
@@ -512,15 +945,33 @@ pub fn projecao_ortografica(altura: f32) -> Projection {
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct EstadoCameras<'w, 's> {
-    da_cena: Query<'w, 's, (&'static Tipo, Option<&'static Visual>), With<NaCena>>,
+    da_cena: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Tipo,
+            &'static Transform,
+            Option<&'static GlobalTransform>,
+            Option<&'static Visual>,
+        ),
+        With<NaCena>,
+    >,
     cameras: Query<'w, 's, (Entity, Has<NaCena>), With<Camera3d>>,
     novas: Query<'w, 's, (), Added<Camera3d>>,
     todas: Query<'w, 's, &'static mut Camera, With<Camera3d>>,
     jogo: Option<Res<'w, Jogo>>,
     no_play: ResMut<'w, VisualNoPlay>,
     projeto: Res<'w, Projeto>,
+    config: Option<Res<'w, crate::config::ConfigDoProjeto>>,
     imagens: ResMut<'w, Assets<Image>>,
+    texturas: Option<ResMut<'w, Texturas>>,
+    shaders: Option<ResMut<'w, Assets<Shader>>>,
+    shaders_pos: Option<ResMut<'w, pos_efeitos::ShadersDePos>>,
+    tempo: Option<Res<'w, Time>>,
     mapa_de_sombra: ResMut<'w, DirectionalLightShadowMap>,
+    mapa_pontual: Option<ResMut<'w, PointLightShadowMap>>,
+    bloom_explicito: Option<ResMut<'w, BloomExplicitoAtivo>>,
     arquivos: Res<'w, crate::cena::VersaoDosMateriais>,
 }
 
@@ -529,6 +980,7 @@ fn aplicar_nas_cameras(
     mut commands: Commands,
     estado: EstadoCameras,
     mut aplicado: Local<Aplicado>,
+    mut ultimo_brilho_proj: Local<Option<f32>>,
 ) {
     let EstadoCameras {
         da_cena,
@@ -538,8 +990,15 @@ fn aplicar_nas_cameras(
         jogo,
         mut no_play,
         projeto,
+        config,
         mut imagens,
+        mut texturas,
+        mut shaders,
+        mut shaders_pos,
+        tempo,
         mut mapa_de_sombra,
+        mut mapa_pontual,
+        mut bloom_explicito,
         arquivos,
     } = estado;
     if !jogo.is_some_and(|j| j.rodando()) && !no_play.ajustes.is_empty() {
@@ -547,21 +1006,162 @@ fn aplicar_nas_cameras(
     }
     let mut querido = da_cena
         .iter()
-        .find(|(tipo, _)| **tipo == Tipo::Camera)
-        .and_then(|(_, v)| v.cloned())
+        .find(|(_, tipo, ..)| **tipo == Tipo::Camera)
+        .and_then(|(_, _, _, _, v)| v.cloned())
         .unwrap_or_default();
     querido.sombra = None;
+    querido.amostragem = None;
+    querido.rastro = None;
+    querido.volume_de_neblina = None;
     for ajuste in &no_play.ajustes {
         ajuste.aplicar(&mut querido);
     }
-    // Um arquivo mudado pode ser o do céu; gerar o cubo de novo é caro.
+    let brilho_proj = config
+        .as_deref()
+        .map_or(0.0, |c| c.brilho_ao_redor.clamp(0.0, 1.0));
+    let mudou_brilho_proj = *ultimo_brilho_proj != Some(brilho_proj);
+    let tem_efeitos_pos = querido
+        .efeitos_pos
+        .iter()
+        .any(|e| e.ativo && !e.arquivo.is_empty());
+    let tem_neblina_altura = querido
+        .neblina
+        .as_ref()
+        .and_then(|n| n.altura.as_ref())
+        .is_some_and(|a| a.ligada && a.densidade > 0.0);
+    let volumetrica_cfg = querido
+        .neblina
+        .as_ref()
+        .and_then(|n| n.volumetrica.as_ref())
+        .filter(|v| v.ligada)
+        .cloned();
+    // Coleta volumes locais de neblina e direção do Sol.
+    let mut sol_dir = Vec3::new(0.4, 0.8, 0.4).normalize();
+    let mut volumes_gpu = Vec::new();
+    for (ent_obj, tipo_obj, tr_obj, gt_obj, vis_obj) in &da_cena {
+        if matches!(tipo_obj, Tipo::Sol { .. }) {
+            let rot = gt_obj.map_or(tr_obj.rotation, |g| g.to_scale_rotation_translation().1);
+            // A luz direcional aponta para -Z local; direção PARA o Sol é +Z.
+            sol_dir = (rot * Vec3::Z).normalize_or_zero();
+        }
+        if let Some(vol) = vis_obj.and_then(|v| v.volume_de_neblina.as_ref()) {
+            if vol.ativo && volumes_gpu.len() < neblina::MAX_VOLUMES_NEBLINA {
+                let mat = gt_obj.map_or_else(|| tr_obj.to_matrix(), |g| g.to_matrix());
+                let c = cor(vol.cor).to_linear();
+                volumes_gpu.push(neblina::VolumeGpu {
+                    inv_mundo: mat.inverse(),
+                    cor_densidade: Vec4::new(c.red, c.green, c.blue, vol.densidade),
+                    ajuste: Vec4::new(
+                        if vol.forma == FormaDoVolumeDeNeblina::Esfera {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        vol.borda_suave,
+                        vol.ruido_escala,
+                        vol.ruido_intensidade,
+                    ),
+                    velocidade: Vec4::new(
+                        vol.velocidade.0,
+                        vol.velocidade.1,
+                        vol.velocidade.2,
+                        0.0,
+                    ),
+                });
+            }
+            if volumetrica_cfg.is_some() && vol.ativo {
+                commands.entity(ent_obj).insert(FogVolume {
+                    fog_color: cor(vol.cor),
+                    density_factor: vol.densidade,
+                    absorption: vol.absorcao,
+                    scattering: vol.dispersao,
+                    scattering_asymmetry: vol.assimetria,
+                    ..default()
+                });
+            } else {
+                commands.entity(ent_obj).remove::<FogVolume>();
+            }
+        }
+    }
+    let tem_neblina_avancada = tem_neblina_altura || !volumes_gpu.is_empty();
+    // Um arquivo mudado pode ser o do céu ou de um shader de pós-processamento.
     let reler = arquivos.is_changed()
         && aplicado
             .ceu
             .as_ref()
             .is_some_and(|(f, data, _)| *data != data_do_fundo(f, &projeto));
-    let mudou = reler || aplicado.visual.as_ref() != Some(&querido);
+    let mudou = reler
+        || arquivos.is_changed()
+        || mudou_brilho_proj
+        || aplicado.visual.as_ref() != Some(&querido);
+    // Se há efeitos de pós-processamento ou neblina avançada ativos, atualiza o tempo/volumes todo quadro.
+    if !mudou && novas.is_empty() && !tem_efeitos_pos && !tem_neblina_avancada {
+        return;
+    }
+    *ultimo_brilho_proj = Some(brilho_proj);
+    let tempo_atual = tempo.as_deref().map_or(0.0, Time::elapsed_secs);
+
+    // Monta a pilha de pós-processamento WGSL.
+    let mut pilha_pos = PilhaDePos {
+        efeitos: Vec::new(),
+        tempo: tempo_atual,
+    };
+    if tem_efeitos_pos
+        && let (Some(sp), Some(shs)) = (shaders_pos.as_deref_mut(), shaders.as_deref_mut())
+    {
+        for ef in &querido.efeitos_pos {
+            if !ef.ativo || ef.arquivo.is_empty() {
+                continue;
+            }
+            if let Some(carregado) = sp.carregar(&projeto.raiz, &ef.arquivo, shs) {
+                let (slots, texs_nomes) =
+                    carregado
+                        .layout
+                        .empacotar(&ef.parametros_nomeados, None, None);
+                let mut aux: [Option<Handle<Image>>; 4] = Default::default();
+                if let Some(tx) = texturas.as_deref_mut() {
+                    for (i, nome_tex) in texs_nomes.iter().enumerate() {
+                        if let Some(arq) = nome_tex {
+                            aux[i] = tx.carregar(&projeto.raiz, arq, true, &mut imagens);
+                        }
+                    }
+                }
+                pilha_pos.efeitos.push(pos_efeitos::EfeitoPronto {
+                    shader: carregado.id,
+                    etapa: ef.etapa,
+                    parametros: Vec4::new(
+                        ef.parametros.0,
+                        ef.parametros.1,
+                        ef.parametros.2,
+                        ef.parametros.3,
+                    ),
+                    slots,
+                    aux,
+                    usa_profundidade: carregado.usa_profundidade,
+                    usa_normal: carregado.usa_normal,
+                });
+            }
+        }
+    }
+
+    let neb_avancada_comp = tem_neblina_avancada.then(|| neblina::NeblinaAvancadaAtiva {
+        altura: querido.neblina.as_ref().and_then(|n| n.altura.clone()),
+        sol_dir,
+        tempo: tempo_atual,
+        volumes: volumes_gpu,
+    });
+
     if !mudou && novas.is_empty() {
+        // Apenas atualiza componentes com tempo/volumes dinâmicos quando nada mais mudou.
+        for (entidade, _) in &cameras {
+            let mut alvo = commands.entity(entidade);
+            if !pilha_pos.efeitos.is_empty() {
+                alvo.insert(pilha_pos.clone());
+            }
+            if let Some(na) = &neb_avancada_comp {
+                alvo.insert(na.clone());
+            }
+        }
         return;
     }
     aplicado.visual = Some(querido.clone());
@@ -590,8 +1190,68 @@ fn aplicar_nas_cameras(
     if mapa_de_sombra.size != resolucao {
         mapa_de_sombra.size = resolucao;
     }
+    let res_pontual = qualidade.resolucao_pontual.clamp(256, 4096) as usize;
+    if let Some(mp) = mapa_pontual.as_deref_mut()
+        && mp.size != res_pontual
+    {
+        mp.size = res_pontual;
+    }
+    // Atualiza cascatas de sombra e luz volumétrica no Sol da cena.
+    for (ent_sol, tipo_sol, _, _, vis_sol) in &da_cena {
+        if matches!(tipo_sol, Tipo::Sol { .. }) {
+            let distancia = vis_sol
+                .and_then(|v| v.sombra.as_ref())
+                .map_or(Sombra::default().distancia, |s| s.distancia);
+            let cascatas = qualidade.cascatas.clamp(1, 4) as usize;
+            let primeira = qualidade.primeira_cascata.clamp(1.0, distancia.max(2.0));
+            let cascata_cfg = CascadeShadowConfigBuilder {
+                num_cascades: cascatas,
+                first_cascade_far_bound: primeira,
+                maximum_distance: distancia.max(primeira + 1.0),
+                overlap_proportion: qualidade.sobreposicao_cascatas.clamp(0.0, 0.9),
+                ..default()
+            }
+            .build();
+            let mut ent = commands.entity(ent_sol);
+            ent.insert(cascata_cfg);
+            if volumetrica_cfg.is_some() {
+                ent.insert(VolumetricLight);
+            } else {
+                ent.remove::<VolumetricLight>();
+            }
+        }
+    }
+
+    // Resolve configuração efetiva de Bloom (Visual::bloom ou fallback ConfigDoProjeto::brilho_ao_redor).
+    let bloom_cfg: Option<ConfigBloom> = match &querido.bloom {
+        Some(b) => Some(b.clone()),
+        None if brilho_proj > 0.0 => Some(ConfigBloom {
+            ligado: true,
+            intensidade: brilho_proj,
+            limiar: 0.0,
+            suavidade_limiar: 0.0,
+            ..ConfigBloom::default()
+        }),
+        None => None,
+    };
+    let modo_explicito = bloom_cfg
+        .as_ref()
+        .is_some_and(|b| b.ligado && b.intensidade > 0.0 && b.selecao == SelecaoDeBloom::Explicito);
+    if let Some(be) = bloom_explicito.as_deref_mut() {
+        let limiar_exp = bloom_cfg
+            .as_ref()
+            .map_or(10.0, |b| 10.0 + b.limiar.max(0.0));
+        if be.ativo != modo_explicito || (be.limiar_explicito - limiar_exp).abs() > 1e-4 {
+            be.ativo = modo_explicito;
+            be.limiar_explicito = limiar_exp;
+        }
+    }
 
     let pos = querido.pos.clone().unwrap_or_default();
+    let precisa_prepass = pos.oclusao
+        || tem_neblina_avancada
+        || pilha_pos.precisa_profundidade()
+        || pilha_pos.precisa_normal();
     let cor_solida_orto = querido.ortografica.is_some() && matches!(fundo, Some(Fundo::Cor(_)));
     for (entidade, e_da_cena) in &cameras {
         if let Ok(mut camera) = todas.get_mut(entidade) {
@@ -643,17 +1303,42 @@ fn aplicar_nas_cameras(
             Some(n) => alvo.insert(DistanceFog {
                 color: cor(n.cor),
                 directional_light_color: n.cor_do_sol.map_or(Color::NONE, cor),
-                directional_light_exponent: 30.0,
+                directional_light_exponent: n.expoente_do_sol.clamp(0.1, 256.0),
                 falloff: match n.queda {
                     QuedaDaNeblina::Linear { inicio, fim } => FogFalloff::Linear {
                         start: inicio,
                         end: fim,
                     },
                     QuedaDaNeblina::Densidade(density) => FogFalloff::Exponential { density },
+                    QuedaDaNeblina::ExponencialQuadratica(density) => {
+                        FogFalloff::ExponentialSquared { density }
+                    }
+                    QuedaDaNeblina::Atmosferica {
+                        extincao,
+                        dispersao,
+                    } => FogFalloff::Atmospheric {
+                        extinction: Vec3::from(extincao),
+                        inscattering: Vec3::from(dispersao),
+                    },
                 },
             }),
             None => alvo.remove::<DistanceFog>(),
         };
+        if let Some(na) = &neb_avancada_comp {
+            alvo.insert(na.clone());
+        } else {
+            alvo.remove::<neblina::NeblinaAvancadaAtiva>();
+        }
+        if let Some(vf) = &volumetrica_cfg {
+            alvo.insert(VolumetricFog {
+                ambient_color: cor(vf.ambiente_cor),
+                ambient_intensity: vf.ambiente_intensidade,
+                jitter: vf.jitter,
+                step_count: vf.passos.clamp(8, 128),
+            });
+        } else {
+            alvo.remove::<VolumetricFog>();
+        }
         let secao = ColorGradingSection {
             contrast: pos.contraste,
             ..default()
@@ -672,19 +1357,49 @@ fn aplicar_nas_cameras(
                 midtones: secao,
                 highlights: secao,
             },
-            if qualidade.suave {
-                ShadowFilteringMethod::Gaussian
-            } else {
-                ShadowFilteringMethod::Hardware2x2
-            },
-            // O SSAO do Bevy não funciona com MSAA.
+            qualidade.filtro_efetivo().do_bevy(),
+            // SSAO e prepass de pós-processamento exigem MSAA desligado para amostragem direta.
             match pos.suavizacao {
-                _ if pos.oclusao => Msaa::Off,
+                _ if precisa_prepass => Msaa::Off,
                 Suavizacao::Msaa4 => Msaa::Sample4,
                 Suavizacao::Msaa2 => Msaa::Sample2,
                 Suavizacao::Fxaa | Suavizacao::Nenhuma => Msaa::Off,
             },
         ));
+        // Bloom avançado ou fallback de `brilho_ao_redor`.
+        let aplicar_bloom = bloom_cfg
+            .as_ref()
+            .filter(|b| b.ligado && b.intensidade > 0.0 && (!b.so_na_camera_do_jogo || e_da_cena));
+        if let Some(b) = aplicar_bloom {
+            let limiar_real = match b.selecao {
+                SelecaoDeBloom::Luminosidade => b.limiar,
+                SelecaoDeBloom::Explicito => 10.0 + b.limiar.max(0.0),
+            };
+            alvo.insert(Bloom {
+                intensity: b.intensidade.clamp(0.0, 2.0),
+                low_frequency_boost: b.dispersao.clamp(0.0, 1.0),
+                low_frequency_boost_curvature: b.curvatura_dispersao.clamp(0.0, 1.0),
+                high_pass_frequency: b.frequencia_alta.clamp(0.0, 1.0),
+                prefilter: BloomPrefilter {
+                    threshold: limiar_real,
+                    threshold_softness: b.suavidade_limiar.clamp(0.0, 1.0),
+                },
+                composite_mode: match b.composicao {
+                    ModoComposicaoBloom::Conservador => BloomCompositeMode::EnergyConserving,
+                    ModoComposicaoBloom::Aditivo => BloomCompositeMode::Additive,
+                },
+                max_mip_dimension: b.qualidade_mip.clamp(64, 2048),
+                scale: Vec2::new(b.escala.0.clamp(0.1, 4.0), b.escala.1.clamp(0.1, 4.0)),
+            });
+        } else {
+            alvo.remove::<(Bloom, Hdr)>();
+        }
+        // Pilha de pós-processamento WGSL.
+        if !pilha_pos.efeitos.is_empty() {
+            alvo.insert(pilha_pos.clone());
+        } else {
+            alvo.remove::<PilhaDePos>();
+        }
         if pos.suavizacao == Suavizacao::Fxaa {
             alvo.insert(Fxaa::default());
         } else {
@@ -693,7 +1408,17 @@ fn aplicar_nas_cameras(
         if pos.oclusao {
             alvo.insert(ScreenSpaceAmbientOcclusion::default());
         } else {
-            alvo.remove::<(ScreenSpaceAmbientOcclusion, DepthPrepass, NormalPrepass)>();
+            alvo.remove::<ScreenSpaceAmbientOcclusion>();
+        }
+        if pos.oclusao || tem_neblina_avancada || pilha_pos.precisa_profundidade() {
+            alvo.insert(DepthPrepass);
+        } else {
+            alvo.remove::<DepthPrepass>();
+        }
+        if pos.oclusao || pilha_pos.precisa_normal() {
+            alvo.insert(NormalPrepass);
+        } else {
+            alvo.remove::<NormalPrepass>();
         }
         if pos.vinheta > 0.0 {
             alvo.insert(Vignette {
@@ -728,8 +1453,18 @@ pub struct VisualPlugin;
 impl Plugin for VisualPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VisualNoPlay>()
-            .add_plugins(shader::ShaderPlugin)
-            .add_systems(Update, aplicar_nas_cameras);
+            .init_resource::<EstadoResolucaoInterna>()
+            .init_resource::<BloomExplicitoAtivo>()
+            .add_plugins((
+                shader::ShaderPlugin,
+                pos_efeitos::PosEfeitosPlugin,
+                neblina::NeblinaAvancadaPlugin,
+            ))
+            .add_systems(Update, aplicar_nas_cameras)
+            .add_systems(
+                PostUpdate,
+                resolucao::atualizar_resolucao_interna.before(TransformSystems::Propagate),
+            );
     }
 }
 

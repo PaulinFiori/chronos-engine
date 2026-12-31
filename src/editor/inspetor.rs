@@ -223,7 +223,13 @@ pub fn desenhar(
                     }
                 });
             }
-            if let Some(novo) = inspetor_visual::desenhar(ui, &tipo, visual, projeto) {
+            if let Some(novo) = inspetor_visual::desenhar(
+                ui,
+                &tipo,
+                visual,
+                usa_material.map(|m| m.0.as_str()),
+                projeto,
+            ) {
                 if novo.vazio() {
                     commands.entity(entidade).remove::<Visual>();
                 } else {
@@ -301,12 +307,7 @@ pub fn desenhar(
             }
 
             if let Some(particulas) = particulas {
-                let mudanca = inspetor_particulas::desenhar(
-                    ui,
-                    particulas,
-                    !jogando,
-                    &projeto.todos(Item::Imagem),
-                );
+                let mudanca = inspetor_particulas::desenhar(ui, particulas, !jogando, projeto);
                 previa_de_particulas.repetir |= mudanca.repetir;
                 match mudanca.particulas {
                     Some(Some(nova)) => {
@@ -880,8 +881,10 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
                 secao(ui, "Material", |ui| editar_cor(ui, cor));
             }
         }
-        Tipo::Sol { lux } => {
+        Tipo::Sol { lux, cor, ligada } => {
             secao(ui, "Luz", |ui| {
+                ui.checkbox(ligada, "Ligada");
+                editar_cor(ui, cor);
                 ui.horizontal(|ui| {
                     ui.label("Intensidade (lux)");
                     ui.add(
@@ -892,20 +895,53 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
                 });
             });
         }
-        Tipo::LuzPontual { lumens, alcance } => {
-            secao(ui, "Luz", |ui| editar_luz(ui, lumens, alcance));
+        Tipo::LuzPontual {
+            lumens,
+            alcance,
+            cor,
+            raio,
+            ligada,
+        } => {
+            secao(ui, "Luz", |ui| {
+                ui.checkbox(ligada, "Ligada");
+                editar_cor(ui, cor);
+                editar_luz(ui, lumens, alcance);
+                ui.horizontal(|ui| {
+                    ui.label("Raio (m)");
+                    ui.add(egui::DragValue::new(raio).speed(0.02).range(0.0..=50.0));
+                });
+            });
         }
         Tipo::Holofote {
             lumens,
             alcance,
             angulo,
+            angulo_interno,
+            cor,
+            raio,
+            ligada,
         } => {
             secao(ui, "Luz", |ui| {
+                ui.checkbox(ligada, "Ligada");
+                editar_cor(ui, cor);
                 editar_luz(ui, lumens, alcance);
                 ui.horizontal(|ui| {
-                    ui.label("Ângulo (graus)");
+                    ui.label("Raio (m)");
+                    ui.add(egui::DragValue::new(raio).speed(0.02).range(0.0..=50.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Ângulo externo (°)");
                     ui.add(egui::DragValue::new(angulo).range(1.0..=89.0));
                 });
+                let mut interno = angulo_interno.unwrap_or(*angulo * 0.8).clamp(0.0, *angulo);
+                let antes = interno;
+                ui.horizontal(|ui| {
+                    ui.label("Ângulo interno (°)");
+                    ui.add(egui::DragValue::new(&mut interno).range(0.0..=*angulo));
+                });
+                if (interno - antes).abs() > f32::EPSILON {
+                    *angulo_interno = Some(interno);
+                }
             });
         }
         Tipo::Terreno { arquivo } | Tipo::Vegetacao { arquivo } => {

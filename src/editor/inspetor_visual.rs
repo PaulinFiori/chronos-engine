@@ -12,8 +12,11 @@ use crate::{
     luz::{Luz, PedidoDeLuz},
     projeto::{Item, Projeto},
     visual::{
-        Ambiente, Ceu, Desfoque, Fundo, Neblina, Pos, Qualidade, QuedaDaNeblina, Sombra,
-        Suavizacao, Tom, Visual,
+        Ambiente, Amostragem, Ceu, ConfigBloom, Desfoque, EfeitoDePos, EtapaDePos, FiltroDeSombra,
+        FiltroDeTextura, FormaDoVolumeDeNeblina, Fundo, ModoComposicaoBloom, ModoDeFiltragem,
+        ModoDeResolucao, Neblina, NeblinaPorAltura, NeblinaVolumetrica, Pos, Qualidade,
+        QuedaDaNeblina, RepeticaoDeTextura, ResolucaoInterna, SelecaoDeBloom, Sombra, Suavizacao,
+        SubstituicaoDeMaterial, Tom, Visual, VolumeDeNeblina,
     },
 };
 
@@ -63,6 +66,7 @@ pub fn desenhar(
     ui: &mut egui::Ui,
     tipo: &Tipo,
     atual: Option<&Visual>,
+    usa_material: Option<&str>,
     projeto: &Projeto,
 ) -> Option<Visual> {
     let mut visual = atual.cloned().unwrap_or_default();
@@ -99,6 +103,16 @@ pub fn desenhar(
             parte(ui, "Luz ambiente", &mut visual.ambiente, ambiente);
             parte(ui, "Neblina", &mut visual.neblina, neblina);
             parte(ui, "Pós-processamento", &mut visual.pos, pos);
+            parte(ui, "Bloom (brilho ao redor)", &mut visual.bloom, bloom_ui);
+            secao(ui, "Efeitos de pós-processamento (WGSL)", |ui| {
+                efeitos_pos_ui(ui, &mut visual.efeitos_pos, projeto);
+            });
+            parte(
+                ui,
+                "Resolução interna",
+                &mut visual.resolucao_interna,
+                resolucao_ui,
+            );
             parte(
                 ui,
                 "Qualidade das sombras",
@@ -111,9 +125,267 @@ pub fn desenhar(
                 sombra(ui, &mut visual.sombra, matches!(tipo, Tipo::Sol { .. }));
             });
         }
+        Tipo::Modelo { arquivo } => {
+            secao(ui, "Materiais do modelo (GLB/GLTF)", |ui| {
+                let slots_glb = if arquivo.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::cena::listar_materiais_do_glb(&projeto.raiz.join(arquivo))
+                };
+                if slots_glb.is_empty() {
+                    ui.weak("Nenhum material nomeado encontrado no arquivo.");
+                } else {
+                    let materiais_proj = projeto.todos(Item::Material);
+                    let shaders_proj = projeto.todos(Item::Shader);
+                    for (idx, nome) in &slots_glb {
+                        let tem_sub = visual.materiais_do_modelo.contains_key(nome);
+                        let titulo = if tem_sub {
+                            format!("#{idx} {nome} (personalizado)")
+                        } else {
+                            format!("#{idx} {nome}")
+                        };
+                        ui.push_id(("slot_glb", *idx, nome), |ui| {
+                            egui::CollapsingHeader::new(titulo).show(ui, |ui| {
+                                let mut sub = visual
+                                    .materiais_do_modelo
+                                    .get(nome)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let antes = sub.clone();
+                                ui.horizontal(|ui| {
+                                    ui.label("Material");
+                                    if let Some(novo) = escolher(
+                                        ui,
+                                        "mat_slot",
+                                        sub.material.clone(),
+                                        materiais_proj.clone(),
+                                        false,
+                                    ) {
+                                        sub.material = novo;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Shader");
+                                    if let Some(novo) = escolher(
+                                        ui,
+                                        "shd_slot",
+                                        sub.shader.clone(),
+                                        shaders_proj.clone(),
+                                        false,
+                                    ) {
+                                        sub.shader = novo;
+                                    }
+                                });
+                                let mut filt = sub.amostragem.is_some();
+                                if ui.checkbox(&mut filt, "Filtragem própria").changed() {
+                                    sub.amostragem = filt.then(Amostragem::pixelado);
+                                }
+                                if let Some(a) = &mut sub.amostragem {
+                                    editar_amostragem(ui, "am_slot", a);
+                                }
+                                let shader_efetivo = sub
+                                    .shader
+                                    .clone()
+                                    .or_else(|| {
+                                        sub.material.as_deref().and_then(|m| {
+                                            crate::projeto::Material::ler(&projeto.raiz.join(m))
+                                                .ok()
+                                                .map(|mat| mat.shader)
+                                                .filter(|s| !s.is_empty())
+                                        })
+                                    })
+                                    .unwrap_or_default();
+                                if !shader_efetivo.is_empty() {
+                                    super::arquivos::editar_parametros_shader(
+                                        ui,
+                                        "param_slot",
+                                        &shader_efetivo,
+                                        &mut sub.parametros,
+                                        None,
+                                        projeto,
+                                    );
+                                }
+                                if tem_sub && ui.small_button("Restaurar original").clicked() {
+                                    sub = SubstituicaoDeMaterial::default();
+                                }
+                                if sub != antes {
+                                    if sub.vazia() {
+                                        visual.materiais_do_modelo.remove(nome);
+                                    } else {
+                                        visual.materiais_do_modelo.insert(nome.clone(), sub);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    // Slots salvos que não existem mais após reimportação do GLB.
+                    let orfaos: Vec<String> = visual
+                        .materiais_do_modelo
+                        .keys()
+                        .filter(|k| !slots_glb.iter().any(|(_, n)| n == *k))
+                        .cloned()
+                        .collect();
+                    for orfao in orfaos {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                tema::paleta().parado,
+                                format!("Slot \"{orfao}\" não existe mais no GLB."),
+                            );
+                            if ui.small_button("Remover").clicked() {
+                                visual.materiais_do_modelo.remove(&orfao);
+                            }
+                        });
+                    }
+                }
+            });
+            parte(
+                ui,
+                "Filtragem das texturas",
+                &mut visual.amostragem,
+                |ui, a| {
+                    editar_amostragem(ui, "amostragem_modelo", a);
+                    ui.weak("Sobrescreve o filtro das texturas embutidas do GLB/GLTF.");
+                },
+            );
+            opcoes_de_render_do_objeto(ui, &mut visual, usa_material, projeto);
+            parte(
+                ui,
+                "Rastro contínuo (Trail)",
+                &mut visual.rastro,
+                |ui, r| {
+                    rastro_ui(ui, r, projeto);
+                },
+            );
+            parte(
+                ui,
+                "Volume de neblina",
+                &mut visual.volume_de_neblina,
+                volume_neblina_ui,
+            );
+        }
+        Tipo::Vazio => {
+            parte(
+                ui,
+                "Rastro contínuo (Trail)",
+                &mut visual.rastro,
+                |ui, r| {
+                    rastro_ui(ui, r, projeto);
+                },
+            );
+            parte(
+                ui,
+                "Volume de neblina",
+                &mut visual.volume_de_neblina,
+                volume_neblina_ui,
+            );
+        }
+        _ if tipo.tem_malha() => {
+            opcoes_de_render_do_objeto(ui, &mut visual, usa_material, projeto);
+            parte(
+                ui,
+                "Rastro contínuo (Trail)",
+                &mut visual.rastro,
+                |ui, r| {
+                    rastro_ui(ui, r, projeto);
+                },
+            );
+            parte(
+                ui,
+                "Volume de neblina",
+                &mut visual.volume_de_neblina,
+                volume_neblina_ui,
+            );
+        }
         _ => return None,
     }
     (visual != atual.cloned().unwrap_or_default()).then_some(visual)
+}
+
+fn rastro_ui(ui: &mut egui::Ui, r: &mut crate::particulas::Rastro, projeto: &Projeto) {
+    ui.checkbox(&mut r.ativo, "Ativo (Rhai: obj.rastro_ativo)");
+    ui.horizontal(|ui| {
+        ui.label("Início (osso/obj)");
+        ui.text_edit_singleline(&mut r.inicio);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Fim (osso/obj)");
+        ui.text_edit_singleline(&mut r.fim);
+    });
+    ui.weak("Deixe Fim vazio para fita centrada por largura; preencha dois ossos/objetos para rastro de espada.");
+    barra(ui, "Vida (s)", &mut r.tempo_de_vida, 0.02..=5.0);
+    barra(ui, "Largura", &mut r.largura, 0.01..=5.0);
+    barra(ui, "Emissão (HDR)", &mut r.emissao, 0.0..=20.0);
+    let mut cor_rgba = |rotulo: &str, v: &mut (u8, u8, u8, u8)| {
+        ui.horizontal(|ui| {
+            ui.label(rotulo);
+            let mut rgba = [v.0, v.1, v.2, v.3];
+            if ui.color_edit_button_srgba_unmultiplied(&mut rgba).changed() {
+                *v = (rgba[0], rgba[1], rgba[2], rgba[3]);
+            }
+        });
+    };
+    cor_rgba("Cor inicial", &mut r.cor);
+    cor_rgba("Cor final", &mut r.cor_final);
+    let imagens = projeto.todos(Item::Imagem);
+    ui.horizontal(|ui| {
+        ui.label("Textura");
+        if let Some(nova) = escolher(ui, "tex_rastro", r.textura.clone(), imagens, false) {
+            r.textura = nova;
+        }
+    });
+    if r.textura.is_some() {
+        editar_amostragem(ui, "rastro_amostragem", &mut r.amostragem);
+    }
+    ui.horizontal(|ui| {
+        ui.label("Máx. segmentos");
+        ui.add(egui::DragValue::new(&mut r.maximo_segmentos).range(2..=512));
+    });
+    barra(ui, "Dist. mínima", &mut r.distancia_minima, 0.0..=1.0);
+    ui.checkbox(&mut r.aditivo, "Mistura aditiva");
+    ui.checkbox(&mut r.bloom_explicito, "Bloom explícito");
+    ui.checkbox(&mut r.tempo_real, "Ignora câmera lenta");
+}
+
+fn opcoes_de_render_do_objeto(
+    ui: &mut egui::Ui,
+    visual: &mut Visual,
+    usa_material: Option<&str>,
+    projeto: &Projeto,
+) {
+    let mat_lido =
+        usa_material.and_then(|arq| crate::projeto::Material::ler(&projeto.raiz.join(arq)).ok());
+    let tem_shader_params = mat_lido.as_ref().is_some_and(|m| !m.shader.is_empty());
+    secao(ui, "Renderização do objeto", |ui| {
+        let mut tri = |rotulo: &str, campo: &mut Option<bool>| {
+            ui.horizontal(|ui| {
+                ui.label(rotulo);
+                egui::ComboBox::from_id_salt(("render_obj", rotulo))
+                    .selected_text(match *campo {
+                        None => "Do material",
+                        Some(true) => "Sim",
+                        Some(false) => "Não",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(campo, None, "Do material");
+                        ui.selectable_value(campo, Some(true), "Sim");
+                        ui.selectable_value(campo, Some(false), "Não");
+                    });
+            });
+        };
+        tri("Projetar sombras", &mut visual.projetar_sombras);
+        tri("Receber sombras", &mut visual.receber_sombras);
+        tri("Bloom explícito", &mut visual.bloom_explicito);
+        if tem_shader_params && let Some(mat) = &mat_lido {
+            super::arquivos::editar_parametros_shader(
+                ui,
+                "param_obj",
+                &mat.shader,
+                &mut visual.parametros_material,
+                Some(&mat.parametros_nomeados),
+                projeto,
+            );
+        }
+    });
 }
 
 /// Calcular a luz indireta dos objetos parados.
@@ -154,6 +426,15 @@ pub fn luz_assada(ui: &mut egui::Ui, luz: &mut Luz) {
                 luz.velhos
             ));
         }
+        if !luz.avisos.is_empty() {
+            ui.add_space(4.0);
+            for aviso in &luz.avisos {
+                ui.colored_label(tema::paleta().parado, aviso);
+            }
+            ui.weak(
+                "Blender: crie um 2º UV Map (Lightmap Pack) antes de exportar .glb para modelos estáticos receberem lightmap.",
+            );
+        }
     });
 }
 
@@ -166,7 +447,23 @@ pub fn sombra(ui: &mut egui::Ui, atual: &mut Option<Sombra>, do_sol: bool) {
         if do_sol {
             barra(ui, "Alcance (m)", &mut s.distancia, 5.0..=1000.0);
         }
-        barra(ui, "Viés", &mut s.vies, 0.0..=5.0);
+        barra(ui, "Viés (fator)", &mut s.vies, 0.0..=5.0);
+        let mut avancado = s.vies_profundidade.is_some() || s.vies_normal.is_some();
+        if ui.checkbox(&mut avancado, "Ajuste fino de bias").changed() {
+            if avancado {
+                s.vies_profundidade = Some(0.02);
+                s.vies_normal = Some(1.8);
+            } else {
+                s.vies_profundidade = None;
+                s.vies_normal = None;
+            }
+        }
+        if let Some(v) = &mut s.vies_profundidade {
+            barra(ui, "Depth bias", v, 0.0..=1.0);
+        }
+        if let Some(v) = &mut s.vies_normal {
+            barra(ui, "Normal bias", v, 0.0..=5.0);
+        }
     }
     if s != antes {
         *atual = (s != Sombra::default()).then_some(s);
@@ -225,19 +522,66 @@ fn ambiente(ui: &mut egui::Ui, a: &mut Ambiente) {
     barra(ui, "Intensidade", &mut a.intensidade, 0.0..=10.0);
 }
 
+fn volume_neblina_ui(ui: &mut egui::Ui, v: &mut VolumeDeNeblina) {
+    ui.checkbox(&mut v.ativo, "Ativo");
+    ui.horizontal(|ui| {
+        ui.label("Forma");
+        egui::ComboBox::from_id_salt("vol_neblina_forma")
+            .selected_text(v.forma.nome())
+            .show_ui(ui, |ui| {
+                for f in FormaDoVolumeDeNeblina::TODAS {
+                    ui.selectable_value(&mut v.forma, f, f.nome());
+                }
+            });
+    });
+    cor(ui, "Cor", &mut v.cor);
+    barra(ui, "Densidade", &mut v.densidade, 0.0..=2.0);
+    barra(ui, "Borda suave", &mut v.borda_suave, 0.0..=1.0);
+    barra(ui, "Escala do ruído", &mut v.ruido_escala, 0.0..=5.0);
+    barra(ui, "Força do ruído", &mut v.ruido_intensidade, 0.0..=1.0);
+    ui.horizontal(|ui| {
+        ui.label("Movimento");
+        ui.add(egui::DragValue::new(&mut v.velocidade.0).speed(0.02));
+        ui.add(egui::DragValue::new(&mut v.velocidade.1).speed(0.02));
+        ui.add(egui::DragValue::new(&mut v.velocidade.2).speed(0.02));
+    });
+    ui.weak("Use a posição e escala do objeto para definir o tamanho do volume.");
+}
+
 fn neblina(ui: &mut egui::Ui, n: &mut Neblina) {
     cor(ui, "Cor", &mut n.cor);
-    let mut linear = matches!(n.queda, QuedaDaNeblina::Linear { .. });
-    let antes = linear;
+    let mut modo = match n.queda {
+        QuedaDaNeblina::Linear { .. } => 0u8,
+        QuedaDaNeblina::Densidade(_) => 1,
+        QuedaDaNeblina::ExponencialQuadratica(_) => 2,
+        QuedaDaNeblina::Atmosferica { .. } => 3,
+    };
+    let antes = modo;
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut linear, true, "Por distância");
-        ui.selectable_value(&mut linear, false, "Por densidade");
+        ui.label("Curva");
+        egui::ComboBox::from_id_salt("queda_neblina")
+            .selected_text(match modo {
+                0 => "Linear",
+                1 => "Exponencial",
+                2 => "Exponencial quadrática",
+                _ => "Atmosférica",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut modo, 0, "Linear");
+                ui.selectable_value(&mut modo, 1, "Exponencial");
+                ui.selectable_value(&mut modo, 2, "Exponencial quadrática");
+                ui.selectable_value(&mut modo, 3, "Atmosférica");
+            });
     });
-    if linear != antes {
-        n.queda = if linear {
-            QuedaDaNeblina::default()
-        } else {
-            QuedaDaNeblina::Densidade(0.03)
+    if modo != antes {
+        n.queda = match modo {
+            0 => QuedaDaNeblina::default(),
+            1 => QuedaDaNeblina::Densidade(0.03),
+            2 => QuedaDaNeblina::ExponencialQuadratica(0.02),
+            _ => QuedaDaNeblina::Atmosferica {
+                extincao: (0.035, 0.030, 0.025),
+                dispersao: (0.020, 0.022, 0.026),
+            },
         };
     }
     match &mut n.queda {
@@ -246,7 +590,50 @@ fn neblina(ui: &mut egui::Ui, n: &mut Neblina) {
             barra(ui, "Cobre tudo (m)", fim, 1.0..=1000.0);
             *fim = fim.max(*inicio);
         }
-        QuedaDaNeblina::Densidade(d) => barra(ui, "Densidade", d, 0.0..=0.5),
+        QuedaDaNeblina::Densidade(d) | QuedaDaNeblina::ExponencialQuadratica(d) => {
+            barra(ui, "Densidade", d, 0.0..=0.5);
+        }
+        QuedaDaNeblina::Atmosferica {
+            extincao,
+            dispersao,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label("Extinção RGB");
+                ui.add(
+                    egui::DragValue::new(&mut extincao.0)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut extincao.1)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut extincao.2)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Dispersão RGB");
+                ui.add(
+                    egui::DragValue::new(&mut dispersao.0)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut dispersao.1)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut dispersao.2)
+                        .speed(0.002)
+                        .range(0.0..=1.0),
+                );
+            });
+        }
     }
     let mut brilho = n.cor_do_sol.is_some();
     if ui.checkbox(&mut brilho, "Brilho do sol").changed() {
@@ -254,8 +641,73 @@ fn neblina(ui: &mut egui::Ui, n: &mut Neblina) {
     }
     if let Some(valor) = &mut n.cor_do_sol {
         cor(ui, "Cor do brilho", valor);
+        barra(ui, "Foco do sol", &mut n.expoente_do_sol, 1.0..=128.0);
     }
-    ui.weak("O céu não recebe neblina: combine a cor dela com o horizonte.");
+
+    ui.separator();
+    let mut alt_lig = n.altura.is_some();
+    if ui
+        .checkbox(&mut alt_lig, "Neblina por altura (chão/pântano)")
+        .changed()
+    {
+        n.altura = alt_lig.then(NeblinaPorAltura::default);
+    }
+    if let Some(a) = &mut n.altura {
+        ui.checkbox(&mut a.ligada, "Ativa");
+        cor(ui, "Cor da névoa", &mut a.cor);
+        barra(
+            ui,
+            "Altura inicial (m)",
+            &mut a.altura_inicial,
+            -50.0..=100.0,
+        );
+        barra(
+            ui,
+            "Decaimento vert.",
+            &mut a.decaimento_vertical,
+            0.01..=5.0,
+        );
+        barra(ui, "Densidade", &mut a.densidade, 0.0..=0.5);
+        barra(ui, "Influência no céu", &mut a.influencia_ceu, 0.0..=1.0);
+        barra(ui, "Influência do sol", &mut a.influencia_sol, 0.0..=1.0);
+        if a.influencia_sol > 0.0 {
+            cor(ui, "Cor solar", &mut a.cor_do_sol);
+        }
+    }
+
+    ui.separator();
+    let mut vol_lig = n.volumetrica.is_some();
+    if ui
+        .checkbox(&mut vol_lig, "Iluminação volumétrica (god-rays)")
+        .on_hover_text("Desligada por padrão; maior custo de GPU. Requer Sol com sombras e volumes de neblina.")
+        .changed()
+    {
+        n.volumetrica = vol_lig.then(|| NeblinaVolumetrica {
+            ligada: true,
+            ..NeblinaVolumetrica::default()
+        });
+    }
+    if let Some(v) = &mut n.volumetrica {
+        ui.checkbox(&mut v.ligada, "Ligada");
+        ui.horizontal(|ui| {
+            ui.label("Qualidade");
+            egui::ComboBox::from_id_salt("vol_passos")
+                .selected_text(format!("{} passos", v.passos))
+                .show_ui(ui, |ui| {
+                    for (rot, p) in [
+                        ("Baixa (16)", 16u32),
+                        ("Média (32)", 32),
+                        ("Alta (64)", 64),
+                        ("Ultra (96)", 96),
+                    ] {
+                        ui.selectable_value(&mut v.passos, p, rot);
+                    }
+                });
+        });
+        barra(ui, "Jitter", &mut v.jitter, 0.0..=2.0);
+        cor(ui, "Cor ambiente", &mut v.ambiente_cor);
+        barra(ui, "Int. ambiente", &mut v.ambiente_intensidade, 0.0..=2.0);
+    }
 }
 
 fn pos(ui: &mut egui::Ui, p: &mut Pos) {
@@ -296,13 +748,347 @@ fn pos(ui: &mut egui::Ui, p: &mut Pos) {
     ui.weak("O brilho ao redor (bloom) fica nas Configurações do projeto.");
 }
 
+fn bloom_ui(ui: &mut egui::Ui, b: &mut ConfigBloom) {
+    ui.checkbox(&mut b.ligado, "Ativo");
+    if !b.ligado {
+        return;
+    }
+    barra(ui, "Intensidade", &mut b.intensidade, 0.0..=1.5);
+    barra(ui, "Limiar (HDR)", &mut b.limiar, 0.0..=10.0);
+    barra(
+        ui,
+        "Suavidade do limiar",
+        &mut b.suavidade_limiar,
+        0.0..=1.0,
+    );
+    barra(ui, "Dispersão", &mut b.dispersao, 0.0..=1.0);
+    barra(ui, "Curvatura", &mut b.curvatura_dispersao, 0.0..=1.0);
+    barra(ui, "Frequência alta", &mut b.frequencia_alta, 0.0..=1.0);
+    ui.horizontal(|ui| {
+        ui.label("Qualidade (mip)");
+        egui::ComboBox::from_id_salt("bloom_mip")
+            .selected_text(b.qualidade_mip.to_string())
+            .show_ui(ui, |ui| {
+                for m in [128u32, 256, 512, 1024] {
+                    ui.selectable_value(&mut b.qualidade_mip, m, m.to_string());
+                }
+            });
+    });
+    ui.horizontal(|ui| {
+        ui.label("Escala X / Y");
+        ui.add(
+            egui::DragValue::new(&mut b.escala.0)
+                .speed(0.05)
+                .range(0.1..=4.0),
+        );
+        ui.add(
+            egui::DragValue::new(&mut b.escala.1)
+                .speed(0.05)
+                .range(0.1..=4.0),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("Composição");
+        egui::ComboBox::from_id_salt("bloom_comp")
+            .selected_text(b.composicao.nome())
+            .show_ui(ui, |ui| {
+                for m in ModoComposicaoBloom::TODOS {
+                    ui.selectable_value(&mut b.composicao, m, m.nome());
+                }
+            });
+    });
+    ui.horizontal(|ui| {
+        ui.label("Seleção");
+        egui::ComboBox::from_id_salt("bloom_sel")
+            .selected_text(b.selecao.nome())
+            .show_ui(ui, |ui| {
+                for s in SelecaoDeBloom::TODOS {
+                    ui.selectable_value(&mut b.selecao, s, s.nome());
+                }
+            });
+    });
+    if b.selecao == SelecaoDeBloom::Explicito {
+        ui.weak("Apenas materiais/objetos marcados com Bloom explícito emitem halo.");
+    }
+    ui.checkbox(&mut b.so_na_camera_do_jogo, "Apenas na câmera do jogo");
+    ui.weak("A interface (UI) permanece nítida e sem bloom por padrão.");
+}
+
+fn efeitos_pos_ui(ui: &mut egui::Ui, lista: &mut Vec<EfeitoDePos>, projeto: &Projeto) {
+    let shaders = projeto.todos(Item::Shader);
+    let mut remover = None;
+    let mut subir = None;
+    let mut descer = None;
+    let total = lista.len();
+    for (idx, ef) in lista.iter_mut().enumerate() {
+        ui.push_id(("efeito_pos", idx), |ui| {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut ef.ativo, "");
+                    let atual = (!ef.arquivo.is_empty()).then(|| ef.arquivo.clone());
+                    if let Some(novo) = escolher(ui, "shd_pos", atual, shaders.clone(), false) {
+                        ef.arquivo = novo.unwrap_or_default();
+                    }
+                    if idx > 0 && ui.small_button("↑").on_hover_text("Subir").clicked() {
+                        subir = Some(idx);
+                    }
+                    if idx + 1 < total && ui.small_button("↓").on_hover_text("Descer").clicked() {
+                        descer = Some(idx);
+                    }
+                    if ui.small_button("✕").on_hover_text("Remover").clicked() {
+                        remover = Some(idx);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Etapa");
+                    egui::ComboBox::from_id_salt("etapa_pos")
+                        .selected_text(ef.etapa.nome())
+                        .show_ui(ui, |ui| {
+                            for et in EtapaDePos::TODAS {
+                                ui.selectable_value(&mut ef.etapa, et, et.nome());
+                            }
+                        });
+                });
+                if !ef.arquivo.is_empty() {
+                    super::arquivos::editar_parametros_shader(
+                        ui,
+                        "params_pos",
+                        &ef.arquivo,
+                        &mut ef.parametros_nomeados,
+                        None,
+                        projeto,
+                    );
+                }
+            });
+        });
+    }
+    if let Some(i) = subir {
+        lista.swap(i, i - 1);
+    } else if let Some(i) = descer {
+        lista.swap(i, i + 1);
+    } else if let Some(i) = remover {
+        lista.remove(i);
+    }
+    if ui.small_button("+ Adicionar efeito WGSL").clicked() {
+        lista.push(EfeitoDePos::default());
+    }
+    ui.weak("Use shaders com `fn efeito(e: EntradaPos) -> vec4<f32>`. A UI fica fora dos efeitos.");
+}
+
+fn resolucao_ui(ui: &mut egui::Ui, r: &mut ResolucaoInterna) {
+    let mut tipo = match r.modo {
+        ModoDeResolucao::Nativa => 0u8,
+        ModoDeResolucao::Escala(_) => 1,
+        ModoDeResolucao::Fixa { .. } => 2,
+    };
+    let antes = tipo;
+    ui.horizontal(|ui| {
+        ui.label("Modo");
+        egui::ComboBox::from_id_salt("res_modo")
+            .selected_text(match tipo {
+                0 => "Nativa",
+                1 => "Escala percentual",
+                _ => "Resolução virtual fixa",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut tipo, 0, "Nativa");
+                ui.selectable_value(&mut tipo, 1, "Escala percentual");
+                ui.selectable_value(&mut tipo, 2, "Resolução virtual fixa");
+            });
+    });
+    if tipo != antes {
+        r.modo = match tipo {
+            0 => ModoDeResolucao::Nativa,
+            1 => ModoDeResolucao::Escala(0.5),
+            _ => ModoDeResolucao::Fixa {
+                largura: 640,
+                altura: 360,
+            },
+        };
+    }
+    match &mut r.modo {
+        ModoDeResolucao::Nativa => {}
+        ModoDeResolucao::Escala(f) => {
+            barra(ui, "Escala", f, 0.2..=2.0);
+        }
+        ModoDeResolucao::Fixa { largura, altura } => {
+            ui.horizontal(|ui| {
+                ui.label("Virtual");
+                ui.add(egui::DragValue::new(largura).range(64..=4096));
+                ui.label("×");
+                ui.add(egui::DragValue::new(altura).range(64..=4096));
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (rot, l, a) in [
+                    ("320×240", 320, 240),
+                    ("640×360", 640, 360),
+                    ("960×540", 960, 540),
+                    ("1280×720", 1280, 720),
+                ] {
+                    if ui.small_button(rot).clicked() {
+                        *largura = l;
+                        *altura = a;
+                    }
+                }
+            });
+        }
+    }
+    if r.ativa() {
+        ui.checkbox(&mut r.preservar_proporcao, "Preservar proporção");
+        ui.checkbox(&mut r.escala_inteira, "Escala inteira (pixel perfeito)");
+        ui.horizontal(|ui| {
+            ui.label("Upscaling");
+            egui::ComboBox::from_id_salt("res_filtro")
+                .selected_text(r.filtro.nome())
+                .show_ui(ui, |ui| {
+                    for f in FiltroDeTextura::TODOS {
+                        ui.selectable_value(&mut r.filtro, f, f.nome());
+                    }
+                });
+        });
+        ui.weak("A interface (UI) permanece na resolução nativa da janela.");
+    }
+}
+
 fn qualidade(ui: &mut egui::Ui, q: &mut Qualidade) {
-    egui::ComboBox::from_label("Resolução")
+    ui.horizontal(|ui| {
+        ui.label("Pré-ajuste");
+        if ui.small_button("Retro / Duro").clicked() {
+            *q = Qualidade::retro();
+        }
+        if ui.small_button("Padrão").clicked() {
+            *q = Qualidade::default();
+        }
+        if ui.small_button("Alto").clicked() {
+            *q = Qualidade::alto();
+        }
+    });
+    egui::ComboBox::from_label("Mapa do Sol")
         .selected_text(q.resolucao.to_string())
         .show_ui(ui, |ui| {
             for r in [512, 1024, 2048, 4096, 8192] {
                 ui.selectable_value(&mut q.resolucao, r, r.to_string());
             }
         });
-    ui.checkbox(&mut q.suave, "Bordas suaves");
+    egui::ComboBox::from_label("Mapa pontual/holofote")
+        .selected_text(q.resolucao_pontual.to_string())
+        .show_ui(ui, |ui| {
+            for r in [256, 512, 1024, 2048, 4096] {
+                ui.selectable_value(&mut q.resolucao_pontual, r, r.to_string());
+            }
+        });
+    let mut filtro = q.filtro_efetivo();
+    let antes_filtro = filtro;
+    egui::ComboBox::from_label("Filtragem")
+        .selected_text(filtro.nome())
+        .show_ui(ui, |ui| {
+            for f in FiltroDeSombra::TODOS {
+                ui.selectable_value(&mut filtro, f, f.nome());
+            }
+        });
+    if filtro != antes_filtro {
+        q.filtro = Some(filtro);
+        q.suave = filtro != FiltroDeSombra::Duro;
+    }
+    ui.add(egui::Slider::new(&mut q.cascatas, 1..=4).text("Cascatas do Sol"));
+    barra(ui, "1ª cascata (m)", &mut q.primeira_cascata, 2.0..=100.0);
+    barra(ui, "Sobreposição", &mut q.sobreposicao_cascatas, 0.0..=0.8);
+}
+
+/// Controles reutilizáveis de filtragem, mipmaps e repetição (Material, Modelo e Partículas).
+pub fn editar_amostragem(ui: &mut egui::Ui, id: &str, a: &mut Amostragem) {
+    let mut modo = a.modo;
+    ui.horizontal(|ui| {
+        ui.label("Filtragem");
+        egui::ComboBox::from_id_salt((id, "modo"))
+            .selected_text(modo.nome())
+            .show_ui(ui, |ui| {
+                for m in ModoDeFiltragem::TODOS {
+                    ui.selectable_value(&mut modo, m, m.nome());
+                }
+            });
+    });
+    if modo != a.modo {
+        a.aplicar_modo(modo);
+    }
+    if matches!(
+        a.modo,
+        ModoDeFiltragem::Pixelado | ModoDeFiltragem::Suave | ModoDeFiltragem::Personalizado
+    ) {
+        let rep =
+            |ui: &mut egui::Ui, rotulo: &str, sufixo: &str, valor: &mut RepeticaoDeTextura| {
+                ui.horizontal(|ui| {
+                    ui.label(rotulo);
+                    egui::ComboBox::from_id_salt((id, sufixo))
+                        .selected_text(valor.nome())
+                        .show_ui(ui, |ui| {
+                            for r in RepeticaoDeTextura::TODOS {
+                                ui.selectable_value(valor, r, r.nome());
+                            }
+                        });
+                });
+            };
+        if a.modo == ModoDeFiltragem::Personalizado {
+            let filtro =
+                |ui: &mut egui::Ui, rotulo: &str, sufixo: &str, valor: &mut FiltroDeTextura| {
+                    ui.horizontal(|ui| {
+                        ui.label(rotulo);
+                        egui::ComboBox::from_id_salt((id, sufixo))
+                            .selected_text(valor.nome())
+                            .show_ui(ui, |ui| {
+                                for f in FiltroDeTextura::TODOS {
+                                    ui.selectable_value(valor, f, f.nome());
+                                }
+                            });
+                    });
+                };
+            filtro(ui, "Ampliação (Mag)", "mag", &mut a.ampliacao);
+            filtro(ui, "Redução (Min)", "min", &mut a.reducao);
+            ui.checkbox(&mut a.mipmaps, "Mipmaps");
+            if a.mipmaps {
+                filtro(ui, "Filtro mipmap", "mip", &mut a.filtro_mipmap);
+                ui.horizontal(|ui| {
+                    ui.label("LOD mín / máx");
+                    ui.add(
+                        egui::DragValue::new(&mut a.lod_min)
+                            .speed(0.1)
+                            .range(0.0..=32.0),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut a.lod_max)
+                            .speed(0.1)
+                            .range(a.lod_min..=32.0),
+                    );
+                });
+            }
+            let pode_aniso = a.mipmaps
+                && a.ampliacao == FiltroDeTextura::Linear
+                && a.reducao == FiltroDeTextura::Linear
+                && a.filtro_mipmap == FiltroDeTextura::Linear;
+            ui.horizontal(|ui| {
+                ui.label("Anisotropia");
+                ui.add_enabled_ui(pode_aniso, |ui| {
+                    egui::ComboBox::from_id_salt((id, "aniso"))
+                        .selected_text(format!("{}x", a.anisotropia.clamp(1, 16)))
+                        .show_ui(ui, |ui| {
+                            for n in [1u16, 2, 4, 8, 16] {
+                                ui.selectable_value(&mut a.anisotropia, n, format!("{n}x"));
+                            }
+                        });
+                });
+            });
+            if !pode_aniso && a.anisotropia > 1 {
+                ui.weak("Anisotropia usa 1x quando algum filtro é Nearest ou sem mipmaps.");
+            }
+            rep(ui, "Repetição U", "rep_u", &mut a.repeticao_u);
+            rep(ui, "Repetição V", "rep_v", &mut a.repeticao_v);
+        } else {
+            let mut igual = a.repeticao_u;
+            rep(ui, "Repetição", "rep_uv", &mut igual);
+            if igual != a.repeticao_u {
+                a.repeticao_u = igual;
+                a.repeticao_v = igual;
+            }
+        }
+    }
 }

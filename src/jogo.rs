@@ -394,6 +394,16 @@ struct Controles<'w, 's> {
     mouse: ResMut<'w, MouseAcumulado>,
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<NaCena>>,
+    cameras_apres: Query<
+        'w,
+        's,
+        &'static Camera,
+        (
+            With<crate::visual::resolucao::CameraDeApresentacao>,
+            Without<NaCena>,
+        ),
+    >,
+    resolucao: Option<Res<'w, crate::visual::EstadoResolucaoInterna>>,
     config: Option<Res<'w, ConfigDoProjeto>>,
     opcoes: Option<Res<'w, Opcoes>>,
     tipos: Query<'w, 's, &'static Tipo>,
@@ -405,6 +415,13 @@ struct Controles<'w, 's> {
 impl Controles<'_, '_> {
     /// Canto superior esquerdo da vista do jogo na janela.
     fn canto_da_vista(&self) -> Vec2 {
+        if let Some(res) = self.resolucao.as_deref()
+            && res.ativa
+            && let Some(cam_e) = res.camera_apresentacao
+            && let Ok(cam) = self.cameras_apres.get(cam_e)
+        {
+            return cam.logical_viewport_rect().map_or(Vec2::ZERO, |r| r.min);
+        }
         self.cameras
             .iter()
             .next()
@@ -414,6 +431,13 @@ impl Controles<'_, '_> {
 
     /// Tamanho lógico da viewport da câmera da cena, se disponível.
     fn tamanho_da_vista(&self) -> Option<Vec2> {
+        if let Some(res) = self.resolucao.as_deref()
+            && res.ativa
+            && let Some(cam_e) = res.camera_apresentacao
+            && let Ok(cam) = self.cameras_apres.get(cam_e)
+        {
+            return cam.logical_viewport_size();
+        }
         self.cameras
             .iter()
             .next()
@@ -434,12 +458,18 @@ impl Controles<'_, '_> {
     /// Retrato da câmera da cena para projeções de tela e mira no mouse.
     fn camera_da_vista(&self, mouse: Option<Vec2>) -> Option<CameraDaVista> {
         let (camera, transform) = self.cameras.iter().next()?;
-        let canto = camera.logical_viewport_rect().map_or(Vec2::ZERO, |r| r.min);
+        let canto = self.canto_da_vista();
+        let layout_resolucao = self
+            .resolucao
+            .as_deref()
+            .filter(|r| r.ativa)
+            .and_then(|r| r.layout);
         Some(CameraDaVista {
             camera: camera.clone(),
             transform: *transform,
             canto,
             mouse,
+            layout_resolucao,
         })
     }
 }
@@ -1607,6 +1637,95 @@ pub(crate) struct Extras<'w, 's> {
 
 /// Os controles clicáveis e sprites começam com o valor da cena (ou da opção) no `obj`.
 fn semear(tipo: &Tipo, opcoes: Option<&Opcoes>, estado: &mut DoObjeto) {
+    let semear_cor = |estado: &mut DoObjeto, chave: &str, (r, g, b): (u8, u8, u8)| {
+        estado.variaveis.entry(chave.into()).or_insert_with(|| {
+            rhai::Array::from([
+                Dynamic::from_int(i64::from(r)),
+                Dynamic::from_int(i64::from(g)),
+                Dynamic::from_int(i64::from(b)),
+            ])
+            .into()
+        });
+    };
+    match *tipo {
+        Tipo::Sol { lux, cor, ligada } => {
+            semear_cor(estado, "cor_luz", cor);
+            estado
+                .variaveis
+                .entry("intensidade_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(lux)));
+            estado
+                .variaveis
+                .entry("luz_ligada".into())
+                .or_insert(ligada.into());
+            return;
+        }
+        Tipo::LuzPontual {
+            lumens,
+            alcance,
+            cor,
+            raio,
+            ligada,
+        } => {
+            semear_cor(estado, "cor_luz", cor);
+            estado
+                .variaveis
+                .entry("intensidade_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(lumens)));
+            estado
+                .variaveis
+                .entry("alcance_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(alcance)));
+            estado
+                .variaveis
+                .entry("raio_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(raio)));
+            estado
+                .variaveis
+                .entry("luz_ligada".into())
+                .or_insert(ligada.into());
+            return;
+        }
+        Tipo::Holofote {
+            lumens,
+            alcance,
+            angulo,
+            angulo_interno,
+            cor,
+            raio,
+            ligada,
+        } => {
+            semear_cor(estado, "cor_luz", cor);
+            estado
+                .variaveis
+                .entry("intensidade_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(lumens)));
+            estado
+                .variaveis
+                .entry("alcance_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(alcance)));
+            estado
+                .variaveis
+                .entry("raio_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(raio)));
+            estado
+                .variaveis
+                .entry("angulo_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(angulo)));
+            estado
+                .variaveis
+                .entry("angulo_interno_luz".into())
+                .or_insert(Dynamic::from_float(f64::from(
+                    angulo_interno.unwrap_or(angulo * 0.8),
+                )));
+            estado
+                .variaveis
+                .entry("luz_ligada".into())
+                .or_insert(ligada.into());
+            return;
+        }
+        _ => {}
+    }
     if let Tipo::Sprite {
         espelhar_x,
         espelhar_y,

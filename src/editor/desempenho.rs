@@ -3,12 +3,16 @@
 
 use bevy_egui::egui::{self, Color32, Stroke, pos2, vec2};
 
-use super::tema;
+use super::{
+    diagnostico::{DiagnosticoVisual, ModoDiagnosticoVisual},
+    tema,
+};
 use crate::{console::Console, projeto::Projeto, registro::Desempenho};
 
 pub fn desenhar(
     ui: &mut egui::Ui,
     desempenho: &mut Desempenho,
+    diagnostico: Option<&mut DiagnosticoVisual>,
     projeto: &Projeto,
     console: &mut Console,
 ) {
@@ -40,53 +44,129 @@ pub fn desenhar(
                 Err(e) => console.escrever(format!("Erro ao exportar CSV: {e}")),
             }
         }
+        if let Some(diag) = diagnostico {
+            ui.add_space(8.0);
+            ui.label("Diagnóstico visual:");
+            egui::ComboBox::from_id_salt("modo_diagnostico_visual")
+                .selected_text(diag.modo.nome())
+                .show_ui(ui, |ui| {
+                    for modo in ModoDiagnosticoVisual::TODOS {
+                        ui.selectable_value(&mut diag.modo, modo, modo.nome());
+                    }
+                });
+        }
     });
 
     ui.add_space(4.0);
 
-    // Cartões com as métricas principais.
+    // Cartões com as métricas principais (diferenciando medido, GPU e estimativa).
     ui.horizontal_wrapped(|ui| {
         cartao(
             ui,
-            "FPS",
+            "FPS (média)",
             &format!("{:.0}", desempenho.fps),
             cor_ms(desempenho.media_ms),
         );
         cartao(
             ui,
-            "Quadro",
+            "1% low FPS",
+            &format!("{:.0}", desempenho.fps_1_low),
+            cor_ms(desempenho.p99_ms),
+        );
+        cartao(
+            ui,
+            "Quadro (média)",
             &format!("{:.2} ms", desempenho.media_ms),
             cor_ms(desempenho.media_ms),
         );
         cartao(
             ui,
-            "Pico",
-            &format!("{:.2} ms", desempenho.pior_ms),
-            cor_ms(desempenho.pior_ms),
+            "P95 / P99 / Pico",
+            &format!(
+                "{:.1} / {:.1} / {:.1} ms",
+                desempenho.p95_ms, desempenho.p99_ms, desempenho.pior_ms
+            ),
+            cor_ms(desempenho.p99_ms),
         );
         cartao(
             ui,
-            "Scripts",
+            "GPU [timestamp]",
+            &desempenho
+                .gpu_ms
+                .map_or_else(|| "N/D".into(), |v| format!("{v:.2} ms")),
+            paleta.texto,
+        );
+        if let Some(s) = desempenho.sombras_gpu_ms {
+            cartao(ui, "Sombras [GPU]", &format!("{s:.2} ms"), paleta.texto);
+        }
+        if let Some(p) = desempenho.pos_gpu_ms {
+            cartao(ui, "Pós [GPU]", &format!("{p:.2} ms"), paleta.texto);
+        }
+        cartao(
+            ui,
+            "Scripts [CPU]",
             &format!("{:.2} ms", desempenho.scripts_ms),
             paleta.texto,
         );
         cartao(
             ui,
-            "Obj. / Ent.",
-            &format!("{} / {}", desempenho.objetos, desempenho.entidades),
+            "Visíveis / Culled",
+            &format!(
+                "{} / {}",
+                desempenho.objetos_visiveis, desempenho.objetos_descartados
+            ),
             paleta.texto,
         );
         cartao(
             ui,
-            "Malhas / Mat. / Img.",
+            "Draw calls [est.]",
+            &desempenho.draw_calls_estimados.to_string(),
+            paleta.texto,
+        );
+        cartao(
+            ui,
+            "Triângulos / Vért.",
             &format!(
-                "{} / {} / {}",
-                desempenho.malhas, desempenho.materiais, desempenho.imagens
+                "{} / {}",
+                desempenho.triangulos_visiveis, desempenho.vertices_visiveis
             ),
             paleta.texto,
         );
+        cartao(
+            ui,
+            "Luzes (c/ sombra)",
+            &format!(
+                "{} ({})",
+                desempenho.luzes_ativas, desempenho.luzes_com_sombra
+            ),
+            paleta.texto,
+        );
+        cartao(
+            ui,
+            "Partíc. (emiss.)",
+            &format!(
+                "{} ({})",
+                desempenho.particulas_vivas, desempenho.emissores_ativos
+            ),
+            paleta.texto,
+        );
+        cartao(
+            ui,
+            "Mat. / Shaders / Img.",
+            &format!(
+                "{} / {} / {}",
+                desempenho.materiais, desempenho.materiais_shader, desempenho.imagens
+            ),
+            paleta.texto,
+        );
+        cartao(
+            ui,
+            "Texturas [est.]",
+            &format!("{:.1} MB", desempenho.vram_texturas_estimada_mb),
+            paleta.texto,
+        );
         if let Some(mb) = desempenho.memoria_mb {
-            cartao(ui, "Memória", &format!("{mb} MB"), paleta.texto);
+            cartao(ui, "RAM [CPU]", &format!("{mb} MB"), paleta.texto);
         }
     });
 

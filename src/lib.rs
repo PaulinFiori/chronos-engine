@@ -386,7 +386,11 @@ fn rodar(abertura: Abertura) {
             .init_asset::<StandardMaterial>()
             .init_asset::<bevy::shader::Shader>();
     } else {
-        app.add_plugins(normais(asset_plugin));
+        app.add_plugins((
+            normais(asset_plugin),
+            bevy::render::diagnostic::RenderDiagnosticsPlugin,
+            bevy::pbr::wireframe::WireframePlugin::default(),
+        ));
     }
     app.add_plugins((
         CenaPlugin,

@@ -1,0 +1,9 @@
+(
+    cor: (90, 200, 255),
+    metalico: 0.2,
+    rugosidade: 0.2,
+    cor_emissiva: (110, 220, 255),
+    brilho: 6.0,
+    cor_emissiva_hdr: Some((2.5, 6.5, 11.0)),
+    bloom_explicito: true,
+)

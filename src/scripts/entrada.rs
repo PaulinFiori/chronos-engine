@@ -666,6 +666,8 @@ pub struct CameraDaVista {
     pub canto: Vec2,
     /// Posição do cursor na vista do jogo (em pixels); `None` quando está fora da vista.
     pub mouse: Option<Vec2>,
+    /// Quando a resolução interna está ativa, converte pixels da vista nativa para o buffer interno.
+    pub layout_resolucao: Option<crate::visual::resolucao::RetanguloDeApresentacao>,
 }
 
 impl CameraDaVista {
@@ -674,9 +676,12 @@ impl CameraDaVista {
         if !pos_na_vista.is_finite() {
             return None;
         }
-        self.camera
-            .viewport_to_world(&self.transform, self.canto + pos_na_vista)
-            .ok()
+        let ponto = if let Some(layout) = self.layout_resolucao {
+            crate::visual::resolucao::converter_ponto_para_interno(pos_na_vista, &layout)?
+        } else {
+            self.canto + pos_na_vista
+        };
+        self.camera.viewport_to_world(&self.transform, ponto).ok()
     }
 
     /// Raio saindo da câmera passando pelo cursor do mouse.

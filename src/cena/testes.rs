@@ -231,6 +231,10 @@ fn salvar_como_troca_o_arquivo_e_grava_os_tipos_novos() {
             lumens: 100.0,
             alcance: 5.0,
             angulo: 30.0,
+            angulo_interno: None,
+            cor: (255, 255, 255),
+            raio: 0.0,
+            ligada: true,
         },
         DoPrefab {
             arquivo: "prefabs/foco.ron".into(),
@@ -438,4 +442,86 @@ fn modelo_usa_material_e_shader_do_projeto_recarrega_e_restaura_original() {
     );
 
     std::fs::remove_dir_all(raiz).unwrap();
+}
+
+#[test]
+fn luzes_coloridas_retrocompativeis_e_dinamicas_no_play() {
+    // 1. Formato antigo sem cor/ligada/raio continua abrindo como branco/ligada.
+    let antiga = "(objetos: [
+        (nome: \"Camera\", tipo: Camera),
+        (nome: \"Sol\", tipo: Sol(lux: 10000.0)),
+        (nome: \"Tocha\", tipo: LuzPontual(lumens: 500.0, alcance: 8.0)),
+        (nome: \"Foco\", tipo: Holofote(lumens: 800.0, alcance: 12.0, angulo: 30.0)),
+    ])";
+    let cena = interpretar(antiga).unwrap();
+    assert!(matches!(
+        cena.objetos[1].tipo,
+        Tipo::Sol {
+            cor: (255, 255, 255),
+            ligada: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        cena.objetos[2].tipo,
+        Tipo::LuzPontual {
+            cor: (255, 255, 255),
+            raio: 0.0,
+            ligada: true,
+            ..
+        }
+    ));
+
+    // 2. Atualização in-place durante o Play via variáveis do script (sem recriar componente).
+    let caminho = temporario("luzes-dinamicas");
+    std::fs::write(&caminho, antiga).unwrap();
+    let mut app = app_sem_janela(&caminho);
+    app.init_resource::<crate::jogo::Jogo>()
+        .init_resource::<crate::fisica::Mundo>();
+    app.update();
+    app.update();
+
+    let tocha = app
+        .world_mut()
+        .query_filtered::<(Entity, &Name), With<NaCena>>()
+        .iter(app.world())
+        .find(|(_, n)| n.as_str() == "Tocha")
+        .unwrap()
+        .0;
+
+    app.world_mut().resource_mut::<crate::jogo::Jogo>().modo = crate::jogo::Modo::Jogando;
+    let mut vars = rhai::Map::new();
+    vars.insert(
+        "cor_luz".into(),
+        rhai::Array::from([255i64.into(), 132i64.into(), 45i64.into()]).into(),
+    );
+    vars.insert("intensidade_luz".into(), 850.0_f64.into());
+    vars.insert("alcance_luz".into(), 5.0_f64.into());
+    vars.insert("sombra_luz".into(), false.into());
+    app.world_mut()
+        .resource_mut::<crate::fisica::Mundo>()
+        .estados
+        .entry(tocha)
+        .or_default()
+        .variaveis = vars;
+    app.update();
+
+    let luz = app.world().get::<PointLight>(tocha).unwrap();
+    assert_eq!(luz.intensity, 850.0);
+    assert_eq!(luz.range, 5.0);
+    assert!(!luz.shadow_maps_enabled);
+    let srgb = luz.color.to_srgba();
+    assert!((srgb.red - 1.0).abs() < 0.02);
+    assert!((srgb.green - 132.0 / 255.0).abs() < 0.02);
+    assert!((srgb.blue - 45.0 / 255.0).abs() < 0.02);
+
+    // Ao sair do Play, volta aos valores da cena.
+    app.world_mut().resource_mut::<crate::jogo::Jogo>().modo = crate::jogo::Modo::Editando;
+    app.update();
+    let luz = app.world().get::<PointLight>(tocha).unwrap();
+    assert_eq!(luz.intensity, 500.0);
+    assert_eq!(luz.range, 8.0);
+    assert!(luz.shadow_maps_enabled);
+
+    std::fs::remove_file(caminho).unwrap();
 }
