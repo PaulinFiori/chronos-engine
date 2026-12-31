@@ -128,17 +128,12 @@ impl Rastro {
     }
 
     pub fn cor_em(&self, t: f32) -> Vec4 {
-        let linear = |(r, g, b, a): (u8, u8, u8, u8)| {
-            let c = Color::srgba_u8(r, g, b, a).to_linear();
-            Vec4::new(c.red, c.green, c.blue, c.alpha)
-        };
-        let curva: Vec<(f32, Vec4)> = self
-            .curva_de_cor
-            .iter()
-            .map(|&(p, c)| (p, linear(c)))
-            .collect();
-        super::na_curva(&curva, t, |a, b, f| a.lerp(b, f))
-            .unwrap_or_else(|| linear(self.cor).lerp(linear(self.cor_final), t))
+        if !self.curva_de_cor.is_empty()
+            && let Some(c) = super::cor_na_curva(&self.curva_de_cor, t)
+        {
+            return c;
+        }
+        super::cor_linear_rgba(self.cor).lerp(super::cor_linear_rgba(self.cor_final), t)
     }
 }
 
@@ -251,6 +246,10 @@ pub struct RastrosAtivos(pub HashMap<Entity, EstadoDoRastro>);
 pub(crate) struct MalhaDeRastro {
     dono: Entity,
     malha: Handle<Mesh>,
+    textura_arq: Option<String>,
+    amostragem: Amostragem,
+    versao_mat: u32,
+    textura_cache: Option<Handle<Image>>,
 }
 
 fn achar_descendente_por_nome(
@@ -295,6 +294,17 @@ fn resolver_ponto(
     gt_dono.translation()
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct AssetsRastro<'w> {
+    malhas: Option<ResMut<'w, Assets<Mesh>>>,
+    materiais: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    imagens: Option<ResMut<'w, Assets<Image>>>,
+    texturas: Option<ResMut<'w, Texturas>>,
+    projeto: Option<Res<'w, Projeto>>,
+    versao: Option<Res<'w, crate::cena::VersaoDosMateriais>>,
+    bloom_exp: Option<Res<'w, BloomExplicitoAtivo>>,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn atualizar_e_desenhar_rastros(
     mut commands: Commands,
@@ -308,20 +318,25 @@ pub(crate) fn atualizar_e_desenhar_rastros(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut desenhos: Query<(
         Entity,
-        &MalhaDeRastro,
+        &mut MalhaDeRastro,
         &mut Visibility,
         &MeshMaterial3d<StandardMaterial>,
     )>,
-    malhas: Option<ResMut<Assets<Mesh>>>,
-    materiais: Option<ResMut<Assets<StandardMaterial>>>,
-    imagens: Option<ResMut<Assets<Image>>>,
-    mut texturas: Option<ResMut<Texturas>>,
-    projeto: Option<Res<Projeto>>,
-    bloom_exp: Option<Res<BloomExplicitoAtivo>>,
+    recursos: AssetsRastro,
 ) {
+    let AssetsRastro {
+        malhas,
+        materiais,
+        imagens,
+        mut texturas,
+        projeto,
+        versao,
+        bloom_exp,
+    } = recursos;
     let rodando = jogo.as_deref().is_some_and(Jogo::rodando);
     let pausado = jogo.as_deref().is_some_and(|j| j.pausa_do_jogo);
     let escala = jogo.as_deref().map_or(1.0, |j| j.escala_do_tempo);
+    let versao_mat = versao.as_deref().map_or(0, |v| v.0);
 
     // Fora do Play, limpa os rastros acumulados para não sobrarem na cena editada.
     if !rodando {
@@ -424,7 +439,7 @@ pub(crate) fn atualizar_e_desenhar_rastros(
     };
 
     let mut existentes = Vec::new();
-    for (ent_desenho, mr, mut vis, mat_h) in &mut desenhos {
+    for (ent_desenho, mut mr, mut vis, mat_h) in &mut desenhos {
         let Ok((_, _, visual)) = donos.get(mr.dono) else {
             commands.entity(ent_desenho).despawn();
             continue;
@@ -451,7 +466,16 @@ pub(crate) fn atualizar_e_desenhar_rastros(
         } else {
             AlphaMode::Blend
         };
-        let tex = textura_de(cfg);
+        if mr.versao_mat != versao_mat
+            || mr.textura_arq != cfg.textura
+            || mr.amostragem != cfg.amostragem
+        {
+            mr.versao_mat = versao_mat;
+            mr.textura_arq = cfg.textura.clone();
+            mr.amostragem = cfg.amostragem.clone();
+            mr.textura_cache = textura_de(cfg);
+        }
+        let tex = mr.textura_cache.clone();
         if materiais
             .get(&mat_h.0)
             .is_some_and(|m| m.alpha_mode != modo || m.base_color_texture != tex)
@@ -476,8 +500,9 @@ pub(crate) fn atualizar_e_desenhar_rastros(
             continue;
         };
         let malha_h = malhas.add(nova_malha);
+        let tex_h = textura_de(cfg);
         let mat_h = materiais.add(StandardMaterial {
-            base_color_texture: textura_de(cfg),
+            base_color_texture: tex_h.clone(),
             unlit: true,
             cull_mode: None,
             alpha_mode: if cfg.aditivo {
@@ -491,6 +516,10 @@ pub(crate) fn atualizar_e_desenhar_rastros(
             MalhaDeRastro {
                 dono: ent,
                 malha: malha_h.clone(),
+                textura_arq: cfg.textura.clone(),
+                amostragem: cfg.amostragem.clone(),
+                versao_mat,
+                textura_cache: tex_h,
             },
             Mesh3d(malha_h),
             MeshMaterial3d(mat_h),

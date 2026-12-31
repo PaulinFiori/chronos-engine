@@ -336,7 +336,7 @@ fn a_particula_bate_quica_e_deixa_rastro() {
     let onde = Transform::default();
     emissor.soltar(&p, &onde, 1, None);
     for _ in 0..20 {
-        emissor.avancar(&p, &onde, false, 0.0, 1.0 / 60.0, &chao);
+        emissor.avancar(&p, &onde, false, 0.0, Vec3::ZERO, 1.0 / 60.0, &chao);
     }
     let particula = &emissor.particulas[0];
     assert!((particula.velocidade.y - 3.0).abs() < 1e-4, "{particula:?}");
@@ -354,7 +354,7 @@ fn a_particula_bate_quica_e_deixa_rastro() {
     let mut emissor = Emissor::default();
     emissor.soltar(&fragil, &onde, 1, None);
     for _ in 0..20 {
-        emissor.avancar(&fragil, &onde, false, 0.0, 1.0 / 60.0, &chao);
+        emissor.avancar(&fragil, &onde, false, 0.0, Vec3::ZERO, 1.0 / 60.0, &chao);
     }
     assert!(emissor.particulas.is_empty());
 }

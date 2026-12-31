@@ -77,15 +77,26 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/navegacao.rs` | Área navegável: junta o cenário e atende o `caminho()` |
 | `src/navegacao/grade.rs` | Grade de pisos e busca de caminho, só geometria |
 | `src/navegacao/agente.rs` | `Nav`: agente, obstáculo, salto e área; o andar dos agentes |
-| `src/visual.rs` | `Visual`: céu, luz ambiente, neblina (linear/exp/exp²/atmosférica/altura/volumétrica), bloom avançado, pós-processamento, resolução interna, sombras e rastro; aplica nas câmeras |
+| `src/visual.rs` | `Visual`: céu, luz ambiente, neblina (linear/exp/exp²/atmosférica/altura/volumétrica), bloom avançado, pós-processamento, resolução interna, sombras, rastro, LOD/culling, decals, volumes visuais, sondas, vento/clima, água e luz/efeito 2D; aplica nas câmeras |
+| `src/visual/grafo.rs` | Grafo de shader (`*.grafo.ron`): nós, ligações e geração do `.wgsl`; o painel é `src/editor/grafo_shader.rs` |
+| `src/visual/compressao.rs` | BC1/BC3 das texturas suaves (`comprimir_texturas`) |
+| `src/visual/hlod.rs` | `Visual::hlod`: conjunto parado vira uma malha só ao longe |
+| `src/visual/reflexos.rs` | `Visual::reflexos`: SSR da câmera (materiais em *deferred*) |
 | `src/visual/ceu.rs` | Panorama, degradê ou cor transformados em cubo |
 | `src/visual/texturas.rs` | Imagens dos materiais, modelos e partículas com amostragem configurável (Nearest/Linear/Trilinear/anisotropia/mipmaps/repetição) e cache multi-sampler |
-| `src/visual/shader.rs` | Shaders WGSL do projeto: `fn vertice` (pós-skinning + prepass), `fn superficie`, `fn apos_iluminacao` (HDR), interpolação affine e validação com Naga |
+| `src/visual/shader.rs` | Shaders WGSL do projeto: `fn vertice` (pós-skinning + prepass), `fn superficie`, `fn apos_iluminacao` (HDR), `fn superficie_2d` (2D), interpolação affine, `e.vento` e validação com Naga |
 | `src/visual/shader_params.rs` | Parser `//@param`, empacotamento std140 (16 slots Vec4 + 4 texturas auxiliares) e ponte Rhai (`definir_parametro`/`ler_parametro`) |
-| `src/visual/shader_exemplos.rs` | 13 exemplos funcionais de shaders WGSL da Chronos (PSX HD-Retro, Toon, Bayer, Vertex Snapping, Pós-paleta etc.) |
+| `src/visual/shader_exemplos.rs` | 18 exemplos funcionais de shaders WGSL da Chronos (13 3D/pós + 5 shaders 2D para sprites/tilemaps) |
 | `src/visual/pos_efeitos.rs` | Pós-processamento WGSL ordenável no `Core3d` (Antes/Depois do Tonemapping e Antes da UI) com cor, profundidade e normais |
 | `src/visual/resolucao.rs` | Resolução interna independente da janela e da interface (nativa, escala, fixa, proporção, escala inteira, nearest/linear) |
 | `src/visual/neblina.rs` | Neblina por altura analítica, volumes locais (caixa/esfera com ruído e movimento) e integração opcional com `VolumetricFog`/`FogVolume` |
+| `src/visual/lod.rs` | Sistema de LOD (`ConfigLod`, `ConfigVisibilidade`), `VisibilityRange`, expansão de limites (`Aabb`) e detecção segura de `OcclusionCulling` na GPU |
+| `src/visual/decal.rs` | Decals 3D (`ConfigDecal`, `ForwardDecal`) com albedo/normal/emissivo, prioridade e tempo de vida com fade-out suave |
+| `src/visual/volume.rs` | Volumes espaciais de pós-processamento e atmosfera por área (`VolumeVisual`, caixa/esfera/global) com interpolação *in-place* |
+| `src/visual/sondas.rs` | Light Probes e Reflection Probes (`SondaDeLuz`, `LightProbe`, `ParallaxCorrection`), fallback hemisférico e captura `.hdr` da cena em `assets/sondas/` |
+| `src/visual/clima.rs` | Vento global (`VentoGlobal`/`VentoAtivo`), ciclo dia/noite e presets climáticos (`ClimaDinamico`, `PresetDeClima`) com precipitação ligada à câmera |
+| `src/visual/agua.rs` | Superfícies de água 3D (`ConfigAgua`, estilos Realista/Estilizado/RetroPsx), ondas acopladas ao vento, espuma via `DepthPrepass` e consulta `altura_da_agua(x, z)` |
+| `src/visual/luz_2d.rs` | Iluminação 2D (`Luz2d`: Pontual/Holofote/Ambiente), normal maps, sombras 2D de `MapaDeBlocos`/oclusores e shaders WGSL 2D (`Efeito2d`, `fn superficie_2d`) |
 | `src/terreno.rs` | Terreno: relevo, pincéis, camadas, malha; `desenho.rs` mistura as texturas |
 | `src/vegetacao.rs` | Vegetação: espécies e mudas; `desenho.rs` desenha |
 | `src/sprite.rs` | Sprites 2D (`Tipo::Sprite`): camadas, folha de quadros, animação e variáveis no Play |
@@ -96,8 +107,9 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/luz/assar.rs` | O cálculo na CPU: raios, rebotes e atlas |
 | `src/editor/pincel.rs` | Pincéis do terreno, da vegetação, de prefabs e do mapa de blocos |
 | `src/mcp/escrita/cenario.rs` | `editar_terreno`, `editar_vegetacao`, `editar_mapa`, `calcular_luz` |
-| `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, orientações/billboards, mistura Alfa/Aditivo/Multiplicativo, rotação e desenho |
+| `src/particulas.rs` | `Particulas`: emissão, relógio, prévia, orientações/billboards, mistura Alfa/Aditivo/Multiplicativo, vento global, rotação e desenho |
 | `src/particulas/forma.rs` | Formas de emissão |
+| `src/particulas/gpu.rs` | Simulação e desenho de partículas em GPU (compute shader em `RenderGraphSystems::Begin` + vertex pulling em `ShaderBuffer`, fallback automático CPU) |
 | `src/particulas/rastro.rs` | `Rastro`: rastros contínuos (trails) independentes para objetos e ossos animados |
 | `src/audio.rs` | `Audio` (Fonte de áudio), grupos, mixer, som 3D, transições e os sons do Play |
 | `src/audio/faixa.rs` | A fonte que o Bevy toca: volume por ouvido e repetição |
@@ -223,6 +235,7 @@ repositório também vale como projeto.
 assets/cenas/*.ron        cenas (a inicial é principal.ron)
 assets/materiais/*.ron    cor, texturas, transparência, luz própria, shader
 assets/shaders/*.wgsl     shaders dos materiais (só a função `superficie`)
+assets/shaders/*.grafo.ron grafos de shader; o `.wgsl` de mesmo nome é gerado
 assets/scripts/*.rhai     comportamento dos objetos
 assets/audios/*           sons das Fontes de áudio (`.ogg`, `.wav`, `.mp3`, `.flac`)
 assets/imagens/*          imagens da interface, texturas, sprites e céu (`.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.hdr`)
@@ -233,6 +246,7 @@ assets/terrenos/*.ron     relevo e camadas de um Terreno
 assets/vegetacao/*.ron    espécies e mudas de uma Vegetação
 assets/mapas/*.ron        grade, paleta/folha e blocos de um Mapa de blocos 2D
 assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
+assets/sondas/            panoramas `.hdr` capturados de sondas de luz/reflexo (`SondaDeLuz`)
 assets/modelos/           modelos `.glb`/`.gltf` (`.obj` é convertido para `.glb` ao importar)
 assets/projeto.ron        rede (porta, máximo, taxa, encontro…), nome, cena inicial, modo_2d, icone, orientacao_android, idioma_padrao,
                           limite_de_operacoes, gravidade, janela, mapa de entrada, scripts globais, eventos declarados
@@ -270,6 +284,26 @@ testes/graficos           demonstração PSX HD-Retro completa (G2–G14): textu
                           tocha oscilante, rastro contínuo, neblina por altura e
                           volume local, bloom, pós-processamento WGSL e toggles
                           por tecla 1–6 com HUD independente
+testes/fase2              demonstração gráfica Fase 2 (G17–G21): colunata
+                          instanciada com LOD/visibilidade, material mestre com
+                          instâncias (musgo, ouro, runa), decals 3D (estáticos e
+                          `criar_decal` no Play), volume visual de cripta
+                          (teclas 1/2) e sondas de luz/reflexo; imagens geradas
+                          por `ferramentas/arte_fase2.py`
+testes/ambiente           demonstração G22, G23 e G25: ciclo dia/noite e presets
+                          de clima (teclas 1–6), vento global (`e.vento` em
+                          bandeira WGSL), lago 3D realista + fonte PSX retrô com
+                          espuma e boia flutuando via `altura_da_agua`, e 16 mil
+                          partículas simuladas em GPU
+testes/luz2d              demonstração G24: masmorra 2D pixel-art com luzes 2D
+                          (ambiente, tocha pontual em órbita e holofote ciano),
+                          normal maps em sprites e tilemap, sombras 2D dos
+                          blocos sólidos e shaders WGSL 2D; arte gerada por
+                          `ferramentas/arte_luz2d.py`
+testes/grafo              demonstração G26: material com shader feito em grafo
+testes/mundos             demonstração G27: cem casas num conjunto HLOD, textura
+                          comprimida e limite de envio
+testes/reflexos           demonstração G28: chão polido com SSR na câmera
 testes/particulas         faísca, traçante e brasa (Espaço atira, F faísca, C lenta)
 testes/controle           dois jogadores, cada um com seu controle, e vibração
 testes/eventos            gatilho que abre uma porta, sem nenhum script
@@ -553,6 +587,11 @@ terminar.
   desenhar por mais de 5 s. Vale no editor e no build.
 - `CHRONOS_MEDIR=arquivo.csv` grava a cada 5 s tempo de quadro, objetos,
   entidades, malhas, materiais e memória.
+- `CHRONOS_PERFIL=arquivo.json` grava no `AppExit` um resumo completo de
+  `Desempenho` e dos passes ativos `render/*` do `RenderDiagnosticsPlugin` (sem
+  custo por quadro; útil com `CHRONOS_SCREENSHOT` para auditorias de desempenho).
+- O planejamento e as métricas da Evolução Gráfica Fase 2 (G16–G28) ficam em
+  `EVOLUCAO_GRAFICA_FASE2.md`.
 
 ## Editar durante o Play
 
@@ -795,7 +834,23 @@ terminar.
   em `AntesDoTonemapping`, `DepoisDoTonemapping` ou `AntesDaInterface`, com `cor_da_cena(uv)`,
   `profundidade(uv)` e `normal_da_cena(uv)`. A UI (`ui_pass`) permanece fora por padrão.
 - `shader::conferir` (Naga) valida antes da GPU com número de linha; o editor WGSL traz destaque,
-  numeração de linhas, autocompletar, referência e 13 exemplos originais (`shader_exemplos.rs`).
+  numeração de linhas, autocompletar, referência e 18 exemplos originais (`shader_exemplos.rs`).
+
+### Grafo de shader, HLOD, compressão e reflexos
+
+- O `.wgsl` de um grafo começa com `grafo::CABECALHO`; sem essa linha, nunca é
+  sobrescrito. **Janela > Grafo de shader** edita; `--conferir` e o MCP compilam.
+- `visual.hlod` (distância e folga): só no Play, sem texturas, e deixa de fora
+  quem tem script, física, animação, eventos, LOD ou visibilidade próprios.
+- `comprimir_texturas` e `envio_por_quadro_mb` no `projeto.ron`
+  (Configurações do projeto). `.ktx2` é aceito como imagem e usado como está.
+- Trechos são lidos e têm os modelos pedidos a 1,6 × o raio.
+- `visual.reflexos` (câmera): SSR, desligado por padrão, sem WebGL 2; liga
+  *deferred* e desliga o MSAA. Materiais com shader do projeto não refletem. O
+  SSR do Bevy erra num recorte da janela: na vista do editor a cena passa pela
+  imagem da resolução interna, e a câmera do editor não recebe o efeito.
+- `atualizar_resolucao_interna` precisa rodar antes de `CameraUpdateSystems`,
+  que recorta o `viewport` para caber na imagem.
 
 ## Terreno e vegetação
 
@@ -1221,7 +1276,14 @@ ativar_efeito_pos("shaders/pos_psx.wgsl", true);
 parametro_pos("shaders/pos_psx.wgsl", "niveis_cor", 16.0);
 escala_resolucao(0.5);              // 0.0 ou 1.0 volta para nativa
 resolucao_interna(640, 360);        // 0, 0 volta para nativa
+vento(1.0, 0.3, 4.0);               // direção (dx, dz) e força em m/s (opcional: rajadas, turbulência)
+hora_do_dia(17.5);                  // ajusta a hora do ciclo dia/noite (0..24)
+velocidade_do_dia(2.0);             // horas por minuto real (0 pausa o ciclo)
+clima("chuva");                     // limpo, nublado, nebuloso, chuva, tempestade ou noite (opcional: intensidade 0..1)
+let y = altura_da_agua(x, z);       // altura Y da superfície de água em (x, z), ou () fora da água
 ```
+
+- **Leitura de ambiente em `jogo`**: `jogo.vento.x`, `jogo.vento.z`, `jogo.vento.forca`, `jogo.vento.rajadas`, `jogo.vento.turbulencia`, `jogo.hora` e `jogo.clima`.
 
 - **Parâmetros de shader por objeto**: `obj.definir_parametro("nome", valor)` e `obj.ler_parametro("nome")` alteram e leem parâmetros `//@param` individualmente neste objeto sem afetar outros objetos que compartilham o material; `obj.parametro_1`..`obj.parametro_4` e `obj.cor` continuam funcionando.
 - **Luzes dinâmicas** (Sol, Luz pontual e Holofote): leia e altere em tempo real `obj.cor_luz = [255, 132, 45]`, `obj.intensidade_luz`, `obj.alcance_luz`, `obj.raio_luz`, `obj.angulo_luz`, `obj.angulo_interno_luz`, `obj.sombra_luz` e `obj.luz_ligada` sem recriar componentes.
@@ -1316,6 +1378,8 @@ depois(2.0, "explodir");            // chama fn explodir(obj) após 2 s
 a_cada(0.5, "atirar");              // repete a cada 0.5 s
 cancelar("atirar");                 // cancela timer pelo nome da função
 let nome = criar("prefabs/bala.ron", obj.x, obj.y, obj.z);
+let d = criar_decal("imagens/marca.png", x, y, z, 1.5, 10.0);          // decal no chão (escala, vida s; 0 = permanente)
+let d2 = criar_decal("imagens/marca.png", x, y, z, rx, ry, rz, 1.5, 8.0); // com rotação em graus
 destruir(nome);                     // ou obj.destruir = true
 print("vida " + obj.vida);          // escreve no Console do editor
 ```

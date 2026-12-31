@@ -207,6 +207,18 @@ fn criar_imagem_alvo(tamanho: UVec2, filtro: FiltroDeTextura) -> Image {
     img
 }
 
+fn viewport_igual(a: &Option<Viewport>, b: &Option<Viewport>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(va), Some(vb)) => {
+            va.physical_position == vb.physical_position
+                && va.physical_size == vb.physical_size
+                && va.depth == vb.depth
+        }
+        _ => false,
+    }
+}
+
 /// Atualiza o `RenderTarget::Image` da câmera da cena e a câmera de apresentação
 /// em resolução nativa quando `Visual::resolucao_interna` está ativa.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -237,7 +249,11 @@ pub fn atualizar_resolucao_interna(
         return;
     };
     let cfg = visual.and_then(|v| v.resolucao_interna).unwrap_or_default();
-    if !cfg.ativa() {
+    // O SSR do Bevy erra num recorte da janela (a vista do editor): aí a cena
+    // também passa pela imagem à parte, mesmo na resolução nativa.
+    let no_recorte = (camera.viewport.is_some() || estado.viewport_tela.is_some())
+        && visual.is_some_and(super::reflexos::ligado);
+    if !cfg.ativa() && !no_recorte {
         if estado.ativa {
             *target = RenderTarget::default();
             if let Some(vp) = estado.viewport_tela.take() {
@@ -289,7 +305,9 @@ pub fn atualizar_resolucao_interna(
     if !matches!(&*target, RenderTarget::Image(i) if i.handle == img_handle) {
         *target = RenderTarget::Image(img_handle.clone().into());
     }
-    camera.viewport = None;
+    if camera.viewport.is_some() {
+        camera.viewport = None;
+    }
     let cena_ativa = camera.is_active;
 
     // Cria câmera 2D de apresentação + sprite em camada isolada na primeira ativação.
@@ -327,8 +345,12 @@ pub fn atualizar_resolucao_interna(
         if let Some(c) = estado.camera_apresentacao
             && let Ok((mut cam, _)) = cam_apres.get_mut(c)
         {
-            cam.is_active = cena_ativa;
-            cam.viewport = viewport_tela;
+            if cam.is_active != cena_ativa {
+                cam.is_active = cena_ativa;
+            }
+            if !viewport_igual(&cam.viewport, &viewport_tela) {
+                cam.viewport = viewport_tela;
+            }
         }
         if let Some(q) = estado.quad
             && let Ok((mut sprite, mut tr)) = quads.get_mut(q)
@@ -336,12 +358,20 @@ pub fn atualizar_resolucao_interna(
             if sprite.image != img_handle {
                 sprite.image = img_handle;
             }
-            sprite.custom_size = Some(layout.destino_tam);
-            tr.translation = Vec3::ZERO;
+            if sprite.custom_size != Some(layout.destino_tam) {
+                sprite.custom_size = Some(layout.destino_tam);
+            }
+            if tr.translation != Vec3::ZERO {
+                tr.translation = Vec3::ZERO;
+            }
         }
     }
-    estado.ativa = true;
-    estado.layout = Some(layout);
+    if !estado.ativa {
+        estado.ativa = true;
+    }
+    if estado.layout != Some(layout) {
+        estado.layout = Some(layout);
+    }
 }
 
 #[cfg(test)]

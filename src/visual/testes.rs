@@ -165,3 +165,57 @@ fn o_visual_da_camera_vai_para_todas_as_cameras_e_sai_delas() {
         assert!(app.world().get::<DistanceFog>(camera).is_none());
     }
 }
+
+#[test]
+fn analisa_uso_de_tempo_em_shaders_e_congela_ibl_gerado() {
+    let estatico = "fn superficie(e: Entrada, s: Superficie) -> Superficie {
+    // e.tempo em comentario nao conta
+    return s;
+}";
+    let animado = "fn superficie(e: Entrada, s: Superficie) -> Superficie {
+    var out = s;
+    out.cor.r = sin(e.tempo);
+    return out;
+}";
+    assert!(!shader::analisar(estatico).unwrap().usa_tempo);
+    assert!(shader::analisar(animado).unwrap().usa_tempo);
+
+    // Verifica que `congelar_ambiente_gerado` só remove `GeneratedEnvironmentMapLight`
+    // após `EnvironmentMapLight` existir e os quadros de filtragem GPU concluírem.
+    let filtro = FiltroAmbienteGpu::default();
+    let mut app = App::new();
+    app.insert_resource(filtro.clone())
+        .add_systems(Update, congelar_ambiente_gerado);
+    let cam = app
+        .world_mut()
+        .spawn(GeneratedEnvironmentMapLight {
+            environment_map: Handle::default(),
+            intensity: 100.0,
+            rotation: Quat::IDENTITY,
+            affects_lightmapped_mesh_diffuse: false,
+        })
+        .id();
+    filtro
+        .quadros_prontos
+        .store(QUADROS_FILTRO_IBL, Ordering::Release);
+    app.update();
+    // Ainda sem `EnvironmentMapLight`: não deve remover.
+    assert!(
+        app.world()
+            .get::<GeneratedEnvironmentMapLight>(cam)
+            .is_some()
+    );
+    app.world_mut()
+        .entity_mut(cam)
+        .insert(EnvironmentMapLight::default());
+    filtro
+        .quadros_prontos
+        .store(QUADROS_FILTRO_IBL, Ordering::Release);
+    app.update();
+    assert!(
+        app.world()
+            .get::<GeneratedEnvironmentMapLight>(cam)
+            .is_none()
+    );
+    assert!(app.world().get::<EnvironmentMapLight>(cam).is_some());
+}

@@ -1,0 +1,9 @@
+(
+    nome: "Chronos — Demonstração Gráfica Fase 2 (G17–G21)",
+    cena_inicial: "cenas/principal.ron",
+    gravidade: 9.81,
+    largura: 1280,
+    altura: 720,
+    tela_cheia: false,
+    versao_do_editor: "0.13.0",
+)

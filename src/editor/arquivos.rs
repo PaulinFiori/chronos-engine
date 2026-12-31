@@ -29,6 +29,8 @@ pub struct Painel {
     /// Janela de nome aberta: onde criar, o quê, e o texto digitado.
     criando: Option<(PathBuf, Item, String)>,
     excluindo: Option<PathBuf>,
+    /// Pedido pendente de criar instância de material a partir do menu de contexto.
+    criar_instancia_de: Option<PathBuf>,
     /// O projeto usa Plastic SCM: os arquivos podem ser travados.
     pub travas: bool,
     /// Script mostrado no inspetor: caminho, data da última mudança e texto.
@@ -163,6 +165,7 @@ fn menu_criar(ui: &mut egui::Ui, painel: &mut Painel, pasta: &Path) {
         Item::Material,
         Item::Script,
         Item::Shader,
+        Item::Grafo,
     ] {
         if ui.button(item.nome()).clicked() {
             painel.criando = Some((pasta.to_path_buf(), item, String::new()));
@@ -236,7 +239,7 @@ fn interagir(
         *pedido = Some(Pedido::Selecionar);
     }
     if resposta.double_clicked() {
-        if item == Some(Item::Cena) && caminho != arquivo.caminho {
+        if item == Some(Item::Grafo) || (item == Some(Item::Cena) && caminho != arquivo.caminho) {
             *pedido = Some(Pedido::Abrir(caminho.to_path_buf()));
         }
         if item == Some(Item::Script) {
@@ -254,8 +257,12 @@ fn interagir(
         if item == Some(Item::Pasta) {
             ui.menu_button("Criar", |ui| menu_criar(ui, painel, caminho));
         }
-        if item == Some(Item::Cena) && ui.button("Abrir").clicked() {
+        if matches!(item, Some(Item::Cena | Item::Grafo)) && ui.button("Abrir").clicked() {
             *pedido = Some(Pedido::Abrir(caminho.to_path_buf()));
+            ui.close();
+        }
+        if item == Some(Item::Material) && ui.button("Criar instância de material").clicked() {
+            painel.criar_instancia_de = Some(caminho.to_path_buf());
             ui.close();
         }
         if item == Some(Item::Script) {
@@ -463,6 +470,25 @@ pub fn janelas(
         }
     }
 
+    if let Some(mestre) = painel.criar_instancia_de.take() {
+        let rel = projeto.relativo(&mestre);
+        match Material::criar_instancia(&projeto.raiz, &rel) {
+            Ok(novo) => {
+                console.escrever(format!(
+                    "Instância de material criada: {}",
+                    projeto.relativo(&novo)
+                ));
+                painel.selecionado = Some(novo.clone());
+                criado = Some(novo);
+                versao.0 += 1;
+            }
+            Err(erro) => {
+                console.escrever(format!("Erro: {erro}"));
+                mostrar_console = true;
+            }
+        }
+    }
+
     if let Some(caminho) = painel.excluindo.take() {
         // A cena aberta (ou a pasta onde ela está) não pode sumir.
         let em_uso = arquivo.caminho.starts_with(&caminho);
@@ -661,144 +687,349 @@ fn editar_um_parametro(
     }
 }
 
-fn editar_material(ui: &mut egui::Ui, m: &mut Material, projeto: &Projeto) {
+fn editar_material(
+    ui: &mut egui::Ui,
+    m: &mut Material,
+    mestre: Option<&Material>,
+    campos_sobrescritos: &mut std::collections::BTreeSet<String>,
+    params_sobrescritos: &mut std::collections::BTreeSet<String>,
+    projeto: &Projeto,
+) {
+    let eh_instancia = mestre.is_some();
+    let mostrar_campo =
+        |ui: &mut egui::Ui,
+         campo: &str,
+         m: &mut Material,
+         campos: &mut std::collections::BTreeSet<String>,
+         corpo: &mut dyn FnMut(&mut egui::Ui, &mut Material)| {
+            if !eh_instancia {
+                corpo(ui, m);
+                return;
+            }
+            let sobrescrito = campos.contains(campo);
+            ui.horizontal(|ui| {
+                let cor_ind = if sobrescrito {
+                    tema::paleta().destaque
+                } else {
+                    tema::paleta().fraco
+                };
+                ui.colored_label(cor_ind, if sobrescrito { "●" } else { "○" })
+                    .on_hover_text(if sobrescrito {
+                        "Sobrescrito nesta instância"
+                    } else {
+                        "Herdado do material mestre"
+                    });
+                ui.vertical(|ui| {
+                    corpo(ui, m);
+                });
+                if sobrescrito
+                    && let Some(ms) = mestre
+                    && ui
+                        .small_button("↺")
+                        .on_hover_text("Restaurar do mestre")
+                        .clicked()
+                {
+                    crate::projeto::restaurar_campo_do_mestre(m, ms, campo, campos);
+                }
+            });
+        };
+
     let imagens = projeto.todos(Item::Imagem);
-    cor(ui, "Cor", &mut m.cor);
-    mapa(ui, "Textura", &mut m.textura, &imagens);
-    barra(ui, "Metálico", &mut m.metalico, 0.0..=1.0);
-    barra(ui, "Rugosidade", &mut m.rugosidade, 0.05..=1.0);
-    barra(ui, "Refletância", &mut m.refletancia, 0.0..=1.0);
-    cor(ui, "Cor especular", &mut m.cor_especular);
+    mostrar_campo(ui, "cor", m, campos_sobrescritos, &mut |ui, m| {
+        cor(ui, "Cor", &mut m.cor);
+    });
+    mostrar_campo(ui, "textura", m, campos_sobrescritos, &mut |ui, m| {
+        mapa(ui, "Textura", &mut m.textura, &imagens);
+    });
+    mostrar_campo(ui, "metalico", m, campos_sobrescritos, &mut |ui, m| {
+        barra(ui, "Metálico", &mut m.metalico, 0.0..=1.0);
+    });
+    mostrar_campo(ui, "rugosidade", m, campos_sobrescritos, &mut |ui, m| {
+        barra(ui, "Rugosidade", &mut m.rugosidade, 0.05..=1.0);
+    });
+    mostrar_campo(ui, "refletancia", m, campos_sobrescritos, &mut |ui, m| {
+        barra(ui, "Refletância", &mut m.refletancia, 0.0..=1.0);
+    });
+    mostrar_campo(ui, "cor_especular", m, campos_sobrescritos, &mut |ui, m| {
+        cor(ui, "Cor especular", &mut m.cor_especular);
+    });
     ui.collapsing("Relevo e outros mapas", |ui| {
-        mapa(ui, "Normal", &mut m.normal, &imagens);
+        mostrar_campo(ui, "normal", m, campos_sobrescritos, &mut |ui, m| {
+            mapa(ui, "Normal", &mut m.normal, &imagens);
+        });
         if !m.normal.is_empty() {
-            barra(
+            mostrar_campo(
                 ui,
-                "Intensidade normal",
-                &mut m.intensidade_normal,
-                0.0..=4.0,
+                "intensidade_normal",
+                m,
+                campos_sobrescritos,
+                &mut |ui, m| {
+                    barra(
+                        ui,
+                        "Intensidade normal",
+                        &mut m.intensidade_normal,
+                        0.0..=4.0,
+                    );
+                },
             );
-            ui.checkbox(&mut m.inverter_normal_y, "Inverter Y do normal (DirectX)");
-        }
-        mapa(ui, "Metal/rugosidade", &mut m.textura_de_metal, &imagens);
-        mapa(ui, "Oclusão", &mut m.oclusao, &imagens);
-        if !m.oclusao.is_empty() {
-            barra(
+            mostrar_campo(
                 ui,
-                "Força da oclusão",
-                &mut m.intensidade_oclusao,
-                0.0..=2.0,
+                "inverter_normal_y",
+                m,
+                campos_sobrescritos,
+                &mut |ui, m| {
+                    ui.checkbox(&mut m.inverter_normal_y, "Inverter Y do normal (DirectX)");
+                },
+            );
+        }
+        mostrar_campo(
+            ui,
+            "textura_de_metal",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                mapa(ui, "Metal/rugosidade", &mut m.textura_de_metal, &imagens);
+            },
+        );
+        mostrar_campo(ui, "oclusao", m, campos_sobrescritos, &mut |ui, m| {
+            mapa(ui, "Oclusão", &mut m.oclusao, &imagens);
+        });
+        if !m.oclusao.is_empty() {
+            mostrar_campo(
+                ui,
+                "intensidade_oclusao",
+                m,
+                campos_sobrescritos,
+                &mut |ui, m| {
+                    barra(
+                        ui,
+                        "Força da oclusão",
+                        &mut m.intensidade_oclusao,
+                        0.0..=2.0,
+                    );
+                },
             );
         }
         ui.weak("Com o mapa de metal/rugosidade, os números acima o multiplicam.");
     });
     ui.collapsing("Luz própria (Emissão HDR)", |ui| {
-        let mut hdr = m.cor_emissiva_hdr.is_some();
-        if ui.checkbox(&mut hdr, "Cor HDR direta (linear)").changed() {
-            m.cor_emissiva_hdr = hdr.then(|| {
-                let c = bevy::prelude::Color::srgb_u8(
-                    m.cor_emissiva.0,
-                    m.cor_emissiva.1,
-                    m.cor_emissiva.2,
-                )
-                .to_linear();
-                (c.red * m.brilho, c.green * m.brilho, c.blue * m.brilho)
-            });
-        }
-        if let Some((r, g, b)) = &mut m.cor_emissiva_hdr {
-            ui.horizontal(|ui| {
-                ui.label("RGB HDR");
-                ui.add(egui::DragValue::new(r).speed(0.1).range(0.0..=200.0));
-                ui.add(egui::DragValue::new(g).speed(0.1).range(0.0..=200.0));
-                ui.add(egui::DragValue::new(b).speed(0.1).range(0.0..=200.0));
-            });
-        } else {
-            cor(ui, "Cor", &mut m.cor_emissiva);
-            barra(ui, "Brilho", &mut m.brilho, 0.0..=20.0);
-        }
-        barra(
+        mostrar_campo(
             ui,
-            "Peso da exposição",
-            &mut m.peso_exposicao_emissiva,
-            0.0..=1.0,
+            "cor_emissiva_hdr",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                let mut hdr = m.cor_emissiva_hdr.is_some();
+                if ui.checkbox(&mut hdr, "Cor HDR direta (linear)").changed() {
+                    m.cor_emissiva_hdr = hdr.then(|| {
+                        let c = bevy::prelude::Color::srgb_u8(
+                            m.cor_emissiva.0,
+                            m.cor_emissiva.1,
+                            m.cor_emissiva.2,
+                        )
+                        .to_linear();
+                        (c.red * m.brilho, c.green * m.brilho, c.blue * m.brilho)
+                    });
+                }
+                if let Some((r, g, b)) = &mut m.cor_emissiva_hdr {
+                    ui.horizontal(|ui| {
+                        ui.label("RGB HDR");
+                        ui.add(egui::DragValue::new(r).speed(0.1).range(0.0..=200.0));
+                        ui.add(egui::DragValue::new(g).speed(0.1).range(0.0..=200.0));
+                        ui.add(egui::DragValue::new(b).speed(0.1).range(0.0..=200.0));
+                    });
+                }
+            },
         );
-        mapa(ui, "Textura", &mut m.textura_emissiva, &imagens);
+        if m.cor_emissiva_hdr.is_none() {
+            mostrar_campo(ui, "cor_emissiva", m, campos_sobrescritos, &mut |ui, m| {
+                cor(ui, "Cor", &mut m.cor_emissiva);
+            });
+            mostrar_campo(ui, "brilho", m, campos_sobrescritos, &mut |ui, m| {
+                barra(ui, "Brilho", &mut m.brilho, 0.0..=20.0);
+            });
+        }
+        mostrar_campo(
+            ui,
+            "peso_exposicao_emissiva",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                barra(
+                    ui,
+                    "Peso da exposição",
+                    &mut m.peso_exposicao_emissiva,
+                    0.0..=1.0,
+                );
+            },
+        );
+        mostrar_campo(
+            ui,
+            "textura_emissiva",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                mapa(ui, "Textura", &mut m.textura_emissiva, &imagens);
+            },
+        );
     });
     ui.collapsing("UV, faces e transparência", |ui| {
-        for (rotulo, par) in [
-            ("Repetir", &mut m.repeticao),
-            ("Deslocar", &mut m.deslocamento),
-        ] {
+        mostrar_campo(ui, "repeticao", m, campos_sobrescritos, &mut |ui, m| {
             ui.horizontal(|ui| {
-                ui.label(rotulo);
-                ui.add(egui::DragValue::new(&mut par.0).speed(0.05));
-                ui.add(egui::DragValue::new(&mut par.1).speed(0.05));
+                ui.label("Repetir");
+                ui.add(egui::DragValue::new(&mut m.repeticao.0).speed(0.05));
+                ui.add(egui::DragValue::new(&mut m.repeticao.1).speed(0.05));
             });
-        }
-        barra(ui, "Rotação UV (°)", &mut m.rotacao_uv, -360.0..=360.0);
-        ui.horizontal(|ui| {
-            ui.label("Canal UV");
-            egui::ComboBox::from_id_salt("mat_canal_uv")
-                .selected_text(m.canal_uv.nome())
-                .show_ui(ui, |ui| {
-                    for c in CanalUv::TODOS {
-                        ui.selectable_value(&mut m.canal_uv, c, c.nome());
-                    }
-                });
         });
-        barra(ui, "Affine (PSX)", &mut m.intensidade_affine, 0.0..=1.0);
-        ui.horizontal(|ui| {
-            ui.label("Transparência");
-            egui::ComboBox::from_id_salt("mat_transp")
-                .selected_text(m.modo_transparencia.nome())
-                .show_ui(ui, |ui| {
-                    for t in ModoDeTransparencia::TODOS {
-                        ui.selectable_value(&mut m.modo_transparencia, t, t.nome());
-                    }
-                });
+        mostrar_campo(ui, "deslocamento", m, campos_sobrescritos, &mut |ui, m| {
+            ui.horizontal(|ui| {
+                ui.label("Deslocar");
+                ui.add(egui::DragValue::new(&mut m.deslocamento.0).speed(0.05));
+                ui.add(egui::DragValue::new(&mut m.deslocamento.1).speed(0.05));
+            });
         });
-        barra(ui, "Opacidade", &mut m.opacidade, 0.0..=1.0);
-        barra(ui, "Recorte (Alpha clip)", &mut m.recorte, 0.0..=1.0);
-        ui.horizontal(|ui| {
-            ui.label("Faces visíveis");
-            let mut faces = if m.faces != FacesVisiveis::Frente {
-                m.faces
-            } else if m.dupla_face {
-                FacesVisiveis::Ambas
-            } else {
-                FacesVisiveis::Frente
-            };
-            let antes = faces;
-            egui::ComboBox::from_id_salt("mat_faces")
-                .selected_text(faces.nome())
-                .show_ui(ui, |ui| {
-                    for f in FacesVisiveis::TODAS {
-                        ui.selectable_value(&mut faces, f, f.nome());
-                    }
-                });
-            if faces != antes {
-                m.faces = faces;
-                m.dupla_face = faces == FacesVisiveis::Ambas;
-            }
+        mostrar_campo(ui, "rotacao_uv", m, campos_sobrescritos, &mut |ui, m| {
+            barra(ui, "Rotação UV (°)", &mut m.rotacao_uv, -360.0..=360.0);
         });
-        ui.horizontal(|ui| {
-            ui.label("Depth bias");
-            ui.add(egui::DragValue::new(&mut m.vies_profundidade).speed(0.01));
+        mostrar_campo(ui, "canal_uv", m, campos_sobrescritos, &mut |ui, m| {
+            ui.horizontal(|ui| {
+                ui.label("Canal UV");
+                egui::ComboBox::from_id_salt("mat_canal_uv")
+                    .selected_text(m.canal_uv.nome())
+                    .show_ui(ui, |ui| {
+                        for c in CanalUv::TODOS {
+                            ui.selectable_value(&mut m.canal_uv, c, c.nome());
+                        }
+                    });
+            });
         });
-        ui.checkbox(&mut m.sem_luz, "Sem luz (cor pura)");
-        ui.checkbox(&mut m.receber_neblina, "Receber neblina");
-        ui.checkbox(&mut m.projetar_sombras, "Projetar sombras");
-        ui.checkbox(&mut m.receber_sombras, "Receber sombras");
-        ui.checkbox(&mut m.bloom_explicito, "Bloom explícito");
-        barra(
+        mostrar_campo(
             ui,
-            "Margem culling (m)",
-            &mut m.expansao_culling,
-            0.0..=20.0,
+            "intensidade_affine",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                barra(ui, "Affine (PSX)", &mut m.intensidade_affine, 0.0..=1.0);
+            },
+        );
+        mostrar_campo(
+            ui,
+            "modo_transparencia",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                ui.horizontal(|ui| {
+                    ui.label("Transparência");
+                    egui::ComboBox::from_id_salt("mat_transp")
+                        .selected_text(m.modo_transparencia.nome())
+                        .show_ui(ui, |ui| {
+                            for t in ModoDeTransparencia::TODOS {
+                                ui.selectable_value(&mut m.modo_transparencia, t, t.nome());
+                            }
+                        });
+                });
+            },
+        );
+        mostrar_campo(ui, "opacidade", m, campos_sobrescritos, &mut |ui, m| {
+            barra(ui, "Opacidade", &mut m.opacidade, 0.0..=1.0);
+        });
+        mostrar_campo(ui, "recorte", m, campos_sobrescritos, &mut |ui, m| {
+            barra(ui, "Recorte (Alpha clip)", &mut m.recorte, 0.0..=1.0);
+        });
+        mostrar_campo(ui, "faces", m, campos_sobrescritos, &mut |ui, m| {
+            ui.horizontal(|ui| {
+                ui.label("Faces visíveis");
+                let mut faces = if m.faces != FacesVisiveis::Frente {
+                    m.faces
+                } else if m.dupla_face {
+                    FacesVisiveis::Ambas
+                } else {
+                    FacesVisiveis::Frente
+                };
+                let antes = faces;
+                egui::ComboBox::from_id_salt("mat_faces")
+                    .selected_text(faces.nome())
+                    .show_ui(ui, |ui| {
+                        for f in FacesVisiveis::TODAS {
+                            ui.selectable_value(&mut faces, f, f.nome());
+                        }
+                    });
+                if faces != antes {
+                    m.faces = faces;
+                    m.dupla_face = faces == FacesVisiveis::Ambas;
+                }
+            });
+        });
+        mostrar_campo(
+            ui,
+            "vies_profundidade",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                ui.horizontal(|ui| {
+                    ui.label("Depth bias");
+                    ui.add(egui::DragValue::new(&mut m.vies_profundidade).speed(0.01));
+                });
+            },
+        );
+        mostrar_campo(ui, "sem_luz", m, campos_sobrescritos, &mut |ui, m| {
+            ui.checkbox(&mut m.sem_luz, "Sem luz (cor pura)");
+        });
+        mostrar_campo(
+            ui,
+            "receber_neblina",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                ui.checkbox(&mut m.receber_neblina, "Receber neblina");
+            },
+        );
+        mostrar_campo(
+            ui,
+            "projetar_sombras",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                ui.checkbox(&mut m.projetar_sombras, "Projetar sombras");
+            },
+        );
+        mostrar_campo(
+            ui,
+            "receber_sombras",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                ui.checkbox(&mut m.receber_sombras, "Receber sombras");
+            },
+        );
+        mostrar_campo(
+            ui,
+            "bloom_explicito",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                ui.checkbox(&mut m.bloom_explicito, "Bloom explícito");
+            },
+        );
+        mostrar_campo(
+            ui,
+            "expansao_culling",
+            m,
+            campos_sobrescritos,
+            &mut |ui, m| {
+                barra(
+                    ui,
+                    "Margem culling (m)",
+                    &mut m.expansao_culling,
+                    0.0..=20.0,
+                );
+            },
         );
     });
     ui.collapsing("Filtragem e amostragem", |ui| {
-        super::inspetor_visual::editar_amostragem(ui, "mat_amostragem", &mut m.amostragem);
+        mostrar_campo(ui, "amostragem", m, campos_sobrescritos, &mut |ui, m| {
+            super::inspetor_visual::editar_amostragem(ui, "mat_amostragem", &mut m.amostragem);
+        });
         ui.collapsing("Sobrescrever por textura", |ui| {
             for (chave, rotulo) in [
                 ("textura", "Textura base"),
@@ -824,29 +1055,61 @@ fn editar_material(ui: &mut egui::Ui, m: &mut Material, projeto: &Projeto) {
             }
         });
     });
-    ui.horizontal(|ui| {
-        ui.label("Shader");
-        let atual = (!m.shader.is_empty()).then(|| m.shader.clone());
-        let opcoes = projeto.todos(Item::Shader);
-        if let Some(novo) = escolher(ui, "shader", atual, opcoes, false) {
-            m.shader = novo.unwrap_or_default();
-        }
+    mostrar_campo(ui, "shader", m, campos_sobrescritos, &mut |ui, m| {
+        ui.horizontal(|ui| {
+            ui.label("Shader");
+            let atual = (!m.shader.is_empty()).then(|| m.shader.clone());
+            let opcoes = projeto.todos(Item::Shader);
+            if let Some(novo) = escolher(ui, "shader", atual, opcoes, false) {
+                m.shader = novo.unwrap_or_default();
+            }
+        });
     });
     if !m.shader.is_empty() {
-        editar_parametros_shader(
-            ui,
-            "mat_param",
-            &m.shader,
-            &mut m.parametros_nomeados,
-            None,
-            projeto,
-        );
-        ui.collapsing("Parâmetros legados (1 a 4)", |ui| {
-            ui.horizontal(|ui| {
-                let (a, b, c, d) = &mut m.parametros;
-                for v in [a, b, c, d] {
-                    ui.add(egui::DragValue::new(v).speed(0.02));
+        if let Some(ms) = mestre {
+            // Para instâncias, edita apenas o mapa de sobrescritas de parâmetros sobre a base do mestre.
+            let mut mapa_overrides: BTreeMap<String, ValorDeParametro> = params_sobrescritos
+                .iter()
+                .filter_map(|k| m.parametros_nomeados.get(k).map(|v| (k.clone(), v.clone())))
+                .collect();
+            let antes_ov = mapa_overrides.clone();
+            editar_parametros_shader(
+                ui,
+                "mat_param",
+                &m.shader,
+                &mut mapa_overrides,
+                Some(&ms.parametros_nomeados),
+                projeto,
+            );
+            if mapa_overrides != antes_ov {
+                *params_sobrescritos = mapa_overrides.keys().cloned().collect();
+                let mut combinado = ms.parametros_nomeados.clone();
+                combinado.extend(mapa_overrides);
+                m.parametros_nomeados = combinado;
+                if params_sobrescritos.is_empty() {
+                    campos_sobrescritos.remove("parametros_nomeados");
+                } else {
+                    campos_sobrescritos.insert("parametros_nomeados".into());
                 }
+            }
+        } else {
+            editar_parametros_shader(
+                ui,
+                "mat_param",
+                &m.shader,
+                &mut m.parametros_nomeados,
+                None,
+                projeto,
+            );
+        }
+        ui.collapsing("Parâmetros legados (1 a 4)", |ui| {
+            mostrar_campo(ui, "parametros", m, campos_sobrescritos, &mut |ui, m| {
+                ui.horizontal(|ui| {
+                    let (a, b, c, d) = &mut m.parametros;
+                    for v in [a, b, c, d] {
+                        ui.add(egui::DragValue::new(v).speed(0.02));
+                    }
+                });
             });
         });
     }
@@ -867,17 +1130,108 @@ pub fn inspecionar(
     ui.strong(projeto.relativo(&caminho));
     match Item::de(&caminho) {
         Some(Item::Material) => {
-            let mut material = Material::ler(&caminho).ok()?;
-            let antes = material.clone();
-            ui.weak("Material");
-            previa_material::widget(ui, previa_mat, material.clone());
+            let relativo = projeto.relativo(&caminho);
+            let mut inst = Material::ler_instancia(&projeto.raiz, &relativo).ok()?;
+            let antes_mat = inst.efetivo.clone();
+            let antes_campos = inst.campos_sobrescritos.clone();
+            let antes_params = inst.parametros_sobrescritos.clone();
+            let mut criou_instancia = None;
+            ui.horizontal(|ui| {
+                ui.weak(if inst.efetivo.pai.is_some() {
+                    "Instância de material"
+                } else {
+                    "Material"
+                });
+                if ui
+                    .small_button("+ Criar instância")
+                    .on_hover_text("Cria um novo material herdando deste arquivo")
+                    .clicked()
+                {
+                    match Material::criar_instancia(&projeto.raiz, &relativo) {
+                        Ok(novo) => {
+                            versao.0 += 1;
+                            console
+                                .escrever(format!("Instância criada: {}", projeto.relativo(&novo)));
+                            criou_instancia = Some(novo);
+                        }
+                        Err(erro) => console.escrever(format!("Erro: {erro}")),
+                    }
+                }
+            });
+            if let Some(novo) = criou_instancia {
+                painel.selecionado = Some(novo);
+                return pedido;
+            }
+            previa_material::widget(ui, previa_mat, inst.efetivo.clone());
+            ui.separator();
+            // Seleção de material mestre (herança).
+            let mut trocou_pai = false;
+            ui.horizontal(|ui| {
+                ui.label("Mestre");
+                let opcoes: Vec<String> = projeto
+                    .todos(Item::Material)
+                    .into_iter()
+                    .filter(|m| m != &relativo)
+                    .collect();
+                if let Some(novo_pai) =
+                    escolher(ui, "mat_pai", inst.efetivo.pai.clone(), opcoes, false)
+                {
+                    inst.efetivo.pai = novo_pai;
+                    trocou_pai = true;
+                }
+            });
+            if let Some(ref erro) = inst.erro_heranca {
+                ui.colored_label(tema::paleta().perigo, format!("Herança: {erro}"));
+            } else if let Some(ref mestre) = inst.mestre {
+                ui.horizontal(|ui| {
+                    let qtd = inst.campos_sobrescritos.len();
+                    ui.weak(format!(
+                        "{qtd} campo(s) sobrescrito(s) · ○ herdado · ● sobrescrito"
+                    ));
+                    if qtd > 0 && ui.small_button("Restaurar tudo").clicked() {
+                        let pai = inst.efetivo.pai.clone();
+                        inst.efetivo = mestre.clone();
+                        inst.efetivo.pai = pai;
+                        inst.campos_sobrescritos.clear();
+                        inst.parametros_sobrescritos.clear();
+                    }
+                });
+            }
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
-                editar_material(ui, &mut material, projeto);
+                editar_material(
+                    ui,
+                    &mut inst.efetivo,
+                    inst.mestre.as_ref(),
+                    &mut inst.campos_sobrescritos,
+                    &mut inst.parametros_sobrescritos,
+                    projeto,
+                );
                 ui.weak("Salvo na hora. Escolha este material no inspetor de um objeto.");
             });
-            if material != antes {
-                match material.gravar(&caminho) {
+            let mudou = trocou_pai
+                || inst.efetivo != antes_mat
+                || inst.campos_sobrescritos != antes_campos
+                || inst.parametros_sobrescritos != antes_params;
+            if mudou {
+                if inst.efetivo.pai.is_some() && !trocou_pai {
+                    crate::projeto::registrar_campos_alterados(
+                        &antes_mat,
+                        &inst.efetivo,
+                        &mut inst.campos_sobrescritos,
+                        &mut inst.parametros_sobrescritos,
+                    );
+                }
+                let salvar = if inst.efetivo.pai.is_some() {
+                    inst.efetivo.gravar_instancia(
+                        &caminho,
+                        &inst.campos_sobrescritos,
+                        &inst.parametros_sobrescritos,
+                    )
+                } else {
+                    inst.efetivo.gravar(&caminho)
+                };
+                match salvar {
                     Ok(()) => versao.0 += 1,
                     Err(erro) => console.escrever(format!("Erro: {erro}")),
                 }
@@ -937,7 +1291,7 @@ pub fn inspecionar(
                 if ui.button("Salvar").clicked() {
                     salvar_agora = true;
                 }
-                ui.menu_button("Exemplos (13)", |ui| {
+                ui.menu_button(format!("Exemplos ({})", shader::EXEMPLOS.len()), |ui| {
                     for (nome, codigo) in shader::EXEMPLOS {
                         if ui.button(nome).clicked() {
                             *texto = codigo.to_string();
@@ -1030,6 +1384,12 @@ pub fn inspecionar(
                     }
                     Err(erro) => console.escrever(format!("Erro: {erro}")),
                 }
+            }
+        }
+        Some(Item::Grafo) => {
+            ui.weak("Grafo de shader. Os materiais usam o .wgsl de mesmo nome.");
+            if ui.button("Abrir o grafo").clicked() {
+                pedido = Some(Pedido::Abrir(caminho.clone()));
             }
         }
         Some(Item::Script) => {

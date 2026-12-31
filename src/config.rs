@@ -68,6 +68,12 @@ pub struct ConfigDoProjeto {
     /// Brilho em volta do que é muito claro (bloom), de 0 (desligado) a 1.
     #[serde(skip_serializing_if = "sem_brilho")]
     pub brilho_ao_redor: f32,
+    /// Comprime as texturas suaves (BC1/BC3) onde a placa aceita.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub comprimir_texturas: bool,
+    /// Megabytes de malhas e texturas mandados à placa por quadro (0 = sem limite).
+    #[serde(skip_serializing_if = "zero")]
+    pub envio_por_quadro_mb: u32,
     /// As medidas do inimigo na área navegável.
     #[serde(skip_serializing_if = "e_a_navegacao_padrao")]
     pub navegacao: ConfigDaNavegacao,
@@ -130,6 +136,10 @@ fn e_o_mixer_padrao(v: &Volumes) -> bool {
     *v == Volumes::default()
 }
 
+fn zero(v: &u32) -> bool {
+    *v == 0
+}
+
 fn sem_brilho(v: &f32) -> bool {
     *v <= 0.0
 }
@@ -158,6 +168,8 @@ impl Default for ConfigDoProjeto {
             acoes: acoes_iniciais(),
             zona_morta: ZONA_MORTA,
             brilho_ao_redor: 0.0,
+            comprimir_texturas: false,
+            envio_por_quadro_mb: 0,
             colisores_de_modelos: BTreeMap::new(),
             navegacao: ConfigDaNavegacao::default(),
             scripts_globais: Vec::new(),

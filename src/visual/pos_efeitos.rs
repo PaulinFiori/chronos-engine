@@ -464,12 +464,20 @@ fn preparar_pos(
     mut pipelines: ResMut<SpecializedRenderPipelines<PipelinePosChronos>>,
     pipeline_base: Res<PipelinePosChronos>,
     mut buffers: ResMut<BuffersPos>,
-    views: Query<(Entity, &ExtractedView, &ViewTarget, &PilhaDePos)>,
+    views: Query<(
+        Entity,
+        &ExtractedView,
+        &ViewTarget,
+        &PilhaDePos,
+        Has<PreparadosPos>,
+    )>,
 ) {
     buffers.0.clear();
-    for (entidade, view, target, pilha) in &views {
+    for (entidade, view, target, pilha, tem_prep) in &views {
         if pilha.efeitos.is_empty() {
-            commands.entity(entidade).remove::<PreparadosPos>();
+            if tem_prep {
+                commands.entity(entidade).remove::<PreparadosPos>();
+            }
             continue;
         }
         let formato = target.main_texture_format();
@@ -501,7 +509,9 @@ fn preparar_pos(
         }
         commands.entity(entidade).insert(PreparadosPos { itens });
     }
-    buffers.0.write_buffer(&device, &queue);
+    if !buffers.0.is_empty() {
+        buffers.0.write_buffer(&device, &queue);
+    }
 }
 
 fn rodar_etapa(

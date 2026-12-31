@@ -1,0 +1,11 @@
+// Um chão polido reflete o que está na tela. Desligue os reflexos na câmera
+// (Inspetor) para comparar.
+(objetos: [
+    (nome: "Camera", posicao: (0.0, 2.6, 7.0), rotacao: (-16.0, 0.0, 0.0), tipo: Camera,
+     visual: Some((reflexos: Some((ligado: true))))),
+    (nome: "Sol", rotacao: (-40.0, 25.0, 0.0), tipo: Sol(lux: 7000.0)),
+    (nome: "Chao", tipo: Plano(tamanho: 14.0, cor: (60, 65, 75)), material: Some("materiais/espelho.ron")),
+    (nome: "Vermelha", posicao: (-2.0, 1.0, -0.5), tipo: Caixa(tamanho: (1.0, 2.0, 1.0), cor: (220, 60, 50))),
+    (nome: "Amarela", posicao: (0.3, 0.8, 0.0), tipo: Esfera(raio: 0.8, cor: (240, 200, 50))),
+    (nome: "Azul", posicao: (2.3, 0.7, -0.8), tipo: Caixa(tamanho: (1.4, 1.4, 1.4), cor: (60, 130, 230))),
+])

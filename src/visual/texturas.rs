@@ -6,12 +6,17 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::SystemTime};
 
 use bevy::{
     asset::{AssetId, RenderAssetUsages},
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    image::{
+        CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
+        ImageSamplerDescriptor, ImageType,
+    },
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
+
+use super::compressao;
 
 /// Opção simplificada de filtragem exibida no Inspetor.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -371,6 +376,8 @@ pub struct Texturas {
     carregadas: HashMap<(String, bool, ChaveDeAmostragem), (Option<SystemTime>, Handle<Image>)>,
     /// Variantes de imagens embutidas (GLB/GLTF) com outro sampler/mipmaps.
     variantes: HashMap<(AssetId<Image>, ChaveDeAmostragem), Handle<Image>>,
+    /// O projeto pediu e a placa aceita BC (ver `ajustar_compressao`).
+    comprimir: bool,
 }
 
 impl Texturas {
@@ -633,9 +640,21 @@ impl Texturas {
             return Some(imagem.clone());
         }
         let antes = antes.map(|(_, i)| i.clone());
-        match self.decodificar(raiz, arquivo) {
-            Ok((quando, decodificada)) => {
-                let nova = construir_imagem(&decodificada, e_cor, chave_amostragem);
+        let lida = if arquivo.to_ascii_lowercase().ends_with(".ktx2") {
+            ler_ktx2(&caminho, e_cor, chave_amostragem).map(|i| (quando, i))
+        } else {
+            self.decodificar(raiz, arquivo).map(|(quando, d)| {
+                let imagem = construir_imagem(&d, e_cor, chave_amostragem);
+                // Só as suaves de cor: arte pixelada e normal map perderiam demais.
+                if self.comprimir && e_cor && chave_amostragem.mipmaps {
+                    (quando, comprimir_imagem(imagem))
+                } else {
+                    (quando, imagem)
+                }
+            })
+        };
+        match lida {
+            Ok((quando, nova)) => {
                 // No mesmo `Handle`, para quem já usa ver a imagem nova.
                 let handle = match antes {
                     Some(h) if imagens.insert(h.id(), nova.clone()).is_ok() => h,
@@ -683,6 +702,64 @@ fn construir_imagem(decodificada: &Decodificada, e_cor: bool, chave: ChaveDeAmos
     imagem.data = Some(dados);
     imagem.sampler = ImageSampler::Descriptor(chave.descriptor());
     imagem
+}
+
+/// Um `.ktx2` pronto, como foi feito: a engine não converte.
+fn ler_ktx2(caminho: &Path, e_cor: bool, chave: ChaveDeAmostragem) -> Result<Image, String> {
+    let bytes = crate::arquivos::ler_bytes(caminho).map_err(|e| e.to_string())?;
+    Image::from_buffer(
+        &bytes,
+        ImageType::Extension("ktx2"),
+        CompressedImageFormats::all(),
+        e_cor,
+        ImageSampler::Descriptor(chave.descriptor()),
+        RenderAssetUsages::default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Troca os pontos RGBA8 por blocos BC1 (ou BC3, com transparência).
+fn comprimir_imagem(mut imagem: Image) -> Image {
+    let tamanho = imagem.texture_descriptor.size;
+    if !compressao::serve(tamanho.width, tamanho.height) {
+        return imagem;
+    }
+    let Some(rgba) = imagem.data.as_deref() else {
+        return imagem;
+    };
+    let (dados, com_alfa) = compressao::comprimir(
+        rgba,
+        tamanho.width,
+        tamanho.height,
+        imagem.texture_descriptor.mip_level_count,
+    );
+    imagem.texture_descriptor.format = if com_alfa {
+        TextureFormat::Bc3RgbaUnormSrgb
+    } else {
+        TextureFormat::Bc1RgbaUnormSrgb
+    };
+    imagem.data = Some(dados);
+    imagem
+}
+
+/// Liga a compressão conforme o projeto e a placa; mudando, relê as imagens.
+pub fn ajustar_compressao(
+    config: Option<Res<crate::config::ConfigDoProjeto>>,
+    placa: Option<Res<bevy::render::renderer::RenderDevice>>,
+    mut texturas: ResMut<Texturas>,
+) {
+    let quer = config.is_some_and(|c| c.comprimir_texturas)
+        && placa.is_some_and(|p| {
+            p.features()
+                .contains(bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC)
+        });
+    if texturas.comprimir != quer {
+        texturas.comprimir = quer;
+        // Fica o mesmo `Handle`: só a data é esquecida para reler.
+        for (quando, _) in texturas.carregadas.values_mut() {
+            *quando = None;
+        }
+    }
 }
 
 fn gerar_mipmaps_rgba8(largura: u32, altura: u32, base_rgba: &[u8]) -> (Vec<u8>, u32) {
@@ -736,6 +813,60 @@ fn reamostrar_imagem(mut imagem: Image, chave: ChaveDeAmostragem) -> Image {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn ktx2_e_lido_como_foi_feito() {
+        // Um KTX2 RGBA8 sRGB de 2x2, sem supercompressão.
+        let mut b = vec![
+            0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, b'\r', b'\n', 0x1A, b'\n',
+        ];
+        for v in [43u32, 1, 2, 2, 0, 0, 1, 1, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        // O descritor de formato vazio (só o tamanho); sem chaves nem dados globais.
+        for v in [104u32, 4, 0, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&[0; 16]);
+        for v in [108u64, 16, 16] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&[255; 16]);
+        let caminho = std::env::temp_dir().join(format!("chronos-{}.ktx2", std::process::id()));
+        std::fs::write(&caminho, b).unwrap();
+        let imagem = ler_ktx2(&caminho, true, Amostragem::padrao().chave()).unwrap();
+        std::fs::remove_file(&caminho).unwrap();
+        assert_eq!(imagem.width(), 2);
+        assert_eq!(
+            imagem.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+    }
+
+    #[test]
+    fn comprimir_so_o_que_o_bc_aceita() {
+        let imagem = |lado: u32| {
+            let d = Decodificada {
+                largura: lado,
+                altura: lado,
+                rgba: [200, 100, 50, 255].repeat((lado * lado) as usize),
+            };
+            construir_imagem(&d, true, Amostragem::padrao().chave())
+        };
+        let boa = comprimir_imagem(imagem(16));
+        assert_eq!(
+            boa.texture_descriptor.format,
+            TextureFormat::Bc1RgbaUnormSrgb
+        );
+        // 16, 8, 4, 2 e 1: 16 + 4 + 1 + 1 + 1 blocos.
+        assert_eq!(boa.data.unwrap().len(), 23 * 8);
+        let impar = comprimir_imagem(imagem(10));
+        assert_eq!(
+            impar.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+    }
 
     #[test]
     fn nearest_trava_anisotropia_em_um_para_webgpu() {

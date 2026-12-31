@@ -356,6 +356,25 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                     tambem("material de rastro", mat);
                 }
             }
+            if let Some(lod) = obj.visual.as_ref().and_then(|v| v.lod.as_ref()) {
+                for nivel in &lod.niveis {
+                    if !nivel.ocultar && !nivel.modelo.is_empty() {
+                        tambem("modelo de LOD", &nivel.modelo);
+                    }
+                }
+            }
+            if let Some(decal) = obj.visual.as_ref().and_then(|v| v.decal.as_ref()) {
+                tambem("textura de decal", &decal.textura);
+                tambem("normal de decal", &decal.normal);
+                tambem("emissivo de decal", &decal.emissivo);
+            }
+            if let Some(sonda) = obj.visual.as_ref().and_then(|v| v.sonda.as_ref()) {
+                tambem("cubemap de sonda", &sonda.cubemap);
+            }
+            if let Some(ef2d) = obj.visual.as_ref().and_then(|v| v.efeito_2d.as_ref()) {
+                tambem("shader 2D", &ef2d.shader);
+                tambem("normal map 2D", &ef2d.normal_map);
+            }
             if let Some(Fundo::Imagem(imagem)) = obj
                 .visual
                 .iter()
@@ -440,12 +459,19 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
         }
     }
 
-    // 4. Materiais
+    // 4. Materiais (incluindo herança de mestres e detecção de ciclos)
     for caminho in listar_com_extensao(&raiz.join("materiais"), "ron") {
         rel.materiais += 1;
         let nome = projeto.relativo(&caminho);
-        match Material::ler(&caminho) {
+        match Material::ler_resolvido(&raiz, &nome) {
             Ok(mat) => {
+                if let Some(ref pai) = mat.pai
+                    && !pai.is_empty()
+                    && !raiz.join(pai).is_file()
+                {
+                    rel.erros
+                        .push(format!("{nome}: material mestre não encontrado: {pai}"));
+                }
                 if !mat.shader.is_empty() && !raiz.join(&mat.shader).is_file() {
                     rel.erros
                         .push(format!("{nome}: shader não encontrado: {}", mat.shader));
@@ -528,6 +554,21 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                 }
             }
             Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+        }
+    }
+
+    // Grafos de shader: cada um precisa gerar o seu `.wgsl`.
+    for caminho in listar_com_extensao(&raiz.join("shaders"), "ron") {
+        let nome = projeto.relativo(&caminho);
+        if !nome.ends_with(crate::visual::grafo::SUFIXO) {
+            continue;
+        }
+        let conferido = fs::read_to_string(&caminho)
+            .map_err(|e| e.to_string())
+            .and_then(|t| crate::visual::grafo::Grafo::interpretar(&t))
+            .and_then(|g| g.compilar());
+        if let Err(erro) = conferido {
+            rel.erros.push(format!("{nome}: {erro}"));
         }
     }
 

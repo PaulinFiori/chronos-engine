@@ -158,6 +158,7 @@ struct Registro {
     inicio: Instant,
     pulso: Arc<Pulso>,
     medir: Option<PathBuf>,
+    perfil: Option<PathBuf>,
 }
 
 /// Quantos quadros o gráfico do painel Desempenho guarda.
@@ -170,6 +171,8 @@ pub const AMOSTRAS_DO_GRAFICO: usize = 180;
 #[derive(Resource, Debug, Clone, Default)]
 pub struct Desempenho {
     pub historico: VecDeque<f32>,
+    /// Buffer reaproveitado para ordenar percentis sem alocar `Vec` por quadro.
+    scratch_ord: Vec<f32>,
     pub ultimo_ms: f32,
     pub media_ms: f32,
     pub pior_ms: f32,
@@ -210,6 +213,8 @@ pub struct Desempenho {
     pub luzes_com_sombra: usize,
     pub emissores_ativos: usize,
     pub particulas_vivas: usize,
+    pub particulas_cpu: usize,
+    pub particulas_gpu: usize,
     pub efeitos_pos_ativos: usize,
     pub memoria_mb: Option<u64>,
     pub pausado: bool,
@@ -233,6 +238,8 @@ pub struct MetricasGraficasQuadro {
     pub luzes_com_sombra: usize,
     pub emissores_ativos: usize,
     pub particulas_vivas: usize,
+    pub particulas_cpu: usize,
+    pub particulas_gpu: usize,
     pub efeitos_pos_ativos: usize,
 }
 
@@ -280,10 +287,11 @@ impl Desempenho {
         let soma: f32 = self.historico.iter().sum();
         self.media_ms = soma / self.historico.len().max(1) as f32;
         self.pior_ms = self.pior_ms.max(ms);
-        let mut ord: Vec<f32> = self.historico.iter().copied().collect();
-        ord.sort_by(f32::total_cmp);
-        self.p95_ms = percentil(&ord, 0.95);
-        self.p99_ms = percentil(&ord, 0.99);
+        self.scratch_ord.clear();
+        self.scratch_ord.extend(self.historico.iter().copied());
+        self.scratch_ord.sort_by(f32::total_cmp);
+        self.p95_ms = percentil(&self.scratch_ord, 0.95);
+        self.p99_ms = percentil(&self.scratch_ord, 0.99);
         self.fps_1_low = if self.p99_ms > 0.01 {
             1000.0 / self.p99_ms
         } else {
@@ -315,6 +323,8 @@ impl Desempenho {
         self.luzes_com_sombra = graficas.luzes_com_sombra;
         self.emissores_ativos = graficas.emissores_ativos;
         self.particulas_vivas = graficas.particulas_vivas;
+        self.particulas_cpu = graficas.particulas_cpu;
+        self.particulas_gpu = graficas.particulas_gpu;
         self.efeitos_pos_ativos = graficas.efeitos_pos_ativos;
     }
 
@@ -351,6 +361,7 @@ impl Plugin for RegistroPlugin {
             let pulso = Arc::new(Pulso::default());
             vigiar_paradas(inicio, pulso.clone());
             let medir = std::env::var_os("CHRONOS_MEDIR").map(PathBuf::from);
+            let perfil = std::env::var_os("CHRONOS_PERFIL").map(PathBuf::from);
             if let Some(caminho) = &medir {
                 let _ = fs::write(
                     caminho,
@@ -362,6 +373,7 @@ impl Plugin for RegistroPlugin {
                     inicio,
                     pulso,
                     medir,
+                    perfil,
                 })
                 .add_systems(First, pulsar)
                 .add_systems(Last, (medir_o_quadro, anotar_a_saida));
@@ -459,17 +471,22 @@ struct ColetaGrafica<'w, 's> {
     luzes_ponto: Query<'w, 's, &'static PointLight>,
     luzes_holofote: Query<'w, 's, &'static SpotLight>,
     emissores: Option<Res<'w, crate::particulas::Emissores>>,
+    particulas_gpu: Option<Res<'w, crate::particulas::ContagemParticulasGpu>>,
     pilhas_pos: Query<'w, 's, &'static crate::visual::PilhaDePos>,
 }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+const JANELA_DIAGNOSTICO_ATIVO: Duration = Duration::from_secs(1);
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn coletar_metricas_graficas(
     coleta: &ColetaGrafica,
     malhas: Option<&Assets<Mesh>>,
-    imagens: Option<&Assets<Image>>,
+    vram_texturas_mb: f32,
 ) -> MetricasGraficasQuadro {
     let mut g = MetricasGraficasQuadro {
         materiais_shader: coleta.materiais_shader.as_deref().map_or(0, Assets::len),
+        vram_texturas_estimada_mb: vram_texturas_mb,
         ..default()
     };
     if let Some(store) = coleta.diagnosticos.as_deref() {
@@ -483,6 +500,13 @@ fn coletar_metricas_graficas(
         let mut tem_cpu = false;
         for d in store.iter() {
             let p = d.path().as_str();
+            // Ignora passes one-shot antigos que não executaram no último segundo.
+            let Some(m) = d.measurement() else {
+                continue;
+            };
+            if m.time.elapsed() > JANELA_DIAGNOSTICO_ATIVO {
+                continue;
+            }
             let Some(v) = d.smoothed() else {
                 continue;
             };
@@ -536,13 +560,6 @@ fn coletar_metricas_graficas(
             g.objetos_descartados += 1;
         }
     }
-    if let Some(imgs) = imagens {
-        let bytes: usize = imgs
-            .iter()
-            .map(|(_, img)| img.data.as_ref().map_or(0, Vec::len))
-            .sum();
-        g.vram_texturas_estimada_mb = bytes as f32 / (1024.0 * 1024.0);
-    }
     for l in &coleta.luzes_sol {
         if l.illuminance > 0.0 {
             g.luzes_ativas += 1;
@@ -572,7 +589,7 @@ fn coletar_metricas_graficas(
             let mut contar = |e: &crate::particulas::Emissor| {
                 if !e.particulas.is_empty() {
                     g.emissores_ativos += 1;
-                    g.particulas_vivas += e.particulas.len();
+                    g.particulas_cpu += e.particulas.len();
                 }
             };
             contar(em);
@@ -581,6 +598,11 @@ fn coletar_metricas_graficas(
             }
         }
     }
+    if let Some(gpu) = coleta.particulas_gpu.as_deref() {
+        g.emissores_ativos += gpu.emissores;
+        g.particulas_gpu += gpu.ativas;
+    }
+    g.particulas_vivas = g.particulas_cpu + g.particulas_gpu;
     g.efeitos_pos_ativos = coleta
         .pilhas_pos
         .iter()
@@ -604,6 +626,7 @@ fn medir_o_quadro(
     coleta: ColetaGrafica,
     mut desempenho: ResMut<Desempenho>,
     mut medida: Local<Medida>,
+    mut vram_cache: Local<(bool, f32)>,
 ) {
     let durou = tempo.delta();
     let modo = match jogo.modo {
@@ -616,13 +639,23 @@ fn medir_o_quadro(
     let n_malhas = malhas.as_deref().map_or(0, Assets::len);
     let n_mat = materiais.as_deref().map_or(0, Assets::len);
     let n_img = imagens.as_deref().map_or(0, Assets::len);
+    // Só recalcula a estimativa de VRAM de texturas quando `Assets<Image>` mudar.
+    if let Some(imgs) = imagens.as_ref()
+        && (!vram_cache.0 || imgs.is_changed())
+    {
+        let bytes: usize = imgs
+            .iter()
+            .map(|(_, img)| img.data.as_ref().map_or(0, Vec::len))
+            .sum();
+        *vram_cache = (true, bytes as f32 / (1024.0 * 1024.0));
+    }
     // Lê `/proc/self/status` a cada 15 quadros para não gastar IO à toa.
     let mem = if medida.quadros.is_multiple_of(15) {
         memoria_mb()
     } else {
         desempenho.memoria_mb
     };
-    let graficas = coletar_metricas_graficas(&coleta, malhas.as_deref(), imagens.as_deref());
+    let graficas = coletar_metricas_graficas(&coleta, malhas.as_deref(), vram_cache.1);
     desempenho.registrar_quadro(AmostraDoQuadro {
         ms: durou.as_secs_f32() * 1000.0,
         objetos: n_obj,
@@ -674,9 +707,84 @@ fn medir_o_quadro(
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-fn anotar_a_saida(mut saidas: MessageReader<AppExit>) {
+fn anotar_a_saida(
+    mut saidas: MessageReader<AppExit>,
+    registro: Res<Registro>,
+    desempenho: Res<Desempenho>,
+    diagnosticos: Option<Res<DiagnosticsStore>>,
+) {
     for saida in saidas.read() {
         anotar(format_args!("fechando ({saida:?})"));
+        if let Some(caminho) = &registro.perfil {
+            gravar_perfil(caminho, &desempenho, diagnosticos.as_deref());
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn gravar_perfil(caminho: &Path, d: &Desempenho, store: Option<&DiagnosticsStore>) {
+    let mut passes = serde_json::Map::new();
+    if let Some(store) = store {
+        let mut entradas: Vec<(&str, f64)> = store
+            .iter()
+            .filter_map(|diag| {
+                let p = diag.path().as_str();
+                if p.starts_with("render/")
+                    && diag
+                        .measurement()
+                        .is_some_and(|m| m.time.elapsed() <= JANELA_DIAGNOSTICO_ATIVO)
+                {
+                    diag.smoothed().map(|v| (p, v))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        entradas.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in entradas {
+            passes.insert(k.to_string(), serde_json::json!(v));
+        }
+    }
+    let json = serde_json::json!({
+        "fps": d.fps,
+        "fps_1_low": d.fps_1_low,
+        "ultimo_ms": d.ultimo_ms,
+        "media_ms": d.media_ms,
+        "p95_ms": d.p95_ms,
+        "p99_ms": d.p99_ms,
+        "pior_ms": d.pior_ms,
+        "scripts_ms": d.scripts_ms,
+        "render_cpu_ms": d.render_cpu_ms,
+        "gpu_ms": d.gpu_ms,
+        "sombras_gpu_ms": d.sombras_gpu_ms,
+        "pos_gpu_ms": d.pos_gpu_ms,
+        "objetos": d.objetos,
+        "entidades": d.entidades,
+        "malhas": d.malhas,
+        "materiais": d.materiais,
+        "materiais_shader": d.materiais_shader,
+        "imagens": d.imagens,
+        "draw_calls_estimados": d.draw_calls_estimados,
+        "objetos_visiveis": d.objetos_visiveis,
+        "objetos_descartados": d.objetos_descartados,
+        "triangulos_visiveis": d.triangulos_visiveis,
+        "vertices_visiveis": d.vertices_visiveis,
+        "vram_texturas_estimada_mb": d.vram_texturas_estimada_mb,
+        "memoria_mb": d.memoria_mb,
+        "luzes_ativas": d.luzes_ativas,
+        "luzes_com_sombra": d.luzes_com_sombra,
+        "emissores_ativos": d.emissores_ativos,
+        "particulas_vivas": d.particulas_vivas,
+        "particulas_cpu": d.particulas_cpu,
+        "particulas_gpu": d.particulas_gpu,
+        "efeitos_pos_ativos": d.efeitos_pos_ativos,
+        "passes_render": passes,
+    });
+    if let Some(pasta) = caminho.parent() {
+        let _ = fs::create_dir_all(pasta);
+    }
+    if let Ok(texto) = serde_json::to_string_pretty(&json) {
+        let _ = fs::write(caminho, texto);
     }
 }
 

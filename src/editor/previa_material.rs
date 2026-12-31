@@ -233,13 +233,22 @@ pub fn atualizar(
 ) {
     let pedido = previa.pedido.take();
     let ativo = pedido.is_some();
+    let cor_fundo = ClearColorConfig::Custom(if previa.fundo_claro {
+        Color::srgb_u8(215, 220, 228)
+    } else {
+        Color::srgb_u8(28, 32, 40)
+    });
     for mut cam in &mut cameras {
-        cam.is_active = ativo;
-        cam.clear_color = ClearColorConfig::Custom(if previa.fundo_claro {
-            Color::srgb_u8(215, 220, 228)
-        } else {
-            Color::srgb_u8(28, 32, 40)
-        });
+        if cam.is_active != ativo {
+            cam.is_active = ativo;
+        }
+        let mudou_cor = !matches!(
+            (cam.clear_color, cor_fundo),
+            (ClearColorConfig::Custom(a), ClearColorConfig::Custom(b)) if a == b
+        );
+        if mudou_cor {
+            cam.clear_color = cor_fundo;
+        }
     }
     let Some(dados) = pedido else {
         return;
@@ -314,6 +323,7 @@ pub fn atualizar(
                         LADO_PREVIA as f32,
                         LADO_PREVIA as f32,
                     ),
+                    vento: Vec4::ZERO,
                     slots,
                 },
                 textura: tex_principal,

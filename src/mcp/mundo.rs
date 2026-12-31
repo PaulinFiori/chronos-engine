@@ -584,6 +584,8 @@ fn metricas_graficas(world: &mut World) -> Value {
             "luzes_com_sombra": d.luzes_com_sombra,
             "emissores_ativos": d.emissores_ativos,
             "particulas_vivas": d.particulas_vivas,
+            "particulas_cpu": d.particulas_cpu,
+            "particulas_gpu": d.particulas_gpu,
             "efeitos_pos_ativos": d.efeitos_pos_ativos,
         },
         "origem": {

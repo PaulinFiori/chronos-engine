@@ -130,6 +130,7 @@ const TIPOS_MATERIAL: &str = "struct EntradaVertice {
     mundo_de_local: mat4x4<f32>,
     clip_de_mundo: mat4x4<f32>,
     camera_de_mundo: mat4x4<f32>,
+    vento: vec4<f32>,
 }
 struct Vertice {
     posicao_mundo: vec3<f32>,
@@ -152,6 +153,7 @@ struct Entrada {
     camera: vec3<f32>,
     uv_b: vec2<f32>,
     uv_affine: vec2<f32>,
+    vento: vec4<f32>,
 }
 struct Superficie {
     cor: vec4<f32>,
@@ -191,7 +193,30 @@ pub struct AnaliseDoShader {
     pub tem_superficie: bool,
     pub tem_apos_iluminacao: bool,
     pub eh_pos_processamento: bool,
+    pub eh_2d: bool,
+    pub usa_tempo: bool,
+    pub usa_vento: bool,
     pub layout: LayoutDeParametros,
+}
+
+fn contem_tempo(codigo: &str) -> bool {
+    for linha in codigo.lines() {
+        let limpa = linha.split("//").next().unwrap_or("");
+        if limpa.contains(".tempo") {
+            return true;
+        }
+    }
+    false
+}
+
+fn contem_vento(codigo: &str) -> bool {
+    for linha in codigo.lines() {
+        let limpa = linha.split("//").next().unwrap_or("");
+        if limpa.contains(".vento") {
+            return true;
+        }
+    }
+    false
 }
 
 fn contem_funcao(codigo: &str, nome: &str) -> bool {
@@ -217,6 +242,9 @@ pub fn analisar(codigo: &str) -> Result<AnaliseDoShader, String> {
         tem_superficie: contem_funcao(codigo, "superficie"),
         tem_apos_iluminacao: contem_funcao(codigo, "apos_iluminacao"),
         eh_pos_processamento: contem_funcao(codigo, "efeito"),
+        eh_2d: contem_funcao(codigo, "superficie_2d"),
+        usa_tempo: contem_tempo(codigo),
+        usa_vento: contem_vento(codigo),
         layout,
     })
 }
@@ -235,17 +263,31 @@ pub fn conferir(codigo: &str) -> Result<(), String> {
         && !info.tem_superficie
         && !info.tem_apos_iluminacao
         && !info.eh_pos_processamento
+        && !info.eh_2d
     {
         return Err(
             "falta uma função da Chronos: `fn superficie(e: Entrada, s: Superficie) -> Superficie`, \
              `fn vertice(e: EntradaVertice, v: Vertice) -> Vertice`, \
-             `fn apos_iluminacao(e: Entrada, r: Iluminacao) -> Iluminacao` ou \
+             `fn apos_iluminacao(e: Entrada, r: Iluminacao) -> Iluminacao`, \
+             `fn superficie_2d(e: Entrada2d, s: Superficie2d) -> Superficie2d` ou \
              `fn efeito(e: EntradaPos) -> vec4<f32>`"
                 .to_string(),
         );
     }
     let (decls_param, carregar_param) = info.layout.gerar_wgsl(false);
-    let antes = if info.eh_pos_processamento
+    let eh_so_2d = info.eh_2d
+        && !info.tem_vertice
+        && !info.tem_superficie
+        && !info.tem_apos_iluminacao
+        && !info.eh_pos_processamento;
+    let antes = if eh_so_2d {
+        format!(
+            "{}\
+fn textura_2d(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}\n\
+{decls_param}",
+            super::luz_2d::TIPOS_2D
+        )
+    } else if info.eh_pos_processamento
         && !info.tem_vertice
         && !info.tem_superficie
         && !info.tem_apos_iluminacao
@@ -266,7 +308,14 @@ fn textura(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}\n\
     };
 
     let mut depois = String::new();
-    if info.eh_pos_processamento
+    if eh_so_2d {
+        depois.push_str(&format!(
+            "\n@fragment\nfn fragment() -> @location(0) vec4<f32> {{\n{carregar_param}\
+    let e = Entrada2d(vec2<f32>(), vec2<f32>(), 0.0, 0.0, vec2<f32>(0.015625), vec4<f32>());\n\
+    let s = superficie_2d(e, Superficie2d(vec4<f32>(1.0), vec3<f32>(), vec3<f32>(0.0, 0.0, 1.0)));\n\
+    return vec4<f32>(s.cor.rgb + s.emissao, s.cor.a);\n}}\n"
+        ));
+    } else if info.eh_pos_processamento
         && !info.tem_vertice
         && !info.tem_superficie
         && !info.tem_apos_iluminacao
@@ -281,7 +330,7 @@ fn textura(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}\n\
             depois.push_str(&format!(
                 "\n@vertex\nfn vertex() -> @builtin(position) vec4<f32> {{\n{carregar_param}\
     let id = mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0), vec4<f32>(0.0,1.0,0.0,0.0), vec4<f32>(0.0,0.0,1.0,0.0), vec4<f32>(0.0,0.0,0.0,1.0));\n\
-    let ev = EntradaVertice(vec3<f32>(), vec3<f32>(), vec3<f32>(), vec4<f32>(0.0,0.0,0.0,1.0), vec3<f32>(0.0,1.0,0.0), vec4<f32>(1.0,0.0,0.0,1.0), vec2<f32>(), vec2<f32>(), vec4<f32>(1.0), 0.0, vec2<f32>(1.0), vec3<f32>(), vec4<f32>(), id, id, id);\n\
+    let ev = EntradaVertice(vec3<f32>(), vec3<f32>(), vec3<f32>(), vec4<f32>(0.0,0.0,0.0,1.0), vec3<f32>(0.0,1.0,0.0), vec4<f32>(1.0,0.0,0.0,1.0), vec2<f32>(), vec2<f32>(), vec4<f32>(1.0), 0.0, vec2<f32>(1.0), vec3<f32>(), vec4<f32>(), id, id, id, vec4<f32>());\n\
     let vv = Vertice(vec3<f32>(), vec4<f32>(0.0,0.0,0.0,1.0), false, vec3<f32>(0.0,1.0,0.0), vec2<f32>(), vec2<f32>(), vec4<f32>(1.0));\n\
     let r = vertice(ev, vv);\n\
     return r.posicao_clip;\n}}\n"
@@ -299,7 +348,7 @@ fn textura(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}\n\
         };
         depois.push_str(&format!(
             "\n@fragment\nfn fragment() -> @location(0) vec4<f32> {{\n{carregar_param}\
-    let ent = Entrada(vec2<f32>(), vec3<f32>(), vec3<f32>(0.0,1.0,0.0), vec3<f32>(0.0,0.0,1.0), 0.0, vec4<f32>(), vec2<f32>(), vec2<f32>(1.0), vec3<f32>(), vec2<f32>(), vec2<f32>());\n\
+    let ent = Entrada(vec2<f32>(), vec3<f32>(), vec3<f32>(0.0,1.0,0.0), vec3<f32>(0.0,0.0,1.0), 0.0, vec4<f32>(), vec2<f32>(), vec2<f32>(1.0), vec3<f32>(), vec2<f32>(), vec2<f32>(), vec4<f32>());\n\
 {chamada_sup}{chamada_pos}}}\n"
         ));
     }
@@ -345,6 +394,7 @@ pub(crate) fn validar_com_naga(antes: &str, codigo: &str, depois: &str) -> Resul
 const BINDINGS_MATERIAL: &str = "struct ChronosDados {
     parametros: vec4<f32>,
     ambiente: vec4<f32>,
+    vento: vec4<f32>,
     slots: array<vec4<f32>, 16>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> chronos_dados: ChronosDados;
@@ -386,6 +436,7 @@ fn montar_principal(codigo: &str, info: &AnaliseDoShader, usa_vertice_custom: bo
         chronos_wfl,
         view.clip_from_world,
         view.view_from_world,
+        chronos_dados.vento,
     );
     let chronos_vr = vertice(chronos_ev, Vertice(
         chronos_out.world_position.xyz,
@@ -694,6 +745,7 @@ fn fragment(
         view.world_position.xyz,
         chronos_uv_b,
         chronos_uv_aff,
+        chronos_dados.vento,
     );
 {bloco_superficie}
     var chronos_saida: FragmentOutput;
@@ -832,6 +884,7 @@ fn vertex(chronos_in: Vertex) -> VertexOutput {{
         chronos_wfl,
         view.clip_from_world,
         view.view_from_world,
+        chronos_dados.vento,
     );
     let chronos_vr = vertice(chronos_ev, Vertice(
         chronos_out.world_position.xyz,
@@ -882,6 +935,8 @@ pub struct ShaderCarregado {
     pub id: Uuid,
     pub prepass_id: Option<Uuid>,
     pub usa_vertice_custom: bool,
+    pub usa_tempo: bool,
+    pub usa_vento: bool,
     pub layout: LayoutDeParametros,
 }
 
@@ -891,6 +946,8 @@ struct EntradaCache {
     codigo: String,
     bom: bool,
     usa_vertice_custom: bool,
+    usa_tempo: bool,
+    usa_vento: bool,
     layout: LayoutDeParametros,
 }
 
@@ -923,6 +980,8 @@ impl Shaders {
                             id: s.id,
                             prepass_id: s.prepass_id,
                             usa_vertice_custom: s.usa_vertice_custom,
+                            usa_tempo: s.usa_tempo,
+                            usa_vento: s.usa_vento,
                             layout: s.layout.clone(),
                         });
                 }
@@ -936,6 +995,8 @@ impl Shaders {
                 id: s.id,
                 prepass_id: s.prepass_id,
                 usa_vertice_custom: s.usa_vertice_custom,
+                usa_tempo: s.usa_tempo,
+                usa_vento: s.usa_vento,
                 layout: s.layout.clone(),
             });
         }
@@ -944,11 +1005,15 @@ impl Shaders {
         let h = resumo.finish();
         let id = Uuid::from_u128(0xC4_80_05_u128 << 64 | u128::from(h));
         let prepass_uuid = Uuid::from_u128(0xC4_80_06_u128 << 64 | u128::from(h));
-        let anterior_bom = self
-            .0
-            .get(&chave)
-            .filter(|s| s.bom)
-            .map(|s| (s.prepass_id, s.usa_vertice_custom, s.layout.clone()));
+        let anterior_bom = self.0.get(&chave).filter(|s| s.bom).map(|s| {
+            (
+                s.prepass_id,
+                s.usa_vertice_custom,
+                s.usa_tempo,
+                s.usa_vento,
+                s.layout.clone(),
+            )
+        });
         match conferir(&codigo).and_then(|()| analisar(&codigo)) {
             Ok(info) => {
                 if info.eh_pos_processamento
@@ -959,16 +1024,22 @@ impl Shaders {
                     error!(
                         "{arquivo}: este shader é de pós-processamento (`fn efeito`), não de material"
                     );
-                    return anterior_bom.map(|(prepass_id, usa_vertice_custom, layout)| {
-                        ShaderCarregado {
-                            id,
-                            prepass_id,
-                            usa_vertice_custom,
-                            layout,
-                        }
-                    });
+                    return anterior_bom.map(
+                        |(prepass_id, usa_vertice_custom, usa_tempo, usa_vento, layout)| {
+                            ShaderCarregado {
+                                id,
+                                prepass_id,
+                                usa_vertice_custom,
+                                usa_tempo,
+                                usa_vento,
+                                layout,
+                            }
+                        },
+                    );
                 }
                 let usa_vertice_custom = info.tem_vertice || affine;
+                let usa_tempo = info.usa_tempo;
+                let usa_vento = info.usa_vento;
                 let modulo = format!("chronos/shader_{h:016x}.wesl");
                 let principal =
                     Shader::from_wesl(montar_principal(&codigo, &info, usa_vertice_custom), modulo);
@@ -997,6 +1068,8 @@ impl Shaders {
                         codigo,
                         bom: true,
                         usa_vertice_custom,
+                        usa_tempo,
+                        usa_vento,
                         layout: info.layout.clone(),
                     },
                 );
@@ -1004,15 +1077,25 @@ impl Shaders {
                     id,
                     prepass_id,
                     usa_vertice_custom,
+                    usa_tempo,
+                    usa_vento,
                     layout: info.layout,
                 })
             }
             Err(erro) => {
                 error!("{arquivo}: {erro}");
-                let (bom, prepass_id, usa_vertice_custom, layout) = match anterior_bom {
-                    Some((p, u, l)) => (true, p, u, l),
-                    None => (false, None, false, LayoutDeParametros::default()),
-                };
+                let (bom, prepass_id, usa_vertice_custom, usa_tempo, usa_vento, layout) =
+                    match anterior_bom {
+                        Some((p, u, t, v, l)) => (true, p, u, t, v, l),
+                        None => (
+                            false,
+                            None,
+                            false,
+                            false,
+                            false,
+                            LayoutDeParametros::default(),
+                        ),
+                    };
                 self.0.insert(
                     chave,
                     EntradaCache {
@@ -1021,6 +1104,8 @@ impl Shaders {
                         codigo,
                         bom,
                         usa_vertice_custom,
+                        usa_tempo,
+                        usa_vento,
                         layout: layout.clone(),
                     },
                 );
@@ -1028,6 +1113,8 @@ impl Shaders {
                     id,
                     prepass_id,
                     usa_vertice_custom,
+                    usa_tempo,
+                    usa_vento,
                     layout,
                 })
             }
@@ -1053,24 +1140,41 @@ impl Shaders {
 pub struct ParametrosDoArquivo {
     pub legados: Vec4,
     pub affine: f32,
+    pub usa_tempo: bool,
+    pub usa_vento: bool,
+    pub tem_prepass_vertice: bool,
+    pub slots_base: [Vec4; super::shader_params::MAX_SLOTS_VEC4],
     pub layout: LayoutDeParametros,
     pub do_material: BTreeMap<String, ValorDeParametro>,
     pub do_objeto: BTreeMap<String, ValorDeParametro>,
 }
 
+const CHAVES_PARAMETRO_LEGADO: [&str; 4] =
+    ["parametro_1", "parametro_2", "parametro_3", "parametro_4"];
+
+/// Cópia privada de `ComShader` durante o Play quando um objeto altera parâmetros/cor por script,
+/// mantendo o handle compartilhado intacto para GPU instancing nos demais objetos.
+#[derive(Component)]
+struct ShaderDoPlay {
+    original: Handle<ComShader>,
+}
+
 /// `obj.parametro_1`..`4`, `obj.definir_parametro(nome, valor)`, `obj.cor` e relógio do mundo.
 #[allow(clippy::type_complexity)]
 fn aplicar_do_play(
+    mut commands: Commands,
     jogo: Option<Res<Jogo>>,
     mundo: Option<Res<Mundo>>,
     tempo: Option<Res<Time>>,
+    vento: Option<Res<super::clima::VentoAtivo>>,
     materiais: Option<ResMut<Assets<ComShader>>>,
-    objetos: Query<
+    mut objetos: Query<
         (
             Entity,
-            Option<&MeshMaterial3d<ComShader>>,
-            Option<&crate::cena::MaterialDoModelo>,
+            Option<&mut MeshMaterial3d<ComShader>>,
+            Option<&mut crate::cena::MaterialDoModelo>,
             &ParametrosDoArquivo,
+            Option<&ShaderDoPlay>,
         ),
         With<NaCena>,
     >,
@@ -1080,25 +1184,33 @@ fn aplicar_do_play(
     let (Some(jogo), Some(mundo), Some(mut materiais)) = (jogo, mundo, materiais) else {
         return;
     };
+    let rodando = jogo.rodando();
     if let Some(t) = tempo.as_deref() {
-        if jogo.rodando() && !jogo.pausa_do_jogo {
+        if rodando && !jogo.pausa_do_jogo {
             *relogio_mundo += t.delta_secs() * jogo.escala_do_tempo;
-        } else if !jogo.rodando() {
+        } else if !rodando {
             *relogio_mundo = t.elapsed_secs();
         }
     }
-    pintados.retain(|e, _| objetos.contains(*e));
-    for (entidade, material, do_modelo, do_arquivo) in &objetos {
-        let Some(id_material) = material.map(|m| m.id()).or_else(|| match do_modelo {
-            Some(crate::cena::MaterialDoModelo::Shader(h)) => Some(h.id()),
-            _ => None,
-        }) else {
+    if !pintados.is_empty() {
+        pintados.retain(|e, _| objetos.contains(*e));
+    }
+    for (entidade, mut material, mut do_modelo, do_arquivo, proprio) in &mut objetos {
+        let Some(handle_atual) =
+            material
+                .as_deref()
+                .map(|m| m.0.clone())
+                .or_else(|| match do_modelo.as_deref() {
+                    Some(crate::cena::MaterialDoModelo::Shader(h)) => Some(h.clone()),
+                    _ => None,
+                })
+        else {
             continue;
         };
-        let estado = mundo.estados.get(&entidade).filter(|_| jogo.rodando());
-        let numero = |n: usize, padrao: f32| {
+        let estado = rodando.then(|| mundo.estados.get(&entidade)).flatten();
+        let numero = |idx: usize, padrao: f32| {
             estado
-                .and_then(|e| e.variaveis.get(format!("parametro_{n}").as_str()))
+                .and_then(|e| e.variaveis.get(CHAVES_PARAMETRO_LEGADO[idx]))
                 .and_then(|v| {
                     v.as_float()
                         .ok()
@@ -1107,20 +1219,31 @@ fn aplicar_do_play(
                 .map_or(padrao, |v| v as f32)
         };
         let p = do_arquivo.legados;
-        let querido = Vec4::new(
-            numero(1, p.x),
-            numero(2, p.y),
-            numero(3, p.z),
-            numero(4, p.w),
-        );
+        let querido = if estado.is_some() {
+            Vec4::new(
+                numero(0, p.x),
+                numero(1, p.y),
+                numero(2, p.z),
+                numero(3, p.w),
+            )
+        } else {
+            p
+        };
         let mapa_rhai = estado
             .and_then(|e| e.variaveis.get("__parametros__"))
             .and_then(|v| v.clone().try_cast::<rhai::Map>());
-        let (slots, _) = do_arquivo.layout.empacotar(
-            &do_arquivo.do_material,
-            Some(&do_arquivo.do_objeto),
-            mapa_rhai.as_ref(),
-        );
+        let slots = if let Some(ref mapa) = mapa_rhai {
+            do_arquivo
+                .layout
+                .empacotar(
+                    &do_arquivo.do_material,
+                    Some(&do_arquivo.do_objeto),
+                    Some(mapa),
+                )
+                .0
+        } else {
+            do_arquivo.slots_base
+        };
         let affine = mapa_rhai
             .as_ref()
             .and_then(|m| m.get("intensidade_affine"))
@@ -1138,6 +1261,47 @@ fn aplicar_do_play(
                 let [r, g, b] = [0, 1, 2].map(|i| c[i].as_int().unwrap_or(0).clamp(0, 255) as u8);
                 Color::srgb_u8(r, g, b)
             });
+
+        let tem_override_individual = querido != p
+            || slots != do_arquivo.slots_base
+            || (affine - do_arquivo.affine).abs() > 1e-5
+            || cor.is_some();
+
+        // Se o objeto tinha cópia privada de Play mas não tem mais overrides, restaura o handle compartilhado.
+        if !tem_override_individual && let Some(privado) = proprio {
+            let orig = privado.original.clone();
+            if let Some(m) = material.as_deref_mut() {
+                m.0 = orig;
+            } else if let Some(crate::cena::MaterialDoModelo::Shader(h)) = do_modelo.as_deref_mut()
+            {
+                *h = orig;
+            }
+            commands.entity(entidade).remove::<ShaderDoPlay>();
+            pintados.remove(&entidade);
+            continue;
+        }
+
+        // Copy-on-write: clona o handle compartilhado somente quando há override individual no Play.
+        let id_material = if tem_override_individual && proprio.is_none() {
+            let Some(clonado) = materiais.get(&handle_atual).cloned() else {
+                continue;
+            };
+            let novo = materiais.add(clonado);
+            let novo_id = novo.id();
+            if let Some(m) = material.as_deref_mut() {
+                m.0 = novo;
+            } else if let Some(crate::cena::MaterialDoModelo::Shader(h)) = do_modelo.as_deref_mut()
+            {
+                *h = novo;
+            }
+            commands.entity(entidade).insert(ShaderDoPlay {
+                original: handle_atual,
+            });
+            novo_id
+        } else {
+            handle_atual.id()
+        };
+
         let Some(atual) = materiais.get(id_material) else {
             continue;
         };
@@ -1146,15 +1310,29 @@ fn aplicar_do_play(
             .filter(|(id, _)| *id == id_material)
             .map(|(_, c)| *c);
         let cor_querida = cor.or(antes).unwrap_or(atual.base.base_color);
+        // Só envia o relógio por uniform quando o shader efetivamente lê `.tempo` e precisa
+        // seguir pausa/escala do Play (ou o prepass de vértice, que não vê `globals.time`).
+        // Caso contrário `0.0` usa `globals.time` nativo da GPU sem mutar `Assets<ComShader>`.
+        let tempo_uniform = if do_arquivo.usa_tempo && (rodando || do_arquivo.tem_prepass_vertice) {
+            *relogio_mundo
+        } else {
+            0.0
+        };
         let ambiente_querido = Vec4::new(
-            *relogio_mundo,
+            tempo_uniform,
             affine,
             atual.extension.dados.ambiente.z,
             atual.extension.dados.ambiente.w,
         );
+        let vento_uniform = if do_arquivo.usa_vento {
+            vento.as_deref().map_or(Vec4::ZERO, |v| v.uniform())
+        } else {
+            Vec4::ZERO
+        };
         let dados_queridos = DadosDoShader {
             parametros: querido,
             ambiente: ambiente_querido,
+            vento: vento_uniform,
             slots,
         };
         if atual.extension.dados == dados_queridos && atual.base.base_color == cor_querida {

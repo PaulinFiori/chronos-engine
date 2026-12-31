@@ -2,20 +2,45 @@
 //! sombras. Fica no campo `visual` da câmera (e das luzes, para a sombra) e
 //! vale para a câmera do jogo e a do editor.
 
+pub mod agua;
 pub mod ceu;
+pub mod clima;
+pub mod compressao;
+pub mod decal;
+pub mod grafo;
+pub mod hlod;
+pub mod lod;
+pub mod luz_2d;
 pub mod neblina;
 pub mod pos_efeitos;
+pub mod reflexos;
 pub mod resolucao;
 pub mod shader;
 pub mod shader_exemplos;
 pub mod shader_params;
+pub mod sondas;
 pub mod texturas;
+pub mod volume;
+pub use agua::{AguasAtivas, ConfigAgua, EstiloDeAgua};
+pub use clima::{ClimaDinamico, EstadoClima, PresetDeClima, VentoAtivo, VentoGlobal};
+pub use decal::ConfigDecal;
+pub use lod::{ConfigLod, ConfigVisibilidade, NivelDeLod, SuporteOcclusionCulling};
+pub use luz_2d::{Efeito2d, Luz2d, TipoLuz2d};
 pub use neblina::{FormaDoVolumeDeNeblina, NeblinaPorAltura, NeblinaVolumetrica, VolumeDeNeblina};
 pub use pos_efeitos::{EfeitoDePos, EtapaDePos, PilhaDePos};
 pub use resolucao::{EstadoResolucaoInterna, ModoDeResolucao, ResolucaoInterna};
+pub use sondas::{PedidoDeCapturaSonda, SondaDeLuz};
 pub use texturas::{Amostragem, FiltroDeTextura, ModoDeFiltragem, RepeticaoDeTextura, Texturas};
+pub use volume::{ModoVolumeVisual, VolumeVisual};
 
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::SystemTime,
+};
 
 use bevy::{
     anti_alias::fxaa::Fxaa,
@@ -26,14 +51,22 @@ use bevy::{
         GeneratedEnvironmentMapLight, PointLightShadowMap, ShadowFilteringMethod, Skybox,
         VolumetricFog, VolumetricLight,
     },
-    pbr::{DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion},
+    pbr::{
+        DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion,
+        generate::{GeneratorBindGroups, GeneratorPipelines},
+    },
     post_process::{
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
         dof::{DepthOfField, DepthOfFieldMode},
         effect_stack::{ChromaticAberration, Vignette},
     },
     prelude::*,
-    render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection, Tonemapping},
+    render::{
+        Render, RenderApp, RenderSystems,
+        occlusion_culling::OcclusionCulling,
+        render_resource::PipelineCache,
+        view::{ColorGrading, ColorGradingGlobal, ColorGradingSection, Tonemapping},
+    },
     shader::Shader,
 };
 use serde::{Deserialize, Serialize};
@@ -133,6 +166,52 @@ pub struct Visual {
     /// Volume local de neblina (caixa ou esfera, usando a posição/rotação/escala do objeto).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_de_neblina: Option<VolumeDeNeblina>,
+    /// Alcance de visibilidade por distância (`VisibilityRange`, G17).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibilidade: Option<ConfigVisibilidade>,
+    /// Níveis de detalhe (LOD0, LOD1, LOD2, impostor/oculto, G17).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lod: Option<ConfigLod>,
+    /// Desliga o frustum culling apenas neste objeto (`NoFrustumCulling`, G17).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignorar_culling: bool,
+    /// Expande os limites (`Aabb`) em metros para malhas deformadas por vertex shader (G17).
+    #[serde(skip_serializing_if = "eh_zero")]
+    pub expansao_limites: f32,
+    /// Projeção de decal 3D sobre superfícies próximas (`ForwardDecal`, G19).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decal: Option<ConfigDecal>,
+    /// Volume espacial de atmosfera e pós-processamento por área (G20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_visual: Option<VolumeVisual>,
+    /// Sonda local de iluminação indireta e reflexos (`LightProbe`, G21).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sonda: Option<SondaDeLuz>,
+    /// Só na câmera: vento global da cena (G22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vento: Option<VentoGlobal>,
+    /// Só na câmera: ciclo dia/noite e presets climáticos (G22).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clima: Option<ClimaDinamico>,
+    /// Superfície de água 3D (G23).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agua: Option<ConfigAgua>,
+    /// Luz 2D pontual, holofote ou ambiente (G24).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub luz_2d: Option<Luz2d>,
+    /// Shader 2D, normal map e sombras 2D em Sprite/MapaDeBlocos (G24).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efeito_2d: Option<Efeito2d>,
+    /// Longe da câmera, este objeto e os filhos viram uma malha só (G27).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hlod: Option<hlod::ConfigHlod>,
+    /// Só na câmera: reflexos no espaço da tela (SSR, G28).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reflexos: Option<reflexos::ConfigReflexos>,
+}
+
+fn eh_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -526,6 +605,16 @@ pub struct Qualidade {
     /// Sobreposição entre cascatas (0.0 a 0.9).
     #[serde(skip_serializing_if = "eh_02")]
     pub sobreposicao_cascatas: f32,
+    /// Fator global das distâncias de LOD e visibilidade (`1.0` = padrão, G17).
+    #[serde(skip_serializing_if = "eh_1")]
+    pub fator_lod: f32,
+    /// Occlusion culling na GPU (requer DepthPrepass e suporte da GPU; desligado por padrão, G17).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub occlusion_culling: bool,
+}
+
+fn eh_1(v: &f32) -> bool {
+    (*v - 1.0).abs() < 1e-6
 }
 
 fn eh_1024(v: &u32) -> bool {
@@ -554,6 +643,8 @@ impl Default for Qualidade {
             cascatas: 4,
             primeira_cascata: 10.0,
             sobreposicao_cascatas: 0.2,
+            fator_lod: 1.0,
+            occlusion_culling: false,
         }
     }
 }
@@ -576,6 +667,8 @@ impl Qualidade {
             cascatas: 2,
             primeira_cascata: 12.0,
             sobreposicao_cascatas: 0.1,
+            fator_lod: 0.75,
+            occlusion_culling: false,
         }
     }
 
@@ -588,6 +681,8 @@ impl Qualidade {
             cascatas: 4,
             primeira_cascata: 12.0,
             sobreposicao_cascatas: 0.25,
+            fator_lod: 1.25,
+            occlusion_culling: false,
         }
     }
 }
@@ -652,10 +747,12 @@ impl Visual {
             || self.bloom.is_some()
             || !self.efeitos_pos.is_empty()
             || self.resolucao_interna.is_some()
-            || self.qualidade.is_some();
+            || self.qualidade.is_some()
+            || self.vento.is_some()
+            || self.clima.is_some();
         if da_camera && *tipo != Tipo::Camera {
             return Err(
-                "ortografica, ceu, ambiente, neblina, pos, bloom, efeitos_pos, resolucao_interna e qualidade são da Camera".into(),
+                "ortografica, ceu, ambiente, neblina, pos, bloom, efeitos_pos, resolucao_interna, qualidade, vento e clima são da Camera".into(),
             );
         }
         if self.sombra.is_some() && !e_luz(tipo) {
@@ -772,6 +869,7 @@ impl Visual {
                 0.0,
                 0.9,
             )?;
+            dentro("qualidade.fator_lod", q.fator_lod, 0.1, 4.0)?;
         }
         if let Some(s) = &self.sombra {
             dentro("sombra.distancia", s.distancia, 1.0, 10_000.0)?;
@@ -788,6 +886,43 @@ impl Visual {
         }
         if let Some(r) = &self.rastro {
             r.conferir()?;
+        }
+        if let Some(v) = &self.visibilidade {
+            v.conferir()?;
+        }
+        if let Some(l) = &self.lod {
+            l.conferir()?;
+        }
+        dentro("expansao_limites", self.expansao_limites, 0.0, 100.0)?;
+        if let Some(d) = &self.decal {
+            d.conferir()?;
+        }
+        if let Some(vv) = &self.volume_visual {
+            vv.conferir()?;
+        }
+        if let Some(r) = &self.reflexos {
+            r.conferir()?;
+        }
+        if let Some(h) = &self.hlod {
+            h.conferir()?;
+        }
+        if let Some(s) = &self.sonda {
+            s.conferir()?;
+        }
+        if let Some(v) = &self.vento {
+            v.conferir()?;
+        }
+        if let Some(c) = &self.clima {
+            c.conferir()?;
+        }
+        if let Some(a) = &self.agua {
+            a.conferir()?;
+        }
+        if let Some(l) = &self.luz_2d {
+            l.conferir()?;
+        }
+        if let Some(e) = &self.efeito_2d {
+            e.conferir()?;
         }
         for (slot, sub) in &self.materiais_do_modelo {
             if let Some(a) = &sub.amostragem {
@@ -821,6 +956,16 @@ pub enum Ajuste {
     ParametroPos(String, String, shader_params::ValorDeParametro),
     ResolucaoEscala(f32),
     ResolucaoFixa(u32, u32),
+    Vento {
+        dx: f32,
+        dz: f32,
+        forca: f32,
+        rajadas: Option<f32>,
+        turbulencia: Option<f32>,
+    },
+    HoraDoDia(f32),
+    VelocidadeDoDia(f32),
+    Clima(PresetDeClima, Option<f32>),
 }
 
 impl Ajuste {
@@ -906,6 +1051,10 @@ impl Ajuste {
                     };
                 }
             }
+            Self::Vento { .. }
+            | Self::HoraDoDia(_)
+            | Self::VelocidadeDoDia(_)
+            | Self::Clima(_, _) => {}
         }
     }
 }
@@ -914,12 +1063,40 @@ fn cor((r, g, b): (u8, u8, u8)) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
+/// Quantos quadros de filtragem GPU confirmados são esperados antes de congelar o IBL estático.
+const QUADROS_FILTRO_IBL: u32 = 3;
+
+/// Contador compartilhado entre `RenderApp` e o mundo principal para congelar
+/// `GeneratedEnvironmentMapLight` assim que a GPU terminar de filtrar o cubemap do céu
+/// ou das sondas de luz, evitando 2–3 ms/quadro de compute shaders redundantes.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct FiltroAmbienteGpu {
+    pub(crate) quadros_prontos: Arc<AtomicU32>,
+}
+
+/// Estado-base da câmera da cena usado por `aplicar_volumes_visuais` para interpolar *in-place*
+/// sem recriar recursos de GPU e preservando a precedência de `VisualNoPlay`.
+#[derive(Resource, Default)]
+struct BaseVisualCamera {
+    visual_base: Visual,
+    bloom_base: Option<ConfigBloom>,
+    efeitos_meta: Vec<(
+        String,
+        shader_params::LayoutDeParametros,
+        BTreeMap<String, shader_params::ValorDeParametro>,
+    )>,
+    tem_decals: bool,
+    volumes_ativos_antes: bool,
+}
+
 /// O que está aplicado nas câmeras.
 #[derive(Default)]
 struct Aplicado {
     visual: Option<Visual>,
     /// O fundo, a data do arquivo dele e o cubo pronto.
     ceu: Option<(Fundo, Option<SystemTime>, Handle<Image>)>,
+    /// Pilha de efeitos de pós-processamento já compilada/empacotada (evita ler `.wgsl` do disco todo quadro).
+    pilha_pos_base: Vec<pos_efeitos::EfeitoPronto>,
 }
 
 fn data_do_fundo(fundo: &Fundo, projeto: &Projeto) -> Option<SystemTime> {
@@ -954,12 +1131,33 @@ struct EstadoCameras<'w, 's> {
             &'static Transform,
             Option<&'static GlobalTransform>,
             Option<&'static Visual>,
+            Has<FogVolume>,
         ),
         With<NaCena>,
     >,
-    cameras: Query<'w, 's, (Entity, Has<NaCena>), With<Camera3d>>,
+    cameras: Query<
+        'w,
+        's,
+        (
+            Entity,
+            Has<NaCena>,
+            Has<EnvironmentMapLight>,
+            Has<GeneratedEnvironmentMapLight>,
+        ),
+        With<Camera3d>,
+    >,
     novas: Query<'w, 's, (), Added<Camera3d>>,
-    todas: Query<'w, 's, &'static mut Camera, With<Camera3d>>,
+    todas: Query<
+        'w,
+        's,
+        (
+            &'static mut Camera,
+            Option<&'static mut EnvironmentMapLight>,
+            Option<&'static mut PilhaDePos>,
+            Option<&'static mut neblina::NeblinaAvancadaAtiva>,
+        ),
+        With<Camera3d>,
+    >,
     jogo: Option<Res<'w, Jogo>>,
     no_play: ResMut<'w, VisualNoPlay>,
     projeto: Res<'w, Projeto>,
@@ -972,7 +1170,19 @@ struct EstadoCameras<'w, 's> {
     mapa_de_sombra: ResMut<'w, DirectionalLightShadowMap>,
     mapa_pontual: Option<ResMut<'w, PointLightShadowMap>>,
     bloom_explicito: Option<ResMut<'w, BloomExplicitoAtivo>>,
+    filtro_ambiente: Option<Res<'w, FiltroAmbienteGpu>>,
+    suporte_occlusion: Option<Res<'w, SuporteOcclusionCulling>>,
+    base_volumes: Option<ResMut<'w, BaseVisualCamera>>,
     arquivos: Res<'w, crate::cena::VersaoDosMateriais>,
+}
+
+fn clear_color_igual(a: &ClearColorConfig, b: &ClearColorConfig) -> bool {
+    match (a, b) {
+        (ClearColorConfig::Default, ClearColorConfig::Default)
+        | (ClearColorConfig::None, ClearColorConfig::None) => true,
+        (ClearColorConfig::Custom(ca), ClearColorConfig::Custom(cb)) => ca == cb,
+        _ => false,
+    }
 }
 
 /// Leva o `visual` da câmera da cena para todas as câmeras 3D.
@@ -999,6 +1209,9 @@ fn aplicar_nas_cameras(
         mut mapa_de_sombra,
         mut mapa_pontual,
         mut bloom_explicito,
+        filtro_ambiente,
+        suporte_occlusion,
+        mut base_volumes,
         arquivos,
     } = estado;
     if !jogo.is_some_and(|j| j.rodando()) && !no_play.ajustes.is_empty() {
@@ -1007,12 +1220,24 @@ fn aplicar_nas_cameras(
     let mut querido = da_cena
         .iter()
         .find(|(_, tipo, ..)| **tipo == Tipo::Camera)
-        .and_then(|(_, _, _, _, v)| v.cloned())
+        .and_then(|(_, _, _, _, v, _)| v.cloned())
         .unwrap_or_default();
     querido.sombra = None;
     querido.amostragem = None;
     querido.rastro = None;
     querido.volume_de_neblina = None;
+    querido.visibilidade = None;
+    querido.lod = None;
+    querido.ignorar_culling = false;
+    querido.expansao_limites = 0.0;
+    querido.decal = None;
+    querido.volume_visual = None;
+    querido.sonda = None;
+    querido.agua = None;
+    querido.luz_2d = None;
+    querido.efeito_2d = None;
+    querido.hlod = None;
+    querido.reflexos = None;
     for ajuste in &no_play.ajustes {
         ajuste.aplicar(&mut querido);
     }
@@ -1035,10 +1260,20 @@ fn aplicar_nas_cameras(
         .and_then(|n| n.volumetrica.as_ref())
         .filter(|v| v.ligada)
         .cloned();
-    // Coleta volumes locais de neblina e direção do Sol.
+    // Coleta volumes locais de neblina, decals ativos e direção do Sol.
     let mut sol_dir = Vec3::new(0.4, 0.8, 0.4).normalize();
     let mut volumes_gpu = Vec::new();
-    for (ent_obj, tipo_obj, tr_obj, gt_obj, vis_obj) in &da_cena {
+    let mut tem_decals_ativos = false;
+    for (ent_obj, tipo_obj, tr_obj, gt_obj, vis_obj, tem_fog_vol) in &da_cena {
+        if vis_obj
+            .and_then(|v| v.decal.as_ref())
+            .is_some_and(|d| d.ativo)
+            || vis_obj
+                .and_then(|v| v.agua.as_ref())
+                .is_some_and(|a| a.ativo)
+        {
+            tem_decals_ativos = true;
+        }
         if matches!(tipo_obj, Tipo::Sol { .. }) {
             let rot = gt_obj.map_or(tr_obj.rotation, |g| g.to_scale_rotation_translation().1);
             // A luz direcional aponta para -Z local; direção PARA o Sol é +Z.
@@ -1078,7 +1313,7 @@ fn aplicar_nas_cameras(
                     scattering_asymmetry: vol.assimetria,
                     ..default()
                 });
-            } else {
+            } else if tem_fog_vol {
                 commands.entity(ent_obj).remove::<FogVolume>();
             }
         }
@@ -1090,22 +1325,63 @@ fn aplicar_nas_cameras(
             .ceu
             .as_ref()
             .is_some_and(|(f, data, _)| *data != data_do_fundo(f, &projeto));
+    let mudou_decals = base_volumes
+        .as_deref()
+        .is_some_and(|b| b.tem_decals != tem_decals_ativos);
     let mudou = reler
         || arquivos.is_changed()
         || mudou_brilho_proj
+        || mudou_decals
         || aplicado.visual.as_ref() != Some(&querido);
-    // Se há efeitos de pós-processamento ou neblina avançada ativos, atualiza o tempo/volumes todo quadro.
+    // Se há efeitos de pós-processamento ou neblina avançada ativos, atualiza o tempo/volumes in-place.
     if !mudou && novas.is_empty() && !tem_efeitos_pos && !tem_neblina_avancada {
         return;
     }
-    *ultimo_brilho_proj = Some(brilho_proj);
     let tempo_atual = tempo.as_deref().map_or(0.0, Time::elapsed_secs);
 
-    // Monta a pilha de pós-processamento WGSL.
-    let mut pilha_pos = PilhaDePos {
-        efeitos: Vec::new(),
-        tempo: tempo_atual,
-    };
+    if !mudou && novas.is_empty() {
+        // Caminho rápido por quadro: atualiza tempo e volumes *in-place*, sem ler shaders do disco nem usar Commands::insert.
+        for (entidade, ..) in &cameras {
+            if let Ok((_, _, pilha_opt, neb_opt)) = todas.get_mut(entidade) {
+                if !aplicado.pilha_pos_base.is_empty() {
+                    if let Some(mut pilha) = pilha_opt {
+                        pilha.tempo = tempo_atual;
+                    } else {
+                        commands.entity(entidade).insert(PilhaDePos {
+                            efeitos: aplicado.pilha_pos_base.clone(),
+                            tempo: tempo_atual,
+                        });
+                    }
+                }
+                if tem_neblina_avancada {
+                    if let Some(mut na) = neb_opt {
+                        na.sol_dir = sol_dir;
+                        na.tempo = tempo_atual;
+                        na.volumes.clear();
+                        na.volumes.extend_from_slice(&volumes_gpu);
+                    } else {
+                        commands
+                            .entity(entidade)
+                            .insert(neblina::NeblinaAvancadaAtiva {
+                                altura: querido.neblina.as_ref().and_then(|n| n.altura.clone()),
+                                sol_dir,
+                                tempo: tempo_atual,
+                                volumes: volumes_gpu.clone(),
+                            });
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    *ultimo_brilho_proj = Some(brilho_proj);
+
+    // Reconstrói a pilha de pós-processamento WGSL apenas quando o visual ou arquivos mudaram.
+    aplicado.pilha_pos_base.clear();
+    if let Some(bv) = base_volumes.as_deref_mut() {
+        bv.efeitos_meta.clear();
+    }
     if tem_efeitos_pos
         && let (Some(sp), Some(shs)) = (shaders_pos.as_deref_mut(), shaders.as_deref_mut())
     {
@@ -1126,7 +1402,14 @@ fn aplicar_nas_cameras(
                         }
                     }
                 }
-                pilha_pos.efeitos.push(pos_efeitos::EfeitoPronto {
+                if let Some(bv) = base_volumes.as_deref_mut() {
+                    bv.efeitos_meta.push((
+                        ef.arquivo.clone(),
+                        carregado.layout,
+                        ef.parametros_nomeados.clone(),
+                    ));
+                }
+                aplicado.pilha_pos_base.push(pos_efeitos::EfeitoPronto {
                     shader: carregado.id,
                     etapa: ef.etapa,
                     parametros: Vec4::new(
@@ -1143,6 +1426,10 @@ fn aplicar_nas_cameras(
             }
         }
     }
+    let pilha_pos = PilhaDePos {
+        efeitos: aplicado.pilha_pos_base.clone(),
+        tempo: tempo_atual,
+    };
 
     let neb_avancada_comp = tem_neblina_avancada.then(|| neblina::NeblinaAvancadaAtiva {
         altura: querido.neblina.as_ref().and_then(|n| n.altura.clone()),
@@ -1151,25 +1438,19 @@ fn aplicar_nas_cameras(
         volumes: volumes_gpu,
     });
 
-    if !mudou && novas.is_empty() {
-        // Apenas atualiza componentes com tempo/volumes dinâmicos quando nada mais mudou.
-        for (entidade, _) in &cameras {
-            let mut alvo = commands.entity(entidade);
-            if !pilha_pos.efeitos.is_empty() {
-                alvo.insert(pilha_pos.clone());
-            }
-            if let Some(na) = &neb_avancada_comp {
-                alvo.insert(na.clone());
-            }
-        }
-        return;
-    }
     aplicado.visual = Some(querido.clone());
 
     let fundo = querido.ceu.as_ref().map(|c| &c.fundo);
+    let mut ceu_trocou = false;
     match fundo {
-        None => aplicado.ceu = None,
+        None => {
+            if aplicado.ceu.is_some() {
+                aplicado.ceu = None;
+                ceu_trocou = true;
+            }
+        }
         Some(fundo) if reler || aplicado.ceu.as_ref().is_none_or(|(f, ..)| f != fundo) => {
+            ceu_trocou = true;
             aplicado.ceu = match ceu::cubo(fundo, &projeto) {
                 Ok(imagem) => Some((
                     fundo.clone(),
@@ -1197,7 +1478,7 @@ fn aplicar_nas_cameras(
         mp.size = res_pontual;
     }
     // Atualiza cascatas de sombra e luz volumétrica no Sol da cena.
-    for (ent_sol, tipo_sol, _, _, vis_sol) in &da_cena {
+    for (ent_sol, tipo_sol, _, _, vis_sol, _) in &da_cena {
         if matches!(tipo_sol, Tipo::Sol { .. }) {
             let distancia = vis_sol
                 .and_then(|v| v.sombra.as_ref())
@@ -1247,18 +1528,41 @@ fn aplicar_nas_cameras(
         }
     }
 
+    if let Some(bv) = base_volumes.as_deref_mut() {
+        bv.visual_base = querido.clone();
+        bv.bloom_base = bloom_cfg.clone();
+        bv.tem_decals = tem_decals_ativos;
+    }
+
     let pos = querido.pos.clone().unwrap_or_default();
+    let usar_occlusion =
+        qualidade.occlusion_culling && suporte_occlusion.is_some_and(|s| s.suportado());
     let precisa_prepass = pos.oclusao
         || tem_neblina_avancada
         || pilha_pos.precisa_profundidade()
-        || pilha_pos.precisa_normal();
+        || pilha_pos.precisa_normal()
+        || tem_decals_ativos;
     let cor_solida_orto = querido.ortografica.is_some() && matches!(fundo, Some(Fundo::Cor(_)));
-    for (entidade, e_da_cena) in &cameras {
-        if let Ok(mut camera) = todas.get_mut(entidade) {
-            camera.clear_color = match fundo {
+    let mut reiniciou_ibl = false;
+    for (entidade, e_da_cena, tem_env_map, tem_gen_env) in &cameras {
+        if let Ok((mut camera, env_opt, ..)) = todas.get_mut(entidade) {
+            let clear_desejado = match fundo {
                 Some(Fundo::Cor(c)) => ClearColorConfig::Custom(cor(*c)),
                 _ => ClearColorConfig::Default,
             };
+            if !clear_color_igual(&camera.clear_color, &clear_desejado) {
+                camera.clear_color = clear_desejado;
+            }
+            if let (Some(c), Some(mut env)) = (&querido.ceu, env_opt)
+                && !cor_solida_orto
+                && c.luz > 0.0
+                && !ceu_trocou
+            {
+                let rotacao = Quat::from_rotation_y(c.giro.to_radians());
+                env.intensity = CEU * c.luz;
+                env.rotation = rotacao;
+                env.affects_lightmapped_mesh_diffuse = false;
+            }
         }
         let mut alvo = commands.entity(entidade);
         if e_da_cena {
@@ -1276,12 +1580,19 @@ fn aplicar_nas_cameras(
                     rotation: rotacao,
                 });
                 if c.luz > 0.0 {
-                    alvo.insert(GeneratedEnvironmentMapLight {
-                        environment_map: imagem.clone(),
-                        intensity: CEU * c.luz,
-                        rotation: rotacao,
-                        affects_lightmapped_mesh_diffuse: false,
-                    });
+                    // Só re-filtra o cubemap na GPU quando o fundo mudou ou a câmera ainda não tem EnvironmentMapLight.
+                    if ceu_trocou || (!tem_env_map && !tem_gen_env) {
+                        if ceu_trocou && tem_env_map {
+                            alvo.remove::<EnvironmentMapLight>();
+                        }
+                        alvo.insert(GeneratedEnvironmentMapLight {
+                            environment_map: imagem.clone(),
+                            intensity: CEU * c.luz,
+                            rotation: rotacao,
+                            affects_lightmapped_mesh_diffuse: false,
+                        });
+                        reiniciou_ibl = true;
+                    }
                 } else {
                     alvo.remove::<(GeneratedEnvironmentMapLight, EnvironmentMapLight)>();
                 }
@@ -1410,10 +1721,20 @@ fn aplicar_nas_cameras(
         } else {
             alvo.remove::<ScreenSpaceAmbientOcclusion>();
         }
-        if pos.oclusao || tem_neblina_avancada || pilha_pos.precisa_profundidade() {
+        if pos.oclusao
+            || tem_neblina_avancada
+            || pilha_pos.precisa_profundidade()
+            || tem_decals_ativos
+            || usar_occlusion
+        {
             alvo.insert(DepthPrepass);
         } else {
             alvo.remove::<DepthPrepass>();
+        }
+        if usar_occlusion {
+            alvo.insert(OcclusionCulling);
+        } else {
+            alvo.remove::<OcclusionCulling>();
         }
         if pos.oclusao || pilha_pos.precisa_normal() {
             alvo.insert(NormalPrepass);
@@ -1446,25 +1767,521 @@ fn aplicar_nas_cameras(
             None => alvo.remove::<DepthOfField>(),
         };
     }
+    if reiniciou_ibl && let Some(filtro) = filtro_ambiente {
+        filtro.quadros_prontos.store(0, Ordering::Release);
+    }
+}
+
+/// Interpola *in-place* os `VolumeVisual` ativos (G20) conforme a posição de cada câmera 3D,
+/// sem recriar pipelines/targets na GPU e respeitando a precedência de `VisualNoPlay`.
+#[allow(clippy::type_complexity)]
+fn aplicar_volumes_visuais(
+    mut commands: Commands,
+    mut base_res: ResMut<BaseVisualCamera>,
+    no_play: Res<VisualNoPlay>,
+    volumes_q: Query<(&Transform, Option<&GlobalTransform>, &Visual), With<NaCena>>,
+    mut cameras: Query<
+        (
+            Entity,
+            &Transform,
+            Option<&GlobalTransform>,
+            Option<&mut AmbientLight>,
+            Option<&mut DistanceFog>,
+            Option<&mut ColorGrading>,
+            Option<&mut Bloom>,
+            Option<&mut Vignette>,
+            Option<&mut ChromaticAberration>,
+            Option<&mut neblina::NeblinaAvancadaAtiva>,
+            Option<&mut PilhaDePos>,
+        ),
+        With<Camera3d>,
+    >,
+) {
+    let mut vols: Vec<(Vec3, Quat, Vec3, &VolumeVisual)> = Vec::new();
+    for (tr, gt, vis) in &volumes_q {
+        if let Some(vol) = vis
+            .volume_visual
+            .as_ref()
+            .filter(|v| v.ativo && v.peso > 0.0)
+        {
+            let (esc, rot, pos) = gt.map_or((tr.scale, tr.rotation, tr.translation), |g| {
+                g.to_scale_rotation_translation()
+            });
+            vols.push((esc, rot, pos, vol));
+        }
+    }
+    if vols.is_empty() && !base_res.volumes_ativos_antes {
+        return;
+    }
+
+    // Precedência de `VisualNoPlay`: campos modificados por script Rhai não são sobrescritos por volumes.
+    let mut script_neblina_cor = false;
+    let mut script_neblina_dist = false;
+    let mut script_sem_neblina = false;
+    let mut script_exposicao = false;
+    let mut script_saturacao = false;
+    let mut script_bloom = false;
+    for a in &no_play.ajustes {
+        match a {
+            Ajuste::CorDaNeblina(..) => script_neblina_cor = true,
+            Ajuste::Neblina(..) | Ajuste::Densidade(..) => script_neblina_dist = true,
+            Ajuste::SemNeblina => script_sem_neblina = true,
+            Ajuste::Exposicao(..) => script_exposicao = true,
+            Ajuste::Saturacao(..) => script_saturacao = true,
+            Ajuste::Bloom(..) => script_bloom = true,
+            _ => {}
+        }
+    }
+
+    let vb = &base_res.visual_base;
+    let pos_base = vb.pos.clone().unwrap_or_default();
+    let amb_base = vb.ambiente.clone().unwrap_or_default();
+    let neb_base = vb.neblina.clone();
+    let bloom_base = base_res.bloom_base.clone();
+    let (neb_ini_base, neb_fim_base, neb_dens_base) = match neb_base.as_ref().map(|n| n.queda) {
+        Some(QuedaDaNeblina::Linear { inicio, fim }) => (inicio, fim, 0.02),
+        Some(QuedaDaNeblina::Densidade(d) | QuedaDaNeblina::ExponencialQuadratica(d)) => {
+            (10.0, 60.0, d)
+        }
+        _ => (10.0, 60.0, 0.02),
+    };
+    let neb_alt_base = neb_base.as_ref().and_then(|n| n.altura.clone());
+    let base_eval = volume::BaseVolumeVisual {
+        ambiente_cor: amb_base.cor,
+        ambiente_intensidade: amb_base.intensidade,
+        neblina_cor: neb_base.as_ref().map_or((180, 195, 210), |n| n.cor),
+        neblina_inicio: neb_ini_base,
+        neblina_fim: neb_fim_base,
+        neblina_densidade: neb_dens_base,
+        neblina_altura_cor: neb_alt_base.as_ref().map_or((180, 195, 210), |a| a.cor),
+        neblina_altura_densidade: neb_alt_base.as_ref().map_or(0.0, |a| a.densidade),
+        exposicao: pos_base.exposicao,
+        saturacao: pos_base.saturacao,
+        contraste: pos_base.contraste,
+        temperatura: pos_base.temperatura,
+        matiz: pos_base.matiz,
+        vinheta: pos_base.vinheta,
+        aberracao: pos_base.aberracao,
+        bloom_intensidade: bloom_base
+            .as_ref()
+            .filter(|b| b.ligado)
+            .map_or(0.0, |b| b.intensidade),
+        bloom_limiar: bloom_base.as_ref().map_or(1.0, |b| b.limiar),
+    };
+
+    let mut algum_influenciou = false;
+    for (
+        ent_cam,
+        tr_cam,
+        gt_cam,
+        amb_opt,
+        fog_opt,
+        cg_opt,
+        bloom_opt,
+        vin_opt,
+        aberr_opt,
+        neb_av_opt,
+        pilha_opt,
+    ) in &mut cameras
+    {
+        let ponto = gt_cam.map_or(tr_cam.translation, GlobalTransform::translation);
+        let res = volume::avaliar_volumes(ponto, &base_eval, &vols);
+        if res.tem_influencia {
+            algum_influenciou = true;
+        }
+        if !res.tem_influencia && !base_res.volumes_ativos_antes {
+            continue;
+        }
+
+        // 1. Luz ambiente.
+        let cor_amb = res
+            .ambiente_cor
+            .map(volume::vec3_srgb)
+            .unwrap_or(amb_base.cor);
+        let int_amb = res
+            .ambiente_intensidade
+            .unwrap_or(amb_base.intensidade)
+            .clamp(0.0, 100.0);
+        if res.ambiente_cor.is_some() || res.ambiente_intensidade.is_some() {
+            if let Some(mut amb) = amb_opt {
+                amb.color = cor(cor_amb);
+                amb.brightness = AMBIENTE * int_amb;
+            } else {
+                commands.entity(ent_cam).insert(AmbientLight {
+                    color: cor(cor_amb),
+                    brightness: AMBIENTE * int_amb,
+                    affects_lightmapped_meshes: false,
+                });
+            }
+        } else if base_res.volumes_ativos_antes {
+            match &vb.ambiente {
+                Some(a) => {
+                    if let Some(mut amb) = amb_opt {
+                        amb.color = cor(a.cor);
+                        amb.brightness = AMBIENTE * a.intensidade;
+                    }
+                }
+                None if amb_opt.is_some() => {
+                    commands.entity(ent_cam).remove::<AmbientLight>();
+                }
+                None => {}
+            }
+        }
+
+        // 2. Neblina à distância.
+        if !script_sem_neblina {
+            let quer_neb = res.neblina_cor.is_some()
+                || res.neblina_inicio.is_some()
+                || res.neblina_fim.is_some()
+                || res.neblina_densidade.is_some();
+            if quer_neb {
+                let c = if script_neblina_cor {
+                    cor(base_eval.neblina_cor)
+                } else {
+                    cor(res
+                        .neblina_cor
+                        .map(volume::vec3_srgb)
+                        .unwrap_or(base_eval.neblina_cor))
+                };
+                let queda_nova = if script_neblina_dist {
+                    None
+                } else if let Some(d) = res.neblina_densidade {
+                    Some(FogFalloff::Exponential {
+                        density: d.clamp(0.0, 10.0),
+                    })
+                } else if res.neblina_inicio.is_some() || res.neblina_fim.is_some() {
+                    let ini = res.neblina_inicio.unwrap_or(neb_ini_base).max(0.0);
+                    let fim = res.neblina_fim.unwrap_or(neb_fim_base).max(ini + 0.1);
+                    Some(FogFalloff::Linear {
+                        start: ini,
+                        end: fim,
+                    })
+                } else {
+                    None
+                };
+                if let Some(mut fog) = fog_opt {
+                    fog.color = c;
+                    if let Some(q) = queda_nova {
+                        fog.falloff = q;
+                    }
+                } else {
+                    let falloff = queda_nova.unwrap_or(FogFalloff::Linear {
+                        start: neb_ini_base,
+                        end: neb_fim_base,
+                    });
+                    commands.entity(ent_cam).insert(DistanceFog {
+                        color: c,
+                        falloff,
+                        ..default()
+                    });
+                }
+            } else if base_res.volumes_ativos_antes {
+                match &neb_base {
+                    Some(n) => {
+                        if let Some(mut fog) = fog_opt {
+                            fog.color = cor(n.cor);
+                            fog.falloff = match n.queda {
+                                QuedaDaNeblina::Linear { inicio, fim } => FogFalloff::Linear {
+                                    start: inicio,
+                                    end: fim,
+                                },
+                                QuedaDaNeblina::Densidade(density) => {
+                                    FogFalloff::Exponential { density }
+                                }
+                                QuedaDaNeblina::ExponencialQuadratica(density) => {
+                                    FogFalloff::ExponentialSquared { density }
+                                }
+                                QuedaDaNeblina::Atmosferica {
+                                    extincao,
+                                    dispersao,
+                                } => FogFalloff::Atmospheric {
+                                    extinction: Vec3::from(extincao),
+                                    inscattering: Vec3::from(dispersao),
+                                },
+                            };
+                        }
+                    }
+                    None if fog_opt.is_some() => {
+                        commands.entity(ent_cam).remove::<DistanceFog>();
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        // 3. Neblina por altura (in-place quando já ativa).
+        if let Some(mut neb_av) = neb_av_opt {
+            if res.neblina_altura_cor.is_some() || res.neblina_altura_densidade.is_some() {
+                let alt = neb_av.altura.get_or_insert_default();
+                alt.ligada = true;
+                if let Some(c) = res.neblina_altura_cor {
+                    alt.cor = volume::vec3_srgb(c);
+                }
+                if let Some(d) = res.neblina_altura_densidade {
+                    alt.densidade = d.clamp(0.0, 5.0);
+                }
+            } else if base_res.volumes_ativos_antes {
+                neb_av.altura = neb_alt_base.clone();
+            }
+        }
+
+        // 4. Pós-processamento (`ColorGrading`, `Vignette`, `ChromaticAberration`).
+        if let Some(mut cg) = cg_opt {
+            let exp = if script_exposicao {
+                pos_base.exposicao
+            } else {
+                res.exposicao
+                    .unwrap_or(pos_base.exposicao)
+                    .clamp(-10.0, 10.0)
+            };
+            let sat = if script_saturacao {
+                pos_base.saturacao
+            } else {
+                res.saturacao.unwrap_or(pos_base.saturacao).clamp(0.0, 3.0)
+            };
+            let con = res.contraste.unwrap_or(pos_base.contraste).clamp(0.0, 3.0);
+            let temp = res
+                .temperatura
+                .unwrap_or(pos_base.temperatura)
+                .clamp(-1.0, 1.0);
+            let matiz = res.matiz.unwrap_or(pos_base.matiz).clamp(-1.0, 1.0);
+            if (cg.global.exposure - exp).abs() > 1e-4 {
+                cg.global.exposure = exp;
+            }
+            if (cg.global.post_saturation - sat).abs() > 1e-4 {
+                cg.global.post_saturation = sat;
+            }
+            if (cg.global.temperature - temp).abs() > 1e-4 {
+                cg.global.temperature = temp;
+            }
+            if (cg.global.tint - matiz).abs() > 1e-4 {
+                cg.global.tint = matiz;
+            }
+            if (cg.midtones.contrast - con).abs() > 1e-4 {
+                cg.shadows.contrast = con;
+                cg.midtones.contrast = con;
+                cg.highlights.contrast = con;
+            }
+        }
+
+        let vin = res.vinheta.unwrap_or(pos_base.vinheta).clamp(0.0, 1.0);
+        if vin > 1e-4 {
+            if let Some(mut v) = vin_opt {
+                if (v.intensity - vin).abs() > 1e-4 {
+                    v.intensity = vin;
+                }
+            } else {
+                commands.entity(ent_cam).insert(Vignette {
+                    intensity: vin,
+                    ..default()
+                });
+            }
+        } else if vin_opt.is_some() {
+            commands.entity(ent_cam).remove::<Vignette>();
+        }
+
+        let ab = res.aberracao.unwrap_or(pos_base.aberracao).clamp(0.0, 0.1);
+        if ab > 1e-5 {
+            if let Some(mut a) = aberr_opt {
+                if (a.intensity - ab).abs() > 1e-5 {
+                    a.intensity = ab;
+                }
+            } else {
+                commands.entity(ent_cam).insert(ChromaticAberration {
+                    intensity: ab,
+                    ..default()
+                });
+            }
+        } else if aberr_opt.is_some() {
+            commands.entity(ent_cam).remove::<ChromaticAberration>();
+        }
+
+        // 5. Bloom (in-place).
+        if !script_bloom && let Some(mut bloom) = bloom_opt {
+            let b_int = res
+                .bloom_intensidade
+                .unwrap_or(base_eval.bloom_intensidade)
+                .clamp(0.0, 2.0);
+            let b_lim = res
+                .bloom_limiar
+                .unwrap_or(base_eval.bloom_limiar)
+                .clamp(0.0, 100.0);
+            if (bloom.intensity - b_int).abs() > 1e-4 {
+                bloom.intensity = b_int;
+            }
+            if (bloom.prefilter.threshold - b_lim).abs() > 1e-4 {
+                bloom.prefilter.threshold = b_lim;
+            }
+        }
+
+        // 6. Parâmetros numéricos de shaders WGSL em `Visual::efeitos_pos` (in-place).
+        if let Some(mut pilha) = pilha_opt
+            && (!res.parametros_pos.is_empty() || base_res.volumes_ativos_antes)
+        {
+            for (efeito, (arquivo, layout, base_params)) in
+                pilha.efeitos.iter_mut().zip(&base_res.efeitos_meta)
+            {
+                if res.parametros_pos.is_empty() {
+                    let (slots, _) = layout.empacotar(base_params, None, None);
+                    if efeito.slots != slots {
+                        efeito.slots = slots;
+                    }
+                    continue;
+                }
+                let mut mesclado = base_params.clone();
+                let mut mudou_algum = false;
+                for (def, _) in &layout.itens {
+                    let alvo = res
+                        .parametros_pos
+                        .get(&format!("{arquivo}:{}", def.nome))
+                        .or_else(|| res.parametros_pos.get(&def.nome));
+                    if let Some(&(val_alvo, peso_w)) = alvo {
+                        let base_v = mesclado.get(&def.nome).unwrap_or(&def.padrao);
+                        if let shader_params::ValorDeParametro::Float(b) = *base_v {
+                            let mist = b + (val_alvo - b) * peso_w;
+                            mesclado.insert(
+                                def.nome.clone(),
+                                shader_params::ValorDeParametro::Float(mist),
+                            );
+                            mudou_algum = true;
+                        }
+                    }
+                }
+                if mudou_algum {
+                    let (slots, _) = layout.empacotar(&mesclado, None, None);
+                    if efeito.slots != slots {
+                        efeito.slots = slots;
+                    }
+                }
+            }
+        }
+    }
+
+    base_res.volumes_ativos_antes = algum_influenciou;
+}
+
+/// Remove `GeneratedEnvironmentMapLight` após a filtragem inicial na GPU concluir,
+/// preservando o `EnvironmentMapLight` pronto (difuso + especular) com custo zero por quadro.
+fn congelar_ambiente_gerado(
+    mut commands: Commands,
+    filtro: Res<FiltroAmbienteGpu>,
+    cameras: Query<(Entity, Has<EnvironmentMapLight>), With<GeneratedEnvironmentMapLight>>,
+) {
+    if cameras.is_empty() {
+        return;
+    }
+    let todas_com_env = cameras.iter().all(|(_, tem_env)| tem_env);
+    if !todas_com_env {
+        filtro.quadros_prontos.store(0, Ordering::Release);
+        return;
+    }
+    if filtro.quadros_prontos.load(Ordering::Acquire) < QUADROS_FILTRO_IBL {
+        return;
+    }
+    for (entidade, _) in &cameras {
+        commands
+            .entity(entidade)
+            .remove::<GeneratedEnvironmentMapLight>();
+    }
+}
+
+/// Conta quadros em que todos os compute pipelines de `GeneratedEnvironmentMapLight`
+/// estão compilados e com bind groups ativos no `RenderApp`.
+fn registrar_filtro_ambiente_concluido(
+    filtro: Res<FiltroAmbienteGpu>,
+    pipelines: Option<Res<GeneratorPipelines>>,
+    cache: Res<PipelineCache>,
+    ativos: Query<(), With<GeneratorBindGroups>>,
+) {
+    if ativos.is_empty() {
+        return;
+    }
+    let Some(p) = pipelines else {
+        return;
+    };
+    let prontos = cache.get_compute_pipeline(p.copy).is_some()
+        && cache.get_compute_pipeline(p.downsample_first).is_some()
+        && cache.get_compute_pipeline(p.downsample_second).is_some()
+        && cache.get_compute_pipeline(p.radiance).is_some()
+        && cache.get_compute_pipeline(p.irradiance).is_some();
+    if prontos {
+        filtro.quadros_prontos.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 pub struct VisualPlugin;
 
+/// O limite de envio à placa por quadro, pedido em `projeto.ron`.
+fn limitar_envio(
+    mut commands: Commands,
+    config: Option<Res<crate::config::ConfigDoProjeto>>,
+    mut atual: Local<u32>,
+) {
+    let quer = config.map_or(0, |c| c.envio_por_quadro_mb);
+    if *atual != quer {
+        *atual = quer;
+        use bevy::render::render_asset::RenderAssetBytesPerFrame as Limite;
+        commands.insert_resource(if quer == 0 {
+            Limite::default()
+        } else {
+            Limite::new(quer as usize * 1024 * 1024)
+        });
+    }
+}
+
 impl Plugin for VisualPlugin {
     fn build(&self, app: &mut App) {
+        let filtro = FiltroAmbienteGpu::default();
         app.init_resource::<VisualNoPlay>()
             .init_resource::<EstadoResolucaoInterna>()
             .init_resource::<BloomExplicitoAtivo>()
+            .init_resource::<BaseVisualCamera>()
+            .insert_resource(filtro.clone())
             .add_plugins((
                 shader::ShaderPlugin,
                 pos_efeitos::PosEfeitosPlugin,
                 neblina::NeblinaAvancadaPlugin,
+                lod::LodPlugin,
+                decal::DecalPlugin,
+                sondas::SondasPlugin,
+                clima::ClimaPlugin,
+                agua::AguaPlugin,
+                luz_2d::Luz2dPlugin,
+                hlod::HlodPlugin,
+                reflexos::ReflexosPlugin,
             ))
-            .add_systems(Update, aplicar_nas_cameras)
+            .add_systems(
+                Update,
+                (
+                    texturas::ajustar_compressao.run_if(resource_exists::<texturas::Texturas>),
+                    limitar_envio,
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    aplicar_nas_cameras,
+                    aplicar_volumes_visuais,
+                    congelar_ambiente_gerado,
+                )
+                    .chain(),
+            )
             .add_systems(
                 PostUpdate,
-                resolucao::atualizar_resolucao_interna.before(TransformSystems::Propagate),
+                // Antes das câmeras: o Bevy recorta o `viewport` para caber na
+                // imagem interna, e a vista do editor encolheria a cada quadro.
+                resolucao::atualizar_resolucao_interna
+                    .before(bevy::camera::CameraUpdateSystems)
+                    .before(TransformSystems::Propagate),
             );
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.insert_resource(filtro).add_systems(
+                Render,
+                registrar_filtro_ambiente_concluido
+                    .after(RenderSystems::PrepareBindGroups)
+                    .before(RenderSystems::Render),
+            );
+        }
     }
 }
 

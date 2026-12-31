@@ -524,7 +524,7 @@ pub fn icone(pintor: &egui::Painter, c: egui::Pos2, tipo: &Tipo, cor: Color32) {
     }
 }
 
-pub fn modelos() -> [(&'static str, Tipo); 21] {
+pub fn modelos() -> [(&'static str, Tipo); 26] {
     let cinza = (180, 180, 180);
     [
         (
@@ -722,6 +722,11 @@ pub fn modelos() -> [(&'static str, Tipo); 21] {
                 ancora: Ancora::Centro,
             },
         ),
+        ("Decal", Tipo::Vazio),
+        ("Volume visual", Tipo::Vazio),
+        ("Sonda de luz", Tipo::Vazio),
+        ("Água", Tipo::Vazio),
+        ("Luz 2D", Tipo::Vazio),
     ]
 }
 
@@ -737,11 +742,16 @@ const LUZES: &[(&str, &str)] = &[
     ("Sol", "Sol (direcional)"),
     ("Luz pontual", "Luz pontual"),
     ("Holofote", "Holofote"),
+    ("Luz 2D", "Luz 2D"),
 ];
 const MUNDO: &[(&str, &str)] = &[
     ("Terreno", "Terreno"),
     ("Vegetacao", "Vegetação"),
+    ("Água", "Água (superfície)"),
     ("Trecho", "Trecho (carregado aos poucos)"),
+    ("Decal", "Decal 3D"),
+    ("Volume visual", "Volume visual (área)"),
+    ("Sonda de luz", "Sonda de luz / reflexo"),
 ];
 const UI_CONTAINERS: &[(&str, &str)] = &[("Canvas", "Canvas")];
 const UI_BASICOS: &[(&str, &str)] = &[
@@ -845,9 +855,51 @@ pub fn executar(
 ) {
     let ordem = NaCena(objetos.iter().map(|item| item.1.0 + 1).max().unwrap_or(0));
     match acao {
-        Acao::Criar(nome, tipo) => {
-            let nome = nome_livre(objetos, &HashSet::new(), nome);
+        Acao::Criar(nome_base, tipo) => {
+            let nome = nome_livre(objetos, &HashSet::new(), nome_base);
             let mut posicao = Transform::from_xyz(0.0, 1.0, 0.0);
+            let mut visual_inicial = None;
+            match nome_base {
+                "Decal" => {
+                    posicao =
+                        Transform::from_xyz(0.0, 0.25, 0.0).with_scale(Vec3::new(2.0, 0.5, 2.0));
+                    visual_inicial = Some(Visual {
+                        decal: Some(crate::visual::ConfigDecal::default()),
+                        ..default()
+                    });
+                }
+                "Volume visual" => {
+                    posicao =
+                        Transform::from_xyz(0.0, 2.0, 0.0).with_scale(Vec3::new(8.0, 4.0, 8.0));
+                    visual_inicial = Some(Visual {
+                        volume_visual: Some(crate::visual::VolumeVisual::default()),
+                        ..default()
+                    });
+                }
+                "Sonda de luz" => {
+                    posicao =
+                        Transform::from_xyz(0.0, 2.5, 0.0).with_scale(Vec3::new(10.0, 6.0, 10.0));
+                    visual_inicial = Some(Visual {
+                        sonda: Some(crate::visual::SondaDeLuz::default()),
+                        ..default()
+                    });
+                }
+                "Água" => {
+                    posicao = Transform::from_xyz(0.0, 0.0, 0.0);
+                    visual_inicial = Some(Visual {
+                        agua: Some(crate::visual::ConfigAgua::default()),
+                        ..default()
+                    });
+                }
+                "Luz 2D" => {
+                    posicao = Transform::from_xyz(0.0, 0.0, 0.0);
+                    visual_inicial = Some(Visual {
+                        luz_2d: Some(crate::visual::Luz2d::default()),
+                        ..default()
+                    });
+                }
+                _ => {}
+            }
             // O holofote nasce acima, apontado para o chão.
             if matches!(tipo, Tipo::Holofote { .. }) {
                 posicao = Transform::from_xyz(0.0, 4.0, 0.0)
@@ -904,6 +956,9 @@ pub fn executar(
             }
             if let Some(fisica) = fisica {
                 novo.insert(fisica);
+            }
+            if let Some(visual) = visual_inicial {
+                novo.insert(visual);
             }
             selecionado.so(novo.id());
         }

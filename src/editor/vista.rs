@@ -155,17 +155,32 @@ pub fn ajustar_cameras(
     for (mut camera, mut projecao, editor) in &mut cameras {
         let do_editor = editor.is_some();
         // Com o painel da vista escondido, nenhuma câmera desenha.
-        camera.is_active = area.0.is_some() && do_editor == (*aba == Aba::Cena);
+        let ativa = area.0.is_some() && do_editor == (*aba == Aba::Cena);
+        if camera.is_active != ativa {
+            camera.is_active = ativa;
+        }
         if let Some(editor) = editor {
             if editor.modo_2d {
                 let altura = editor.altura_2d.max(0.5);
+                let modo = bevy::camera::ScalingMode::FixedVertical {
+                    viewport_height: altura,
+                };
                 match &mut *projecao {
                     Projection::Orthographic(o) => {
-                        o.scaling_mode = bevy::camera::ScalingMode::FixedVertical {
-                            viewport_height: altura,
-                        };
-                        o.near = -1000.0;
-                        o.far = 1000.0;
+                        let mesmo_modo = matches!(
+                            o.scaling_mode,
+                            bevy::camera::ScalingMode::FixedVertical { viewport_height }
+                                if (viewport_height - altura).abs() < 1e-4
+                        );
+                        if !mesmo_modo {
+                            o.scaling_mode = modo;
+                        }
+                        if (o.near - -1000.0).abs() > 1e-3 {
+                            o.near = -1000.0;
+                        }
+                        if (o.far - 1000.0).abs() > 1e-3 {
+                            o.far = 1000.0;
+                        }
                     }
                     _ => *projecao = crate::visual::projecao_ortografica(altura),
                 }
@@ -174,13 +189,23 @@ pub fn ajustar_cameras(
             }
         }
         if let Some(viewport) = &viewport {
-            camera.viewport = Some(viewport.clone());
+            let mesmo_vp = camera.viewport.as_ref().is_some_and(|v| {
+                v.physical_position == viewport.physical_position
+                    && v.physical_size == viewport.physical_size
+                    && v.depth == viewport.depth
+            });
+            if !mesmo_vp {
+                camera.viewport = Some(viewport.clone());
+            }
             // Em área estreita, abre o ângulo vertical para não cortar os lados.
             let medida = viewport.physical_size.as_vec2();
             let proporcao = (medida.x / medida.y).min(1.0);
             let angulo = 2.0 * ((std::f32::consts::FRAC_PI_8).tan() / proporcao).atan();
-            if let Projection::Perspective(p) = &mut *projecao {
-                p.fov = angulo;
+            if let Projection::Perspective(p) = &*projecao
+                && (p.fov - angulo).abs() > 1e-5
+                && let Projection::Perspective(p_mut) = &mut *projecao
+            {
+                p_mut.fov = angulo;
             }
         }
     }
@@ -903,16 +928,134 @@ type ObjetoDaLigacao<'w, 's> = Query<
     With<NaCena>,
 >;
 
-/// Área com custo, salto, patrulha e alcance do som 3D do que está selecionado.
+/// Área com custo, salto, patrulha, alcance do som 3D e gizmos de Decal, Volume Visual e Sonda de Luz.
 pub fn desenhar_ligacoes(
     mut gizmos: Gizmos<Frente>,
     aba: Res<Aba>,
     selecionado: Res<Selecionado>,
     objetos: ObjetoDaLigacao,
     sons: Query<(Entity, &Transform, &Audio), With<NaCena>>,
+    visuais: Query<
+        (
+            Entity,
+            &Transform,
+            Option<&GlobalTransform>,
+            &crate::visual::Visual,
+        ),
+        With<NaCena>,
+    >,
 ) {
     if *aba != Aba::Cena {
         return;
+    }
+    for (entidade, tr, gt, vis) in &visuais {
+        let sel = selecionado.contem(entidade);
+        let (esc, rot, pos) = gt.map_or((tr.scale, tr.rotation, tr.translation), |g| {
+            g.to_scale_rotation_translation()
+        });
+        let pose = Isometry3d::new(pos, rot);
+        // Gizmo de Decal 3D (G19): caixa de projeção + seta direcional -Y.
+        if let Some(d) = vis.decal.as_ref().filter(|d| d.ativo) {
+            let cor = if sel {
+                Color::srgb(0.25, 0.92, 1.0)
+            } else {
+                Color::srgba(0.25, 0.85, 0.95, 0.35)
+            };
+            let _ = d;
+            gizmos.primitive_3d(&Cuboid::from_size(esc.abs()), pose, cor);
+            let topo = pos + rot * Vec3::new(0.0, esc.y.abs() * 0.45, 0.0);
+            let base = pos + rot * Vec3::new(0.0, -esc.y.abs() * 0.45, 0.0);
+            gizmos.arrow(topo, base, cor);
+        }
+        // Gizmo de Volume Visual (G20): caixa/esfera interna + margem de transição externa.
+        if let Some(vol) = vis.volume_visual.as_ref().filter(|v| v.ativo)
+            && vol.modo != crate::visual::ModoVolumeVisual::Global
+        {
+            let cor_int = if sel {
+                Color::srgb(0.88, 0.35, 1.0)
+            } else {
+                Color::srgba(0.85, 0.35, 1.0, 0.35)
+            };
+            let cor_ext = cor_int.with_alpha(if sel { 0.45 } else { 0.16 });
+            match vol.modo {
+                crate::visual::ModoVolumeVisual::Caixa => {
+                    let tam = esc.abs();
+                    gizmos.primitive_3d(&Cuboid::from_size(tam), pose, cor_int);
+                    if vol.distancia_transicao > 0.01 {
+                        let ext = tam + Vec3::splat(vol.distancia_transicao * 2.0);
+                        gizmos.primitive_3d(&Cuboid::from_size(ext), pose, cor_ext);
+                    }
+                }
+                crate::visual::ModoVolumeVisual::Esfera => {
+                    let raio = esc.abs().max_element() * 0.5;
+                    gizmos.sphere(pose, raio, cor_int);
+                    if vol.distancia_transicao > 0.01 {
+                        gizmos.sphere(pose, raio + vol.distancia_transicao, cor_ext);
+                    }
+                }
+                crate::visual::ModoVolumeVisual::Global => {}
+            }
+        }
+        // Gizmo de Sonda de Luz / Reflexo (G21): volume de influência, borda de falloff e esfera central.
+        if let Some(sonda) = vis.sonda.as_ref().filter(|s| s.ativa) {
+            let cor = if sel {
+                Color::srgb(1.0, 0.82, 0.25)
+            } else {
+                Color::srgba(1.0, 0.8, 0.25, 0.4)
+            };
+            let tam = esc.abs();
+            gizmos.sphere(pose, 0.28, cor);
+            if sel {
+                gizmos.primitive_3d(&Cuboid::from_size(tam), pose, cor);
+                let inner = Vec3::new(
+                    tam.x * (1.0 - sonda.suavizacao_borda.0.clamp(0.0, 0.98)),
+                    tam.y * (1.0 - sonda.suavizacao_borda.1.clamp(0.0, 0.98)),
+                    tam.z * (1.0 - sonda.suavizacao_borda.2.clamp(0.0, 0.98)),
+                );
+                gizmos.primitive_3d(&Cuboid::from_size(inner), pose, cor.with_alpha(0.45));
+            }
+        }
+        // Gizmo de Volume de Neblina (quando selecionado).
+        if sel && let Some(neb) = vis.volume_de_neblina.as_ref().filter(|n| n.ativo) {
+            let cor = Color::srgba(0.7, 0.85, 0.95, 0.65);
+            match neb.forma {
+                crate::visual::FormaDoVolumeDeNeblina::Caixa => {
+                    gizmos.primitive_3d(&Cuboid::from_size(esc.abs()), pose, cor);
+                }
+                crate::visual::FormaDoVolumeDeNeblina::Esfera => {
+                    gizmos.sphere(pose, esc.abs().max_element() * 0.5, cor);
+                }
+            }
+        }
+        // Gizmo de Superfície de Água (G23): contorno horizontal em ciano quando selecionada.
+        if sel && let Some(ag) = vis.agua.as_ref().filter(|a| a.ativo) {
+            let cor = Color::srgb(0.2, 0.82, 0.98);
+            let tam = Vec3::new(
+                ag.tamanho.0.max(0.1) * esc.x.abs(),
+                0.08,
+                ag.tamanho.1.max(0.1) * esc.z.abs(),
+            );
+            gizmos.primitive_3d(&Cuboid::from_size(tam), pose, cor);
+        }
+        // Gizmo de Luz 2D (G24): círculo de alcance no plano XY + cone para holofote.
+        if let Some(l2d) = vis.luz_2d.as_ref().filter(|l| l.ligada) {
+            let base_c = Color::srgb_u8(l2d.cor.0, l2d.cor.1, l2d.cor.2);
+            let cor = if sel { base_c } else { base_c.with_alpha(0.35) };
+            gizmos.circle(Isometry3d::from_translation(pos), 0.22, cor);
+            if sel && l2d.tipo != crate::visual::TipoLuz2d::Ambiente {
+                let r = l2d.alcance.max(0.05);
+                gizmos.circle(Isometry3d::from_translation(pos), r, cor.with_alpha(0.65));
+                if l2d.tipo == crate::visual::TipoLuz2d::Holofote {
+                    let dir = (rot * Vec3::X).truncate().normalize_or(Vec2::X);
+                    let ang = (l2d.angulo * 0.5).to_radians();
+                    for sinal in [-1.0_f32, 1.0] {
+                        let (s, c) = (sinal * ang).sin_cos();
+                        let v = Vec3::new(dir.x * c - dir.y * s, dir.x * s + dir.y * c, 0.0);
+                        gizmos.line(pos, pos + v * r, cor);
+                    }
+                }
+            }
+        }
     }
     for (entidade, transform, audio) in &sons {
         if !audio.espacial || !selecionado.contem(entidade) {

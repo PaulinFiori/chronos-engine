@@ -143,10 +143,10 @@ pub fn desenhar(
         );
         cartao(
             ui,
-            "Partíc. (emiss.)",
+            "Partíc. CPU / GPU",
             &format!(
-                "{} ({})",
-                desempenho.particulas_vivas, desempenho.emissores_ativos
+                "{} / {} ({})",
+                desempenho.particulas_cpu, desempenho.particulas_gpu, desempenho.emissores_ativos
             ),
             paleta.texto,
         );

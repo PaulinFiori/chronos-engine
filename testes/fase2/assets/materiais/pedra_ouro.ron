@@ -1,0 +1,6 @@
+(
+    pai: Some("materiais/pedra_mestre.ron"),
+    cor: (238, 198, 112),
+    metalico: 0.92,
+    rugosidade: 0.14,
+)

@@ -14,6 +14,7 @@ use bevy::{
     ecs::system::SystemParam,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+    world_serialization::WorldAsset,
 };
 
 use crate::{
@@ -41,6 +42,12 @@ enum Estado {
         proximo: usize,
     },
     Dentro,
+    /// Lido e com os modelos carregando, antes de o alvo chegar (G27).
+    Pronto {
+        fila: Vec<Objeto>,
+        /// Segura os modelos na memória até o trecho entrar ou ficar longe.
+        _modelos: Vec<Handle<WorldAsset>>,
+    },
     /// O arquivo não presta: não tenta de novo neste Play.
     Ruim,
 }
@@ -153,6 +160,23 @@ pub struct Mundo<'w, 's> {
     >,
 }
 
+/// Até quantas vezes o raio o trecho vai sendo lido e carregado de antemão.
+const ANTECIPA: f32 = 1.6;
+
+/// Pede os modelos do trecho antes, para não engasgar quando ele entrar.
+fn pedir_modelos(servidor: &AssetServer, fila: &[Objeto]) -> Vec<Handle<WorldAsset>> {
+    let mut arquivos = BTreeSet::new();
+    for objeto in fila {
+        if let Tipo::Modelo { arquivo } = &objeto.tipo {
+            arquivos.insert(arquivo.as_str());
+        }
+    }
+    arquivos
+        .into_iter()
+        .map(|a| cena::carregar_cena_do_modelo(servidor, a))
+        .collect()
+}
+
 pub fn atualizar(
     mut commands: Commands,
     jogo: Res<Jogo>,
@@ -161,6 +185,7 @@ pub fn atualizar(
     mut trechos: ResMut<Trechos>,
     mut scripts: ResMut<Scripts>,
     mut console: ResMut<Console>,
+    servidor: Option<Res<AssetServer>>,
 ) {
     if !jogo.rodando() || jogo.pausa_do_jogo {
         return;
@@ -200,14 +225,17 @@ pub fn atualizar(
         let distancia = posicao.map(|p| p.xz().distance(transform.translation.xz()));
         let fora = matches!(trecho.estado, Estado::Fora);
         let limite = if fora { *raio } else { *raio * FOLGA };
-        let quer = trechos
-            .forcados
-            .get(nome.as_str())
-            .copied()
-            .unwrap_or_else(|| distancia.is_some_and(|d| d <= limite));
+        let forcado = trechos.forcados.get(nome.as_str()).copied();
+        let quer = forcado.unwrap_or_else(|| distancia.is_some_and(|d| d <= limite));
+        // Perto o bastante para ir preparando, sem pôr nada na cena.
+        let perto = !quer && forcado.is_none() && distancia.is_some_and(|d| d <= *raio * ANTECIPA);
+        let posto = matches!(trecho.estado, Estado::Entrando { .. } | Estado::Dentro);
 
-        if !quer {
-            if matches!(trecho.estado, Estado::Fora | Estado::Ruim) {
+        if !quer && (posto || !perto) {
+            if !posto {
+                if !matches!(trecho.estado, Estado::Ruim) {
+                    trecho.estado = Estado::Fora;
+                }
                 continue;
             }
             for (indice, objeto) in trecho.postos.drain(..) {
@@ -222,7 +250,7 @@ pub fn atualizar(
             continue;
         }
 
-        if fora {
+        if matches!(trecho.estado, Estado::Fora) {
             trecho.arquivo = arquivo.clone();
             let caminho = projeto.raiz.join(arquivo);
             let onde = transform.translation;
@@ -232,7 +260,7 @@ pub fn atualizar(
         }
         if let Estado::Lendo(tarefa) = &mut trecho.estado {
             // No primeiro passo o chão precisa existir: espera o arquivo.
-            let lido = if comecando {
+            let lido = if comecando && quer {
                 Some(block_on(tarefa))
             } else {
                 block_on(poll_once(tarefa))
@@ -243,23 +271,29 @@ pub fn atualizar(
                     console.escrever(format!("Erro no trecho {}: {erro}", trecho.arquivo));
                     trecho.estado = Estado::Ruim;
                 }
-                Some(Ok(mut fila)) => {
-                    let ocupados = ocupados.get_or_insert_with(|| {
-                        mundo.objetos.iter().map(|o| o.1.to_string()).collect()
-                    });
-                    renomear(&mut fila, ocupados);
-                    let primeiro = scripts.proximo_numero;
-                    scripts.proximo_numero += fila.len() as u32;
-                    for objeto in &mut fila {
-                        objeto.pai = objeto.pai.map(|p| primeiro + p);
-                    }
-                    trecho.estado = Estado::Entrando {
-                        fila,
-                        primeiro,
-                        proximo: 0,
-                    };
+                Some(Ok(fila)) => {
+                    let _modelos = servidor
+                        .as_deref()
+                        .map_or_else(Vec::new, |s| pedir_modelos(s, &fila));
+                    trecho.estado = Estado::Pronto { fila, _modelos };
                 }
             }
+        }
+        if quer && let Estado::Pronto { fila, .. } = &mut trecho.estado {
+            let mut fila = std::mem::take(fila);
+            let ocupados = ocupados
+                .get_or_insert_with(|| mundo.objetos.iter().map(|o| o.1.to_string()).collect());
+            renomear(&mut fila, ocupados);
+            let primeiro = scripts.proximo_numero;
+            scripts.proximo_numero += fila.len() as u32;
+            for objeto in &mut fila {
+                objeto.pai = objeto.pai.map(|p| primeiro + p);
+            }
+            trecho.estado = Estado::Entrando {
+                fila,
+                primeiro,
+                proximo: 0,
+            };
         }
         if let Estado::Entrando {
             fila,

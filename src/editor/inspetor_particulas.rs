@@ -76,9 +76,9 @@ fn cor(ui: &mut egui::Ui, nome: &str, valor: &mut (u8, u8, u8, u8)) {
     });
 }
 
-fn inteiro(ui: &mut egui::Ui, nome: &str, valor: &mut u32) {
+fn inteiro_faixa(ui: &mut egui::Ui, nome: &str, valor: &mut u32, max: u32) {
     linha(ui, nome, |ui| {
-        ui.add(egui::DragValue::new(valor).range(0..=5000));
+        ui.add(egui::DragValue::new(valor).range(0..=max));
     });
 }
 
@@ -93,12 +93,35 @@ fn campos(ui: &mut egui::Ui, p: &mut Particulas, projeto: &Projeto) {
     let imagens = projeto.todos(Item::Imagem);
     let materiais = projeto.todos(Item::Material);
     let shaders = projeto.todos(Item::Shader);
+    subtitulo(ui, "Simulação");
+    linha(ui, "Modo", |ui| {
+        egui::ComboBox::from_id_salt("modo_simulacao_particulas")
+            .selected_text(p.modo.nome())
+            .show_ui(ui, |ui| {
+                for m in crate::particulas::ModoSimulacaoParticulas::TODOS {
+                    ui.selectable_value(&mut p.modo, m, m.nome());
+                }
+            });
+    });
+    let eh_gpu = p.modo == crate::particulas::ModoSimulacaoParticulas::Gpu;
+    if eh_gpu {
+        ui.weak(
+            "GPU suporta até 65.536 partículas (formas, vento, gravidade, arrasto, rotação, spritesheet e mistura). Colisão, rastro e emissão por malha usam CPU. Fallback automático para CPU em WebGL2/servidor.",
+        );
+    }
+
     subtitulo(ui, "Emissão");
     ui.checkbox(&mut p.emitindo, "Emitindo");
-    numero(ui, "Por segundo", &mut p.por_segundo, 0.0..=2000.0);
-    inteiro(ui, "Rajada", &mut p.rajada);
+    let taxa_max = if eh_gpu { 50_000.0 } else { 2000.0 };
+    numero(ui, "Por segundo", &mut p.por_segundo, 0.0..=taxa_max);
+    let max_cap = if eh_gpu {
+        crate::particulas::MAXIMO_GPU
+    } else {
+        5000
+    };
+    inteiro_faixa(ui, "Rajada", &mut p.rajada, max_cap);
     ui.checkbox(&mut p.ao_iniciar, "Rajada ao iniciar");
-    inteiro(ui, "Máximo", &mut p.maximo);
+    inteiro_faixa(ui, "Máximo", &mut p.maximo, max_cap);
     ui.checkbox(&mut p.destruir_ao_acabar, "Destruir ao acabar");
 
     subtitulo(ui, "Movimento");
@@ -111,6 +134,7 @@ fn campos(ui: &mut egui::Ui, p: &mut Particulas, projeto: &Projeto) {
     trio(ui, "Centro", &mut p.centro);
     numero(ui, "Gravidade", &mut p.gravidade, -10.0..=10.0);
     numero(ui, "Arrasto", &mut p.arrasto, 0.0..=100.0);
+    numero(ui, "Vento global", &mut p.vento, 0.0..=5.0);
 
     subtitulo(ui, "Aparência");
     let mut traco = matches!(p.forma, FormaDaParticula::Traco { .. });

@@ -385,7 +385,12 @@ struct DesenhoDoMapa {
 }
 
 #[derive(Component)]
-struct FilhoDoMapa(Entity);
+pub(crate) struct FilhoDoMapa {
+    pub entity: Entity,
+    pub material_base: Handle<StandardMaterial>,
+    pub camada: i32,
+    pub pixelado: bool,
+}
 
 fn reler(versao: Res<VersaoDosMateriais>, mapas: Res<Mapas>, projeto: Res<Projeto>) {
     if versao.is_changed() {
@@ -403,12 +408,7 @@ fn limpar_play(jogo: Res<Jogo>, mut no_play: ResMut<MapasNoPlay>) {
 fn sincronizar(
     mut commands: Commands,
     objetos: Query<(Entity, &NaCena, &Tipo, Option<&FilhoDoMapa>)>,
-    mut desenhos: Query<(
-        &mut DesenhoDoMapa,
-        &mut Transform,
-        &Mesh3d,
-        &MeshMaterial3d<StandardMaterial>,
-    )>,
+    mut desenhos: Query<(&mut DesenhoDoMapa, &mut Transform, &Mesh3d)>,
     mapas: Res<Mapas>,
     no_play: Res<MapasNoPlay>,
     jogo: Res<Jogo>,
@@ -427,22 +427,41 @@ fn sincronizar(
         } = tipo
         else {
             if let Some(filho) = filho {
-                commands.entity(filho.0).despawn();
+                commands.entity(filho.entity).despawn();
                 commands.entity(entidade).remove::<FilhoDoMapa>();
             }
             continue;
         };
 
-        let (mapa_ref, versao_mapa, versao_play) = if jogo.rodando()
+        let guardado;
+        let (mapa_ref, versao_mapa, versao_play): (&MapaDeBlocos, u64, u64) = if jogo.rodando()
             && let Some((m, vp)) = no_play.alterados.get(&entidade)
         {
-            (std::borrow::Cow::Borrowed(m), 0u64, *vp)
+            (m, 0u64, *vp)
         } else {
             let Some((m, vm)) = mapas.obter(&projeto.raiz, arquivo) else {
                 continue;
             };
-            (std::borrow::Cow::Owned((*m).clone()), vm, 0u64)
+            guardado = m;
+            (&guardado, vm, 0u64)
         };
+
+        let z = profundidade(*camada, *ordem, na_cena.0);
+        // Caminho rápido sem alocar Strings quando nada mudou neste mapa.
+        if let Some(filho) = filho
+            && let Ok((atual, transform, _)) = desenhos.get(filho.entity)
+            && atual.arquivo == *arquivo
+            && atual.versao_mapa == versao_mapa
+            && atual.versao_play == versao_play
+            && atual.versao_arq == versao.0
+            && atual.camada == *camada
+            && atual.ordem == *ordem
+            && atual.imagem == mapa_ref.imagem
+            && atual.pixelado == mapa_ref.pixelado
+            && (transform.translation.z - z).abs() < 1e-6
+        {
+            continue;
+        }
 
         let estado = DesenhoDoMapa {
             arquivo: arquivo.clone(),
@@ -454,11 +473,9 @@ fn sincronizar(
             imagem: mapa_ref.imagem.clone(),
             pixelado: mapa_ref.pixelado,
         };
-        let z = profundidade(estado.camada, estado.ordem, na_cena.0);
 
         if let Some(filho) = filho
-            && let Ok((mut atual, mut transform, mesh_handle, mat_handle)) =
-                desenhos.get_mut(filho.0)
+            && let Ok((mut atual, mut transform, mesh_handle)) = desenhos.get_mut(filho.entity)
         {
             if *atual == estado && (transform.translation.z - z).abs() < 1e-6 {
                 continue;
@@ -469,7 +486,7 @@ fn sincronizar(
             if let Some(mut m) = meshes.get_mut(&mesh_handle.0) {
                 *m = mapa_ref.malha();
             }
-            if mudou_mat && let Some(mut mat) = materiais.get_mut(&mat_handle.0) {
+            if mudou_mat && let Some(mut mat) = materiais.get_mut(&filho.material_base) {
                 let tex = texturas.as_mut().and_then(|t| {
                     t.carregar_sprite(
                         &projeto.raiz,
@@ -479,6 +496,14 @@ fn sincronizar(
                     )
                 });
                 *mat = material_do_mapa(tex);
+            }
+            if filho.camada != estado.camada || filho.pixelado != estado.pixelado {
+                commands.entity(entidade).insert(FilhoDoMapa {
+                    entity: filho.entity,
+                    material_base: filho.material_base.clone(),
+                    camada: estado.camada,
+                    pixelado: estado.pixelado,
+                });
             }
             transform.translation.z = z;
             *atual = estado;
@@ -494,20 +519,28 @@ fn sincronizar(
             )
         });
         let malha = meshes.add(mapa_ref.malha());
+        let camada_val = estado.camada;
+        let pixelado_val = estado.pixelado;
         let material = materiais.add(material_do_mapa(tex));
         let filho_id = commands
             .spawn((
                 ChildOf(entidade),
                 Mesh3d(malha),
-                MeshMaterial3d(material),
+                MeshMaterial3d(material.clone()),
                 Transform::from_xyz(0.0, 0.0, z),
                 Visibility::Inherited,
                 estado,
             ))
             .id();
-        commands
-            .entity(entidade)
-            .insert((FilhoDoMapa(filho_id), Visibility::Inherited));
+        commands.entity(entidade).insert((
+            FilhoDoMapa {
+                entity: filho_id,
+                material_base: material,
+                camada: camada_val,
+                pixelado: pixelado_val,
+            },
+            Visibility::Inherited,
+        ));
     }
 }
 

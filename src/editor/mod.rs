@@ -15,6 +15,7 @@ mod dobras;
 pub mod eventos;
 pub(crate) mod extensoes;
 mod externo;
+mod grafo_shader;
 pub(crate) mod hierarquia;
 pub(crate) mod historico;
 mod icones;
@@ -315,6 +316,7 @@ struct Estado<'w, 's> {
     reselecionar: Local<'s, Vec<String>>,
     controles: controle::Controles<'w, 's>,
     animador: Local<'s, animador::Animador>,
+    grafo: Local<'s, grafo_shader::Editor>,
     traducoes_painel: Local<'s, traducoes::Painel>,
     traducoes: ResMut<'w, crate::idioma::Traducoes>,
     desempenho: ResMut<'w, crate::registro::Desempenho>,
@@ -869,6 +871,18 @@ fn desenhar_editor(
             );
         }
         Painel::Tutorial => tutorial::desenhar(ui),
+        Painel::Grafo => {
+            let saida = estado.grafo.desenhar(
+                ui,
+                &estado.projeto,
+                &mut estado.previa_de_material,
+                &mut estado.console,
+                editando,
+            );
+            if saida.mudou {
+                estado.versao.0 += 1;
+            }
+        }
         Painel::Animador => {
             let objetos = cena.p1();
             let principal = estado.selecionado.principal();
@@ -1198,6 +1212,16 @@ fn desenhar_editor(
     // O nome de um script no Inspetor também abre o editor.
     if let Some(arquivo) = inspetor::script_pedido(ctx) {
         editar = Some(estado.projeto.raiz.join(arquivo));
+    }
+    if abrir
+        .as_ref()
+        .is_some_and(|c| Item::de(c) == Some(Item::Grafo))
+        && let Some(caminho) = abrir.take()
+    {
+        match estado.grafo.abrir(&caminho) {
+            Ok(()) => estado.layout.mostrar(Painel::Grafo),
+            Err(erro) => estado.console.escrever(format!("Erro: {erro}")),
+        }
     }
     if let Some(caminho) = editar {
         abrir_script(&mut estado, &caminho);

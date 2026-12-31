@@ -22,7 +22,8 @@ pub struct VegetacaoPlugin;
 impl Plugin for VegetacaoPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Plantios>()
-            .add_systems(PreUpdate, (reler, preparar, aplicar).chain());
+            .add_systems(PreUpdate, (reler, preparar, aplicar).chain())
+            .add_systems(Update, balancar_com_vento);
     }
 }
 
@@ -43,9 +44,12 @@ struct Peca {
     onde: Affine3A,
 }
 
-/// Uma muda desenhada.
-#[derive(Component)]
-struct Desenhada;
+/// Uma muda desenhada, com rotação-base e fase para balanço orgânico pelo vento global (G22).
+#[derive(Component, Clone, Copy)]
+struct Desenhada {
+    rotacao_base: Quat,
+    fase: f32,
+}
 
 /// O que os filhos do objeto refletem.
 #[derive(Component, PartialEq)]
@@ -63,7 +67,7 @@ fn preparar(
     let Some(servidor) = servidor else {
         return;
     };
-    let mut postos: Vec<String> = moldes.iter().map(|m| m.0.clone()).collect();
+    let mut postos: Option<Vec<String>> = None;
     for tipo in &objetos {
         let Tipo::Vegetacao { arquivo } = tipo else {
             continue;
@@ -71,6 +75,7 @@ fn preparar(
         let Some((plantio, _)) = plantios.obter(&projeto.raiz, arquivo) else {
             continue;
         };
+        let postos = postos.get_or_insert_with(|| moldes.iter().map(|m| m.0.clone()).collect());
         for especie in &plantio.especies {
             let modelo = &especie.modelo;
             if modelo.is_empty() || postos.contains(modelo) {
@@ -232,6 +237,20 @@ fn aplicar(
         let Some((plantio, v)) = plantios.obter(&projeto.raiz, arquivo) else {
             continue;
         };
+        let esperados = plantio
+            .especies
+            .iter()
+            .filter(|e| !e.modelo.is_empty())
+            .count();
+        // Caminho rápido: todas as espécies de modelo já foram plantadas e nada mudou.
+        if let Some(p) = plantado
+            && p.0 == *arquivo
+            && p.1 == v
+            && p.2 == versao.0
+            && p.3 == esperados
+        {
+            continue;
+        }
         // Os modelos chegam depois: conta quantas espécies já têm peças.
         let prontos: Vec<Option<Vec<Peca>>> = plantio
             .especies
@@ -263,7 +282,7 @@ fn aplicar(
                 None if !especie.modelo.is_empty() => continue,
                 None => {
                     let dados = (!especie.material.is_empty())
-                        .then(|| Material::ler(&projeto.raiz.join(&especie.material)).ok())
+                        .then(|| Material::ler_resolvido(&projeto.raiz, &especie.material).ok())
                         .flatten()
                         .unwrap_or(Material {
                             cor: especie.cor,
@@ -300,12 +319,17 @@ fn aplicar(
             for muda in plantio.mudas.iter().filter(|m| m.0 as usize == indice) {
                 let base = muda.transform().compute_affine();
                 for peca in &pecas {
+                    let tr = Transform::from_matrix(Mat4::from(base * peca.onde));
+                    let fase = tr.translation.x * 0.53 + tr.translation.z * 0.41;
                     let mut nova = commands.spawn((
-                        Desenhada,
+                        Desenhada {
+                            rotacao_base: tr.rotation,
+                            fase,
+                        },
                         ChildOf(entidade),
                         Mesh3d(peca.malha.clone()),
                         MeshMaterial3d(peca.material.clone()),
-                        Transform::from_matrix(Mat4::from(base * peca.onde)),
+                        tr,
                     ));
                     if especie.distancia > 0.0 {
                         let longe = especie.distancia;
@@ -321,5 +345,40 @@ fn aplicar(
                 }
             }
         }
+    }
+}
+
+/// Inclina suavemente as mudas de vegetação acompanhando o vento global (`VentoAtivo`, G22).
+fn balancar_com_vento(
+    vento: Option<Res<crate::visual::clima::VentoAtivo>>,
+    mut mudas: Query<(&Desenhada, &mut Transform)>,
+    mut balancou_antes: Local<bool>,
+) {
+    let Some(vento) = vento else {
+        return;
+    };
+    if vento.forca_efetiva <= 1e-3 {
+        if *balancou_antes {
+            for (d, mut tr) in &mut mudas {
+                tr.rotation = d.rotacao_base;
+            }
+            *balancou_antes = false;
+        }
+        return;
+    }
+    *balancou_antes = true;
+    // Eixo perpendicular à direção do vento no plano XZ.
+    let eixo = Vec3::new(-vento.direcao.y, 0.0, vento.direcao.x).normalize_or_zero();
+    if eixo.length_squared() < 1e-4 {
+        return;
+    }
+    let freq = (vento.turbulencia * 1.1 + 1.4).clamp(0.5, 10.0);
+    for (d, mut tr) in &mut mudas {
+        let local = vento.amostrar(tr.translation).length();
+        let amp = (local * 0.025).clamp(0.0, 0.28);
+        let onda = (vento.tempo * freq + d.fase).sin() * 0.65
+            + (vento.tempo * freq * 1.7 + d.fase * 1.9).cos() * 0.35;
+        let incl = amp * (0.5 + 0.5 * onda);
+        tr.rotation = Quat::from_axis_angle(eixo, incl) * d.rotacao_base;
     }
 }

@@ -222,6 +222,20 @@ pub(super) fn configuracoes(
                                             "0 desliga. O que brilha é o que passa do branco, como partículas com Brilho alto",
                                         );
                                     ui.end_row();
+                                    ui.label("Comprimir texturas");
+                                    ui.checkbox(&mut c.comprimir_texturas, "BC1/BC3")
+                                        .on_hover_text(
+                                            "Gasta 4 a 8 vezes menos memória de vídeo, com perdas. Não vale para arte pixelada nem onde a placa não aceita",
+                                        );
+                                    ui.end_row();
+                                    ui.label("Envio à placa por quadro");
+                                    ui.add(
+                                        egui::DragValue::new(&mut c.envio_por_quadro_mb)
+                                            .suffix(" MB")
+                                            .range(0..=1024),
+                                    )
+                                    .on_hover_text("0 não limita. Um limite evita engasgos ao carregar trechos");
+                                    ui.end_row();
                                     ui.label("Limite de operações (scripts)");
                                     ui.add(
                                         egui::DragValue::new(&mut c.limite_de_operacoes)

@@ -530,7 +530,7 @@ fn reunir(entradas: &Entradas, por_metro: f32) -> (Vec<Superficie>, Vec<DonoLuz>
             }
             if !prims.is_empty() {
                 let chave_obj = chave(tipo, transform, None);
-                let mat_obj = material.and_then(|m| Material::ler(&raiz.join(&m.0)).ok());
+                let mat_obj = material.and_then(|m| Material::ler_resolvido(raiz, &m.0).ok());
                 for (idx, prim) in prims.into_iter().enumerate() {
                     let Some(m) = entradas.malhas.get(&prim.malha) else {
                         continue;
@@ -657,7 +657,7 @@ fn reunir(entradas: &Entradas, por_metro: f32) -> (Vec<Superficie>, Vec<DonoLuz>
                     .collect();
             }
             None => {
-                let dados = material.and_then(|m| Material::ler(&raiz.join(&m.0)).ok());
+                let dados = material.and_then(|m| Material::ler_resolvido(raiz, &m.0).ok());
                 let cor = match (&dados, tipo) {
                     (Some(m), _) => linear(m.cor) * media(raiz, &m.textura, &mut medias),
                     (
@@ -919,6 +919,7 @@ fn ler_atlas(
 }
 
 /// Põe o lightmap nos objetos que ainda estão como quando ele foi calculado.
+#[allow(clippy::too_many_arguments)]
 fn aplicar(
     mut commands: Commands,
     entradas: Entradas,
@@ -926,7 +927,9 @@ fn aplicar(
     arquivo: Option<Res<ArquivoDaCena>>,
     mut luz: ResMut<Luz>,
     mut imagens: ResMut<Assets<Image>>,
+    com_lightmap: Query<(), With<Lightmap>>,
     mut visto: Local<(u32, u32)>,
+    mut cache_chaves: Local<HashMap<Entity, (Transform, u64, u64)>>,
 ) {
     let projeto = &entradas.projeto;
     let Some(cena) = cena_na_tela(&jogo, arquivo.as_deref(), projeto) else {
@@ -951,9 +954,20 @@ fn aplicar(
                 gravado,
                 atlas,
             });
+            cache_chaves.clear();
         }
     }
     let atlas = luz.carregada.as_ref().and_then(|c| c.atlas.as_ref());
+    // Caminho rápido: sem atlas carregado e sem nenhum `Lightmap` ativo na cena, não há nada a varrer.
+    if atlas.is_none() && com_lightmap.is_empty() {
+        if luz.velhos != 0 {
+            luz.velhos = 0;
+        }
+        return;
+    }
+    if !cache_chaves.is_empty() {
+        cache_chaves.retain(|e, _| entradas.objetos.contains(*e));
+    }
     let por_chave: HashMap<(&str, Option<usize>), &Entrada> = atlas
         .iter()
         .flat_map(|(_, i)| &i.objetos)
@@ -1035,13 +1049,30 @@ fn aplicar(
             atlas
                 .zip(por_chave.get(&(nome.as_str(), None)))
                 .and_then(|((imagem, i), e)| {
-                    let relevo = match tipo {
+                    let (relevo, versao_relevo) = match tipo {
                         Tipo::Terreno { arquivo } => {
-                            entradas.relevos.obter(&projeto.raiz, arquivo).map(|r| r.0)
+                            match entradas.relevos.obter(&projeto.raiz, arquivo) {
+                                Some((r, v)) => (Some(r), v),
+                                None => (None, 0),
+                            }
                         }
-                        _ => None,
+                        _ => (None, 0),
                     };
-                    if chave(tipo, transform, relevo.as_deref()) != e.chave {
+                    // Cacheia a chave do objeto/terreno por `(Transform, versao_relevo)` para não
+                    // re-hashear centenas de milhares de alturas de terreno todo quadro.
+                    let chave_obj = match cache_chaves.get(&entidade) {
+                        Some((tr_ant, v_ant, h))
+                            if *tr_ant == *transform && *v_ant == versao_relevo =>
+                        {
+                            *h
+                        }
+                        _ => {
+                            let h = chave(tipo, transform, relevo.as_deref());
+                            cache_chaves.insert(entidade, (*transform, versao_relevo, h));
+                            h
+                        }
+                    };
+                    if chave_obj != e.chave {
                         velhos += 1;
                         return None;
                     }

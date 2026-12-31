@@ -287,6 +287,8 @@ fn particulas() -> Particulas {
         centro: (0.0, 0.0, 0.0),
         gravidade: -0.2,
         arrasto: 0.5,
+        vento: 0.5,
+        modo: crate::particulas::ModoSimulacaoParticulas::Gpu,
         forma: FormaDaParticula::Traco { comprimento: 0.3 },
         tamanho: (0.2, 0.05),
         cor: (255, 200, 80, 255),
@@ -385,6 +387,20 @@ fn visual_da_camera() -> Visual {
         bloom_explicito: None,
         rastro: None,
         volume_de_neblina: None,
+        visibilidade: Some(crate::visual::ConfigVisibilidade::default()),
+        lod: Some(crate::visual::ConfigLod::default()),
+        ignorar_culling: false,
+        expansao_limites: 0.0,
+        decal: Some(crate::visual::ConfigDecal::default()),
+        volume_visual: Some(crate::visual::VolumeVisual::default()),
+        sonda: Some(crate::visual::SondaDeLuz::default()),
+        hlod: Some(crate::visual::hlod::ConfigHlod::default()),
+        reflexos: Some(crate::visual::reflexos::ConfigReflexos::default()),
+        vento: Some(crate::visual::VentoGlobal::default()),
+        clima: Some(crate::visual::ClimaDinamico::default()),
+        agua: Some(crate::visual::ConfigAgua::default()),
+        luz_2d: Some(crate::visual::Luz2d::default()),
+        efeito_2d: Some(crate::visual::Efeito2d::default()),
     }
 }
 
@@ -424,6 +440,7 @@ fn navegacao() -> Nav {
 
 fn material() -> Material {
     Material {
+        pai: Some("materiais/mestre.ron".into()),
         cor: (180, 60, 50),
         metalico: 0.1,
         rugosidade: 0.6,

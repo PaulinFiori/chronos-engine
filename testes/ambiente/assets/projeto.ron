@@ -1,0 +1,5 @@
+(
+    nome: "Demonstração Ambiente, Água e Partículas GPU (G22-G25)",
+    cena_inicial: "cenas/principal.ron",
+    versao_do_editor: "0.13.0",
+)

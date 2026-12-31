@@ -100,9 +100,14 @@ struct DesenhoDoSprite {
     versao: u32,
 }
 
-/// Filho visual associado a um objeto `Tipo::Sprite`.
+/// Filho visual associado a um objeto `Tipo::Sprite` (exposto a `visual::luz_2d`).
 #[derive(Component)]
-struct FilhoDoSprite(Entity);
+pub(crate) struct FilhoDoSprite {
+    pub entity: Entity,
+    pub material_base: Handle<StandardMaterial>,
+    pub camada: i32,
+    pub pixelado: bool,
+}
 
 fn ler_cor(valor: &Dynamic) -> Option<(u8, u8, u8)> {
     let lista = valor.clone().try_cast::<rhai::Array>()?;
@@ -150,12 +155,7 @@ type SpritesDaCena<'w, 's> = Query<
 fn sincronizar(
     mut commands: Commands,
     sprites: SpritesDaCena,
-    mut desenhos: Query<(
-        &mut DesenhoDoSprite,
-        &mut Transform,
-        &Mesh3d,
-        &MeshMaterial3d<StandardMaterial>,
-    )>,
+    mut desenhos: Query<(&mut DesenhoDoSprite, &mut Transform, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materiais: ResMut<Assets<StandardMaterial>>,
     mut imagens: Option<ResMut<Assets<Image>>>,
@@ -200,7 +200,7 @@ fn sincronizar(
         } = tipo
         else {
             if let Some(filho) = filho {
-                commands.entity(filho.0).despawn();
+                commands.entity(filho.entity).despawn();
                 commands.entity(entidade).remove::<FilhoDoSprite>();
             }
             continue;
@@ -269,8 +269,7 @@ fn sincronizar(
 
         let z = profundidade(estado.camada, estado.ordem, na_cena.0);
         if let Some(filho) = filho
-            && let Ok((mut atual, mut transform, mesh_handle, mat_handle)) =
-                desenhos.get_mut(filho.0)
+            && let Ok((mut atual, mut transform, mesh_handle)) = desenhos.get_mut(filho.entity)
         {
             if *atual == estado && (transform.translation.z - z).abs() < 1e-6 {
                 continue;
@@ -294,7 +293,7 @@ fn sincronizar(
                     estado.espelhar_y,
                 );
             }
-            if mudou_mat && let Some(mut mat) = materiais.get_mut(&mat_handle.0) {
+            if mudou_mat && let Some(mut mat) = materiais.get_mut(&filho.material_base) {
                 let tex = texturas.as_mut().and_then(|t| {
                     t.carregar_sprite(
                         &projeto.raiz,
@@ -304,6 +303,14 @@ fn sincronizar(
                     )
                 });
                 *mat = material_do_sprite(estado.cor, estado.opacidade, tex);
+            }
+            if filho.camada != estado.camada || filho.pixelado != estado.pixelado {
+                commands.entity(entidade).insert(FilhoDoSprite {
+                    entity: filho.entity,
+                    material_base: filho.material_base.clone(),
+                    camada: estado.camada,
+                    pixelado: estado.pixelado,
+                });
             }
             transform.translation.z = z;
             *atual = estado;
@@ -325,20 +332,28 @@ fn sincronizar(
             estado.espelhar_x,
             estado.espelhar_y,
         ));
+        let camada_val = estado.camada;
+        let pixelado_val = estado.pixelado;
         let material = materiais.add(material_do_sprite(estado.cor, estado.opacidade, tex));
         let filho_id = commands
             .spawn((
                 ChildOf(entidade),
                 Mesh3d(malha),
-                MeshMaterial3d(material),
+                MeshMaterial3d(material.clone()),
                 Transform::from_xyz(0.0, 0.0, z),
                 Visibility::Inherited,
                 estado,
             ))
             .id();
-        commands
-            .entity(entidade)
-            .insert((FilhoDoSprite(filho_id), Visibility::Inherited));
+        commands.entity(entidade).insert((
+            FilhoDoSprite {
+                entity: filho_id,
+                material_base: material,
+                camada: camada_val,
+                pixelado: pixelado_val,
+            },
+            Visibility::Inherited,
+        ));
     }
 }
 

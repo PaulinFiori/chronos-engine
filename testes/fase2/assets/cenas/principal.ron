@@ -1,0 +1,244 @@
+(
+    objetos: [
+        (
+            nome: "Camera",
+            posicao: (0.0, 4.2, 10.5),
+            rotacao: (-20.0, 0.0, 0.0),
+            tipo: Camera,
+            scripts: ["scripts/teste_fase2.rhai"],
+            visual: Some((
+                ceu: Some((
+                    fundo: Degrade(
+                        alto: (42, 76, 138),
+                        horizonte: (182, 198, 222),
+                        chao: (58, 52, 48),
+                    ),
+                    brilho: 1.0,
+                    giro: 0.0,
+                    luz: 0.75,
+                )),
+                ambiente: Some((
+                    cor: (220, 228, 245),
+                    intensidade: 0.65,
+                )),
+                neblina: Some((
+                    cor: (155, 170, 192),
+                    queda: Linear(inicio: 14.0, fim: 55.0),
+                )),
+                pos: Some((
+                    tom: Aces,
+                    exposicao: 0.0,
+                    saturacao: 1.05,
+                    contraste: 1.04,
+                    vinheta: 0.12,
+                    suavizacao: Fxaa,
+                )),
+                bloom: Some((
+                    ligado: true,
+                    intensidade: 0.18,
+                    limiar: 1.0,
+                )),
+                qualidade: Some((
+                    resolucao: 2048,
+                    suave: true,
+                    fator_lod: 1.0,
+                )),
+            )),
+        ),
+        (
+            nome: "Sol",
+            posicao: (6.0, 12.0, 6.0),
+            rotacao: (-52.0, 32.0, 0.0),
+            tipo: Sol(lux: 11000.0, cor: (255, 244, 225)),
+        ),
+        (
+            nome: "Chao",
+            tipo: Plano(tamanho: 36.0, cor: (140, 140, 140)),
+            material: Some("materiais/pedra_mestre.ron"),
+        ),
+        // Colunata instanciada (G17: compartilham mesma malha e material mestre + instâncias G18)
+        (
+            nome: "Pilar 1",
+            posicao: (-4.5, 1.8, -3.5),
+            tipo: Caixa(tamanho: (1.0, 3.6, 1.0), cor: (180, 180, 180)),
+            material: Some("materiais/pedra_mestre.ron"),
+            visual: Some((
+                visibilidade: Some((inicio: 0.0, inicio_margem: 0.0, fim: 80.0, fim_margem: 8.0, usar_aabb: true)),
+            )),
+        ),
+        (
+            nome: "Pilar 2",
+            posicao: (-4.5, 1.8, -0.5),
+            tipo: Caixa(tamanho: (1.0, 3.6, 1.0), cor: (180, 180, 180)),
+            material: Some("materiais/pedra_mestre.ron"),
+            visual: Some((
+                visibilidade: Some((inicio: 0.0, inicio_margem: 0.0, fim: 80.0, fim_margem: 8.0, usar_aabb: true)),
+            )),
+        ),
+        (
+            nome: "Pilar 3",
+            posicao: (-4.5, 1.8, 2.5),
+            tipo: Caixa(tamanho: (1.0, 3.6, 1.0), cor: (180, 180, 180)),
+            material: Some("materiais/pedra_musgo.ron"),
+        ),
+        (
+            nome: "Pilar 4",
+            posicao: (4.5, 1.8, -3.5),
+            tipo: Caixa(tamanho: (1.0, 3.6, 1.0), cor: (180, 180, 180)),
+            material: Some("materiais/pedra_mestre.ron"),
+        ),
+        (
+            nome: "Pilar 5",
+            posicao: (4.5, 1.8, -0.5),
+            tipo: Caixa(tamanho: (1.0, 3.6, 1.0), cor: (180, 180, 180)),
+            material: Some("materiais/pedra_musgo.ron"),
+        ),
+        (
+            nome: "Pilar 6",
+            posicao: (4.5, 1.8, 2.5),
+            tipo: Caixa(tamanho: (1.0, 3.6, 1.0), cor: (180, 180, 180)),
+            material: Some("materiais/pedra_mestre.ron"),
+        ),
+        // Esferas metálicas sob Sonda de Luz dourada (G18 instância ouro + G21 Reflection Probe)
+        (
+            nome: "Esfera Ouro",
+            posicao: (-1.4, 1.15, -1.5),
+            tipo: Esfera(raio: 1.05, cor: (220, 190, 120)),
+            material: Some("materiais/pedra_ouro.ron"),
+        ),
+        (
+            nome: "Monolito Runa",
+            posicao: (1.8, 1.4, -1.8),
+            tipo: Caixa(tamanho: (1.1, 2.8, 0.55), cor: (120, 160, 200)),
+            material: Some("materiais/pedra_runa.ron"),
+        ),
+        // Bloco distante com LOD/visibilidade (G17)
+        (
+            nome: "Marco Distante LOD",
+            posicao: (0.0, 1.5, -12.0),
+            tipo: Caixa(tamanho: (2.2, 3.0, 1.2), cor: (140, 165, 135)),
+            material: Some("materiais/pedra_musgo.ron"),
+            visual: Some((
+                lod: Some((
+                    niveis: [
+                        (distancia_maxima: 35.0, margem: 4.0),
+                        (distancia_maxima: 70.0, margem: 5.0, ocultar: true),
+                    ],
+                    usar_aabb: true,
+                )),
+            )),
+        ),
+        // Decals 3D (G19): runa brilhante no centro e rachadura próxima
+        (
+            nome: "Decal Runa",
+            posicao: (0.0, 0.05, 1.8),
+            escala: (3.2, 0.6, 3.2),
+            tipo: Vazio,
+            visual: Some((
+                decal: Some((
+                    ativo: true,
+                    textura: "imagens/decal_runa.png",
+                    emissivo: "imagens/decal_runa_emissivo.png",
+                    cor: (255, 255, 255),
+                    opacidade: 0.96,
+                    cor_emissiva: (80, 230, 255),
+                    brilho: 2.2,
+                    fade_profundidade: 6.0,
+                    prioridade: 2,
+                )),
+            )),
+        ),
+        (
+            nome: "Decal Rachadura",
+            posicao: (2.4, 0.05, 2.2),
+            escala: (2.2, 0.6, 2.2),
+            tipo: Vazio,
+            visual: Some((
+                decal: Some((
+                    ativo: true,
+                    textura: "imagens/decal_rachadura.png",
+                    cor: (255, 255, 255),
+                    opacidade: 0.92,
+                    fade_profundidade: 6.0,
+                    prioridade: 1,
+                )),
+            )),
+        ),
+        // Volume Visual da Cripta (G20): altera atmosfera/pós-processamento ao entrar em x > 5
+        (
+            nome: "Volume Cripta",
+            posicao: (8.5, 2.5, 2.0),
+            escala: (7.0, 5.0, 9.0),
+            tipo: Vazio,
+            visual: Some((
+                volume_visual: Some((
+                    ativo: true,
+                    modo: Caixa,
+                    prioridade: 5,
+                    peso: 1.0,
+                    distancia_transicao: 3.0,
+                    ambiente_cor: Some((70, 105, 195)),
+                    ambiente_intensidade: Some(0.55),
+                    neblina_cor: Some((38, 52, 92)),
+                    neblina_inicio: Some(4.0),
+                    neblina_fim: Some(24.0),
+                    pos: Some((
+                        exposicao: Some(-0.45),
+                        saturacao: Some(0.82),
+                        temperatura: Some(-0.35),
+                        vinheta: Some(0.45),
+                    )),
+                    bloom_intensidade: Some(0.32),
+                )),
+            )),
+        ),
+        // Sondas de Luz / Reflexo (G21): sonda quente na praça e sonda fria na cripta
+        (
+            nome: "Sonda Praca",
+            posicao: (-1.4, 2.0, -1.5),
+            escala: (9.0, 6.0, 9.0),
+            tipo: Vazio,
+            visual: Some((
+                sonda: Some((
+                    ativa: true,
+                    intensidade: 1.35,
+                    suavizacao_borda: (0.3, 0.3, 0.3),
+                    correcao_paralaxe: true,
+                    cor_topo: (255, 205, 125),
+                    cor_horizonte: (245, 155, 85),
+                    cor_chao: (70, 50, 40),
+                    resolucao_captura: 256,
+                )),
+            )),
+        ),
+        (
+            nome: "Sonda Cripta",
+            posicao: (8.0, 2.0, 2.0),
+            escala: (8.0, 6.0, 9.0),
+            tipo: Vazio,
+            visual: Some((
+                sonda: Some((
+                    ativa: true,
+                    intensidade: 1.15,
+                    suavizacao_borda: (0.35, 0.35, 0.35),
+                    correcao_paralaxe: true,
+                    cor_topo: (65, 120, 235),
+                    cor_horizonte: (40, 85, 165),
+                    cor_chao: (22, 30, 55),
+                    resolucao_captura: 256,
+                )),
+            )),
+        ),
+        (
+            nome: "Esfera Cripta",
+            posicao: (7.5, 1.1, 0.8),
+            tipo: Esfera(raio: 1.0, cor: (220, 190, 120)),
+            material: Some("materiais/pedra_ouro.ron"),
+        ),
+        (
+            nome: "Luz Cripta",
+            posicao: (7.5, 3.5, 1.2),
+            tipo: LuzPontual(lumens: 3800.0, alcance: 12.0, cor: (95, 175, 255)),
+        ),
+    ],
+)

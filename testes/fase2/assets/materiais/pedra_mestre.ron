@@ -1,0 +1,7 @@
+(
+    cor: (178, 174, 165),
+    metalico: 0.08,
+    rugosidade: 0.72,
+    textura: "imagens/pedra.png",
+    repeticao: (2.0, 2.0),
+)

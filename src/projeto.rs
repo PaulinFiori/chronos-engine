@@ -2,7 +2,7 @@
 
 use crate::guardados::Dados as _;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
     sync::OnceLock,
@@ -111,6 +111,25 @@ pub fn criar_projeto(
     config.gravar(&Projeto { raiz: assets })
 }
 
+/// Um grafo novo: a textura do material ligada na cor (igual a `Grafo::novo`).
+const GRAFO_NOVO: &str = "(
+    nos: [
+        (id: 1, no: Textura, lugar: (60.0, 80.0)),
+        (id: 2, no: SaidaSuperficie, lugar: (360.0, 80.0)),
+    ],
+    ligacoes: [
+        (de: 1, para: 2, entrada: 0),
+    ],
+)
+";
+
+fn eh_grafo(caminho: &Path) -> bool {
+    caminho
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(crate::visual::grafo::SUFIXO))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Pasta,
@@ -126,6 +145,8 @@ pub enum Item {
     Vegetacao,
     Mapa,
     Idioma,
+    /// Grafo de shader (`shaders/*.grafo.ron`).
+    Grafo,
 }
 
 impl Item {
@@ -140,6 +161,7 @@ impl Item {
             Self::Modelo => "Modelo",
             Self::Imagem => "Imagem",
             Self::Shader => "Shader",
+            Self::Grafo => "Grafo de shader",
             Self::Terreno => "Terreno",
             Self::Vegetacao => "Vegetação",
             Self::Mapa => "Mapa de blocos",
@@ -157,6 +179,7 @@ impl Item {
             | Self::Vegetacao
             | Self::Mapa
             | Self::Idioma => Some("ron"),
+            Self::Grafo => Some("grafo.ron"),
             Self::Script => Some("rhai"),
             Self::Audio => Some("ogg"),
             Self::Modelo => Some("glb"),
@@ -174,6 +197,7 @@ impl Item {
             }
             Self::Script => SCRIPT_NOVO,
             Self::Shader => SHADER_NOVO,
+            Self::Grafo => GRAFO_NOVO,
             // Nasce ao criar o objeto, e não por aqui.
             Self::Terreno | Self::Vegetacao | Self::Mapa => "",
             Self::Idioma => "(\n    nome: \"Português\",\n    textos: {},\n)\n",
@@ -187,11 +211,12 @@ impl Item {
             return Some(Self::Pasta);
         }
         match caminho.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "ron" if eh_grafo(caminho) => Some(Self::Grafo),
             "rhai" => Some(Self::Script),
             "ogg" | "oga" | "wav" | "mp3" | "flac" => Some(Self::Audio),
             "glb" | "gltf" | "obj" => Some(Self::Modelo),
             // `.hdr` serve de panorama do céu; os demais em materiais, sprites e interface.
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr" => Some(Self::Imagem),
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr" | "ktx2" => Some(Self::Imagem),
             "wgsl" => Some(Self::Shader),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
             "ron" if crate::terreno::Relevo::ler(caminho).is_ok() => Some(Self::Terreno),
@@ -477,8 +502,14 @@ impl CanalUv {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
+    /// Material mestre (`.ron`) do qual esta instância herda propriedades (G18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pai: Option<String>,
+    #[serde(default = "cor_padrao")]
     pub cor: (u8, u8, u8),
+    #[serde(default)]
     pub metalico: f32,
+    #[serde(default = "meio")]
     pub rugosidade: f32,
     /// Imagem `.png` que pinta a superfície (multiplica a cor).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -590,6 +621,9 @@ pub struct Material {
     pub amostragem_por_mapa: BTreeMap<String, crate::visual::texturas::Amostragem>,
 }
 
+fn cor_padrao() -> (u8, u8, u8) {
+    (200, 200, 200)
+}
 fn meio() -> f32 {
     0.5
 }
@@ -646,6 +680,7 @@ fn sem_parametros(v: &(f32, f32, f32, f32)) -> bool {
 impl Default for Material {
     fn default() -> Self {
         Self {
+            pai: None,
             cor: (200, 200, 200),
             metalico: 0.0,
             rugosidade: 0.5,
@@ -689,6 +724,176 @@ impl Default for Material {
     }
 }
 
+/// Estado completo de uma instância de material para edição no Inspetor (G18).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstanciaDeMaterial {
+    /// Valores efetivos já herdados do mestre e sobrescritos localmente.
+    pub efetivo: Material,
+    /// Valores resolvidos do material mestre (quando `efetivo.pai.is_some()`).
+    pub mestre: Option<Material>,
+    /// Nomes dos campos efetivamente sobrescritos neste arquivo `.ron`.
+    pub campos_sobrescritos: BTreeSet<String>,
+    /// Chaves dentro de `parametros_nomeados` efetivamente sobrescritas neste arquivo `.ron`.
+    pub parametros_sobrescritos: BTreeSet<String>,
+    /// Erro de herança (ex.: mestre ausente ou ciclo), se houver.
+    pub erro_heranca: Option<String>,
+}
+
+/// Extrai os nomes dos campos declarados no arquivo RON de um material e as chaves
+/// declaradas dentro de `parametros_nomeados`.
+fn chaves_declaradas_no_ron(texto: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let valor: ron::Value = ron::from_str(texto).map_err(|e| e.to_string())?;
+    let mut campos = BTreeSet::new();
+    let mut params = BTreeSet::new();
+    if let ron::Value::Map(mapa) = valor {
+        for (k, v) in mapa.iter() {
+            if let ron::Value::String(nome) = k {
+                if nome != "pai" {
+                    campos.insert(nome.clone());
+                }
+                if nome == "parametros_nomeados"
+                    && let ron::Value::Map(pm) = v
+                {
+                    for (pk, _) in pm.iter() {
+                        if let ron::Value::String(pnome) = pk {
+                            params.insert(pnome.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((campos, params))
+}
+
+fn normalizar_caminho_material(arquivo: &str) -> String {
+    arquivo
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
+}
+
+/// Lista de todos os campos herdáveis de `Material` (exceto `pai` e `parametros_nomeados`).
+macro_rules! para_cada_campo_material {
+    ($macro:ident) => {
+        $macro!(cor);
+        $macro!(metalico);
+        $macro!(rugosidade);
+        $macro!(textura);
+        $macro!(normal);
+        $macro!(textura_de_metal);
+        $macro!(oclusao);
+        $macro!(cor_emissiva);
+        $macro!(brilho);
+        $macro!(textura_emissiva);
+        $macro!(repeticao);
+        $macro!(deslocamento);
+        $macro!(rotacao_uv);
+        $macro!(canal_uv);
+        $macro!(opacidade);
+        $macro!(recorte);
+        $macro!(dupla_face);
+        $macro!(faces);
+        $macro!(modo_transparencia);
+        $macro!(sem_luz);
+        $macro!(refletancia);
+        $macro!(cor_especular);
+        $macro!(inverter_normal_y);
+        $macro!(intensidade_normal);
+        $macro!(intensidade_oclusao);
+        $macro!(cor_emissiva_hdr);
+        $macro!(peso_exposicao_emissiva);
+        $macro!(receber_neblina);
+        $macro!(receber_sombras);
+        $macro!(projetar_sombras);
+        $macro!(vies_profundidade);
+        $macro!(intensidade_affine);
+        $macro!(expansao_culling);
+        $macro!(bloom_explicito);
+        $macro!(shader);
+        $macro!(parametros);
+        $macro!(amostragem);
+        $macro!(amostragem_por_mapa);
+    };
+}
+
+fn aplicar_sobrescritas(
+    base: &mut Material,
+    filho: &Material,
+    campos: &BTreeSet<String>,
+    params: &BTreeSet<String>,
+) {
+    macro_rules! copiar {
+        ($campo:ident) => {
+            if campos.contains(stringify!($campo)) {
+                base.$campo = filho.$campo.clone();
+            }
+        };
+    }
+    para_cada_campo_material!(copiar);
+    if campos.contains("parametros_nomeados") {
+        for chave in params {
+            if let Some(v) = filho.parametros_nomeados.get(chave) {
+                base.parametros_nomeados.insert(chave.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// Detecta campos que mudaram entre `antes` e `depois` e os registra como sobrescritos.
+pub fn registrar_campos_alterados(
+    antes: &Material,
+    depois: &Material,
+    campos: &mut BTreeSet<String>,
+    params: &mut BTreeSet<String>,
+) {
+    macro_rules! comparar {
+        ($campo:ident) => {
+            if antes.$campo != depois.$campo {
+                campos.insert(stringify!($campo).to_string());
+            }
+        };
+    }
+    para_cada_campo_material!(comparar);
+    if antes.parametros_nomeados != depois.parametros_nomeados {
+        for (k, v) in &depois.parametros_nomeados {
+            if antes.parametros_nomeados.get(k) != Some(v) {
+                params.insert(k.clone());
+            }
+        }
+        for k in antes.parametros_nomeados.keys() {
+            if !depois.parametros_nomeados.contains_key(k) {
+                params.remove(k);
+            }
+        }
+        if !params.is_empty() {
+            campos.insert("parametros_nomeados".to_string());
+        } else {
+            campos.remove("parametros_nomeados");
+        }
+    }
+}
+
+/// Restaura um campo específico de `material` a partir de `mestre` e remove o override.
+pub fn restaurar_campo_do_mestre(
+    material: &mut Material,
+    mestre: &Material,
+    campo: &str,
+    campos: &mut BTreeSet<String>,
+) {
+    macro_rules! restaurar {
+        ($c:ident) => {
+            if campo == stringify!($c) {
+                material.$c = mestre.$c.clone();
+                campos.remove(campo);
+                return;
+            }
+        };
+    }
+    para_cada_campo_material!(restaurar);
+}
+
 impl Material {
     /// Configuração de amostragem efetiva de um mapa específico do material.
     pub fn amostragem_de(&self, mapa: &str) -> &crate::visual::texturas::Amostragem {
@@ -697,9 +902,199 @@ impl Material {
             .unwrap_or(&self.amostragem)
     }
 
+    /// Interpreta um material RON bruto a partir do texto (recusa `()` totalmente vazio).
+    pub fn interpretar_texto(texto: &str) -> Result<Self, String> {
+        let mat: Self = ron::from_str(texto).map_err(|e| e.to_string())?;
+        let (campos, _) = chaves_declaradas_no_ron(texto)?;
+        if mat.pai.is_none() && campos.is_empty() {
+            return Err("material vazio".into());
+        }
+        Ok(mat)
+    }
+
+    /// Verifica se definir `pai` em `arquivo` criaria um ciclo na cadeia de herança.
+    pub fn conferir_ciclo_proposto(raiz: &Path, arquivo: &str, pai: &str) -> Result<(), String> {
+        let norm_arq = normalizar_caminho_material(arquivo);
+        let norm_pai = normalizar_caminho_material(pai);
+        if norm_pai.is_empty() {
+            return Ok(());
+        }
+        if norm_pai == norm_arq {
+            return Err(format!(
+                "ciclo de herança de material: {norm_arq} -> {norm_arq}"
+            ));
+        }
+        let mut pilha = vec![norm_arq];
+        let mut atual = norm_pai;
+        for _ in 0..16 {
+            if let Some(pos) = pilha.iter().position(|p| p == &atual) {
+                let mut cadeia: Vec<&str> = pilha[pos..].iter().map(String::as_str).collect();
+                cadeia.push(&atual);
+                return Err(format!(
+                    "ciclo de herança de material: {}",
+                    cadeia.join(" -> ")
+                ));
+            }
+            let caminho = raiz.join(&atual);
+            let Ok(texto) = crate::arquivos::ler_texto(&caminho) else {
+                return Ok(());
+            };
+            let Ok(mat) = ron::from_str::<Self>(&texto) else {
+                return Ok(());
+            };
+            pilha.push(atual);
+            let Some(proximo) = mat
+                .pai
+                .as_deref()
+                .map(normalizar_caminho_material)
+                .filter(|s| !s.is_empty())
+            else {
+                return Ok(());
+            };
+            atual = proximo;
+        }
+        Err("cadeia de herança de material muito profunda (máximo 16)".into())
+    }
+
+    /// Lê apenas o arquivo `.ron` bruto (sem resolver herança de `pai`).
     pub fn ler(caminho: &Path) -> Result<Self, String> {
         let texto = crate::arquivos::ler_texto(caminho).map_err(|e| e.to_string())?;
-        ron::from_str(&texto).map_err(|e| e.to_string())
+        Self::interpretar_texto(&texto)
+    }
+
+    /// Lê o material resolvendo toda a cadeia de herança (`pai`) com detecção de ciclos.
+    pub fn ler_resolvido(raiz: &Path, arquivo: &str) -> Result<Self, String> {
+        let mut pilha = Vec::new();
+        Self::ler_resolvido_rec(raiz, arquivo, &mut pilha)
+    }
+
+    fn ler_resolvido_rec(
+        raiz: &Path,
+        arquivo: &str,
+        pilha: &mut Vec<String>,
+    ) -> Result<Self, String> {
+        let norm = normalizar_caminho_material(arquivo);
+        if norm.is_empty() {
+            return Err("caminho de material vazio".into());
+        }
+        if let Some(pos) = pilha.iter().position(|p| p == &norm) {
+            let mut cadeia: Vec<&str> = pilha[pos..].iter().map(String::as_str).collect();
+            cadeia.push(&norm);
+            return Err(format!(
+                "ciclo de herança de material: {}",
+                cadeia.join(" -> ")
+            ));
+        }
+        if pilha.len() >= 16 {
+            return Err("cadeia de herança de material muito profunda (máximo 16)".into());
+        }
+        let caminho = raiz.join(&norm);
+        let texto = crate::arquivos::ler_texto(&caminho).map_err(|e| format!("{norm}: {e}"))?;
+        let bruto: Self = ron::from_str(&texto).map_err(|e| format!("{norm}: {e}"))?;
+        let (campos, params) = chaves_declaradas_no_ron(&texto)?;
+        let Some(ref pai_arq) = bruto
+            .pai
+            .as_deref()
+            .map(normalizar_caminho_material)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(bruto);
+        };
+        pilha.push(norm);
+        let mut resolvido = Self::ler_resolvido_rec(raiz, pai_arq, pilha)?;
+        pilha.pop();
+        aplicar_sobrescritas(&mut resolvido, &bruto, &campos, &params);
+        resolvido.pai = bruto.pai;
+        Ok(resolvido)
+    }
+
+    /// Lê a instância completa para o Inspetor de materiais, separando mestre e overrides.
+    pub fn ler_instancia(raiz: &Path, arquivo: &str) -> Result<InstanciaDeMaterial, String> {
+        let norm = normalizar_caminho_material(arquivo);
+        let caminho = raiz.join(&norm);
+        let texto = crate::arquivos::ler_texto(&caminho).map_err(|e| e.to_string())?;
+        let bruto: Self = ron::from_str(&texto).map_err(|e| e.to_string())?;
+        let (campos, params) = chaves_declaradas_no_ron(&texto)?;
+        let Some(pai_arq) = bruto
+            .pai
+            .as_deref()
+            .map(normalizar_caminho_material)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(InstanciaDeMaterial {
+                efetivo: bruto,
+                mestre: None,
+                campos_sobrescritos: campos,
+                parametros_sobrescritos: params,
+                erro_heranca: None,
+            });
+        };
+        let mut pilha = vec![norm];
+        match Self::ler_resolvido_rec(raiz, &pai_arq, &mut pilha) {
+            Ok(mestre) => {
+                let mut efetivo = mestre.clone();
+                aplicar_sobrescritas(&mut efetivo, &bruto, &campos, &params);
+                efetivo.pai = bruto.pai;
+                Ok(InstanciaDeMaterial {
+                    efetivo,
+                    mestre: Some(mestre),
+                    campos_sobrescritos: campos,
+                    parametros_sobrescritos: params,
+                    erro_heranca: None,
+                })
+            }
+            Err(erro) => Ok(InstanciaDeMaterial {
+                efetivo: bruto,
+                mestre: None,
+                campos_sobrescritos: campos,
+                parametros_sobrescritos: params,
+                erro_heranca: Some(erro),
+            }),
+        }
+    }
+
+    /// Formata a instância serializando apenas `pai` e os campos efetivamente sobrescritos.
+    pub fn formatar_instancia(
+        &self,
+        campos: &BTreeSet<String>,
+        params: &BTreeSet<String>,
+    ) -> Result<String, String> {
+        let Some(ref pai) = self.pai else {
+            return ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+                .map_err(|e| e.to_string());
+        };
+        let cfg = ron::ser::PrettyConfig::default().indentor("    ");
+        let mut linhas = Vec::new();
+        let ser_pai = ron::ser::to_string_pretty(&Some(pai.clone()), cfg.clone())
+            .map_err(|e| e.to_string())?;
+        linhas.push(format!("    pai: {ser_pai},"));
+
+        macro_rules! serializar_campo {
+            ($campo:ident) => {
+                if campos.contains(stringify!($campo)) {
+                    let v = ron::ser::to_string_pretty(&self.$campo, cfg.clone())
+                        .map_err(|e| e.to_string())?;
+                    let indentado = v.replace('\n', "\n    ");
+                    linhas.push(format!("    {}: {indentado},", stringify!($campo)));
+                }
+            };
+        }
+        para_cada_campo_material!(serializar_campo);
+
+        if !params.is_empty() {
+            let mut filtrado = BTreeMap::new();
+            for k in params {
+                if let Some(v) = self.parametros_nomeados.get(k) {
+                    filtrado.insert(k.clone(), v.clone());
+                }
+            }
+            if !filtrado.is_empty() {
+                let v = ron::ser::to_string_pretty(&filtrado, cfg).map_err(|e| e.to_string())?;
+                let indentado = v.replace('\n', "\n    ");
+                linhas.push(format!("    parametros_nomeados: {indentado},"));
+            }
+        }
+        Ok(format!("(\n{}\n)", linhas.join("\n")))
     }
 
     pub fn gravar(&self, caminho: &Path) -> Result<(), String> {
@@ -708,6 +1103,50 @@ impl Material {
         fs::write(caminho, texto + "\n").map_err(|e| e.to_string())?;
         crate::vigia::anotar(caminho);
         Ok(())
+    }
+
+    /// Grava como instância parcial (se `pai.is_some()`) ou material completo (se `pai.is_none()`).
+    pub fn gravar_instancia(
+        &self,
+        caminho: &Path,
+        campos: &BTreeSet<String>,
+        params: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        let texto = self.formatar_instancia(campos, params)?;
+        fs::write(caminho, texto + "\n").map_err(|e| e.to_string())?;
+        crate::vigia::anotar(caminho);
+        Ok(())
+    }
+
+    /// Cria um novo arquivo de instância `.ron` herdando de `arquivo_mestre` (relativo a `assets/`).
+    pub fn criar_instancia(raiz: &Path, arquivo_mestre: &str) -> Result<PathBuf, String> {
+        let mestre_norm = normalizar_caminho_material(arquivo_mestre);
+        let caminho_mestre = raiz.join(&mestre_norm);
+        if !caminho_mestre.is_file() {
+            return Err(format!("material mestre não encontrado: {mestre_norm}"));
+        }
+        let pasta = caminho_mestre.parent().unwrap_or(raiz);
+        let base = caminho_mestre
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("material");
+        let destino = (0u32..)
+            .map(|n| {
+                let nome = if n == 0 {
+                    format!("{base}_instancia.ron")
+                } else {
+                    format!("{base}_instancia_{}.ron", n + 1)
+                };
+                pasta.join(nome)
+            })
+            .find(|p| !p.exists())
+            .ok_or("não foi possível escolher nome para a instância")?;
+        let instancia = Self {
+            pai: Some(mestre_norm),
+            ..default()
+        };
+        instancia.gravar_instancia(&destino, &BTreeSet::new(), &BTreeSet::new())?;
+        Ok(destino)
     }
 }
 
@@ -808,7 +1247,7 @@ impl Projeto {
             Some(Item::Prefab) => "prefabs",
             Some(Item::Modelo) => return self.importar_modelo(origem),
             Some(Item::Imagem) => "imagens",
-            Some(Item::Shader) => "shaders",
+            Some(Item::Shader | Item::Grafo) => "shaders",
             Some(Item::Idioma) => "idiomas",
             _ => {
                 return Err(
@@ -1034,6 +1473,120 @@ mod testes {
         assert_eq!(projeto.relativo(&destino), "modelos/piramide.glb");
         let bytes = fs::read(&destino).unwrap();
         assert!(bytes.starts_with(b"glTF"));
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn materiais_mestres_e_instancias_herdam_sobrescrevem_e_recusam_ciclos() {
+        use crate::visual::shader_params::ValorDeParametro;
+
+        let base = std::env::temp_dir().join(format!("chronos-mat-inst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let raiz = base.join("assets");
+        fs::create_dir_all(raiz.join("materiais")).unwrap();
+
+        // 1. Material mestre com propriedades PBR, shader e parâmetros nomeados.
+        let mut mestre = Material {
+            cor: (100, 150, 200),
+            metalico: 0.7,
+            rugosidade: 0.25,
+            dupla_face: true,
+            shader: "shaders/toon.wgsl".into(),
+            ..default()
+        };
+        mestre
+            .parametros_nomeados
+            .insert("faixas".into(), ValorDeParametro::Float(4.0));
+        mestre
+            .parametros_nomeados
+            .insert("borda".into(), ValorDeParametro::Float(0.3));
+        mestre.gravar(&raiz.join("materiais/mestre.ron")).unwrap();
+
+        // 2. Cria instância com 1 clique e sobrescreve apenas cor, dupla_face=false e 1 param.
+        let inst_path = Material::criar_instancia(&raiz, "materiais/mestre.ron").unwrap();
+        assert_eq!(Item::de(&inst_path), Some(Item::Material));
+        let mut inst = Material::ler_instancia(&raiz, "materiais/mestre_instancia.ron").unwrap();
+        assert_eq!(inst.efetivo.cor, (100, 150, 200));
+        assert_eq!(inst.efetivo.metalico, 0.7);
+        assert!(inst.efetivo.dupla_face);
+        assert!(inst.campos_sobrescritos.is_empty());
+
+        let antes = inst.efetivo.clone();
+        inst.efetivo.cor = (240, 60, 60);
+        inst.efetivo.dupla_face = false; // Sobrescreve para o valor padrão de Material!
+        inst.efetivo
+            .parametros_nomeados
+            .insert("faixas".into(), ValorDeParametro::Float(8.0));
+        registrar_campos_alterados(
+            &antes,
+            &inst.efetivo,
+            &mut inst.campos_sobrescritos,
+            &mut inst.parametros_sobrescritos,
+        );
+        inst.efetivo
+            .gravar_instancia(
+                &inst_path,
+                &inst.campos_sobrescritos,
+                &inst.parametros_sobrescritos,
+            )
+            .unwrap();
+
+        // Confere serialização parcial: não grava `metalico`, `rugosidade`, `shader` nem `"borda"`.
+        let texto_inst = fs::read_to_string(&inst_path).unwrap();
+        assert!(texto_inst.contains("pai: Some(\"materiais/mestre.ron\")"));
+        assert!(texto_inst.contains("dupla_face: false"));
+        assert!(!texto_inst.contains("metalico:"));
+        assert!(!texto_inst.contains("rugosidade:"));
+        assert!(!texto_inst.contains("\"borda\""));
+
+        // 3. Alterar o mestre propaga automaticamente os campos herdados.
+        mestre.rugosidade = 0.85;
+        mestre
+            .parametros_nomeados
+            .insert("borda".into(), ValorDeParametro::Float(0.9));
+        mestre.gravar(&raiz.join("materiais/mestre.ron")).unwrap();
+
+        let resolvido = Material::ler_resolvido(&raiz, "materiais/mestre_instancia.ron").unwrap();
+        assert_eq!(resolvido.cor, (240, 60, 60)); // sobrescrito
+        assert!(!resolvido.dupla_face); // sobrescrito para false
+        assert_eq!(resolvido.metalico, 0.7); // herdado
+        assert_eq!(resolvido.rugosidade, 0.85); // propagado do mestre!
+        assert_eq!(resolvido.shader, "shaders/toon.wgsl"); // herdado
+        assert_eq!(
+            resolvido.parametros_nomeados.get("faixas"),
+            Some(&ValorDeParametro::Float(8.0))
+        );
+        assert_eq!(
+            resolvido.parametros_nomeados.get("borda"),
+            Some(&ValorDeParametro::Float(0.9))
+        );
+
+        // 4. Cadeia de 3 níveis (neto -> instancia -> mestre).
+        let neto_path = raiz.join("materiais/neto.ron");
+        fs::write(
+            &neto_path,
+            "(\n    pai: Some(\"materiais/mestre_instancia.ron\"),\n    metalico: 0.1,\n)\n",
+        )
+        .unwrap();
+        let neto = Material::ler_resolvido(&raiz, "materiais/neto.ron").unwrap();
+        assert_eq!(neto.cor, (240, 60, 60));
+        assert_eq!(neto.metalico, 0.1);
+        assert_eq!(neto.rugosidade, 0.85);
+
+        // 5. Detecção e recusa de ciclos (A -> B -> A).
+        fs::write(
+            raiz.join("materiais/ciclo_a.ron"),
+            "(pai: Some(\"materiais/ciclo_b.ron\"))\n",
+        )
+        .unwrap();
+        fs::write(
+            raiz.join("materiais/ciclo_b.ron"),
+            "(pai: Some(\"materiais/ciclo_a.ron\"))\n",
+        )
+        .unwrap();
+        let erro = Material::ler_resolvido(&raiz, "materiais/ciclo_a.ron").unwrap_err();
+        assert!(erro.contains("ciclo de herança"), "erro inesperado: {erro}");
 
         fs::remove_dir_all(base).unwrap();
     }

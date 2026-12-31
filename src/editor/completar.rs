@@ -7,7 +7,13 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 143] = [
+pub const DA_ENGINE: [&str; 149] = [
+    "vento",
+    "hora_do_dia",
+    "velocidade_do_dia",
+    "clima",
+    "altura_da_agua",
+    "criar_decal",
     "mouse_no_chao",
     "mouse_2d",
     "raio_do_mouse",
@@ -206,7 +212,10 @@ const DO_REDE: [&str; 11] = [
     "jogadores",
     "salas",
 ];
-const DO_JOGO: [&str; 23] = [
+const DO_JOGO: [&str; 26] = [
+    "vento",
+    "hora",
+    "clima",
     "vista",
     "rede",
     "digitado",
@@ -366,7 +375,11 @@ mod testes {
                 .unwrap()
                 .contains(&"vida".into())
         );
-        assert_eq!(de("let velocidade = 1; velo", &[]).unwrap(), ["velocidade"]);
+        assert!(
+            de("let velocidade = 1; velo", &[])
+                .unwrap()
+                .contains(&"velocidade".into())
+        );
         assert_eq!(de("jogo.acao.pu", &["pular".into()]).unwrap(), ["pular"]);
         assert_eq!(de("// obj.", &[]), None);
         assert_eq!(de("outro.", &[]), None);

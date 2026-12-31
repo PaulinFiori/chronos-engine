@@ -223,18 +223,24 @@ pub fn desenhar(
                     }
                 });
             }
-            if let Some(novo) = inspetor_visual::desenhar(
+            let (novo_visual, capturar_sonda) = inspetor_visual::desenhar(
                 ui,
                 &tipo,
                 visual,
                 usa_material.map(|m| m.0.as_str()),
                 projeto,
-            ) {
+            );
+            if let Some(novo) = novo_visual {
                 if novo.vazio() {
                     commands.entity(entidade).remove::<Visual>();
                 } else {
                     commands.entity(entidade).insert(novo);
                 }
+            }
+            if capturar_sonda {
+                commands.insert_resource(crate::visual::PedidoDeCapturaSonda {
+                    entidade: Some(entidade),
+                });
             }
             let atuais = usa_scripts.map_or_else(Vec::new, |s| s.0.clone());
             secao(ui, "Scripts", |ui| {

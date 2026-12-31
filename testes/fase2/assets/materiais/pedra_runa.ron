@@ -1,0 +1,6 @@
+(
+    pai: Some("materiais/pedra_mestre.ron"),
+    cor: (70, 145, 195),
+    cor_emissiva: (80, 220, 255),
+    brilho: 2.4,
+)

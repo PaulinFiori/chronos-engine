@@ -518,16 +518,24 @@ fn preparar_neblina(
     mut pipelines: ResMut<SpecializedRenderPipelines<PipelineNeblina>>,
     base: Res<PipelineNeblina>,
     mut buffers: ResMut<BuffersNeblina>,
-    views: Query<(Entity, &ExtractedView, &ViewTarget, &NeblinaAvancadaAtiva)>,
+    views: Query<(
+        Entity,
+        &ExtractedView,
+        &ViewTarget,
+        &NeblinaAvancadaAtiva,
+        Has<PreparadaNeblina>,
+    )>,
 ) {
     buffers.0.clear();
-    for (ent, view, target, neb) in &views {
+    for (ent, view, target, neb, tem_prep) in &views {
         let ativa_alt = neb
             .altura
             .as_ref()
             .is_some_and(|a| a.ligada && a.densidade > 0.0);
         if !ativa_alt && neb.volumes.is_empty() {
-            commands.entity(ent).remove::<PreparadaNeblina>();
+            if tem_prep {
+                commands.entity(ent).remove::<PreparadaNeblina>();
+            }
             continue;
         }
         let pid = pipelines.specialize(
@@ -584,7 +592,9 @@ fn preparar_neblina(
             offset,
         });
     }
-    buffers.0.write_buffer(&device, &queue);
+    if !buffers.0.is_empty() {
+        buffers.0.write_buffer(&device, &queue);
+    }
 }
 
 fn executar_neblina_avancada(

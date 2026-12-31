@@ -242,6 +242,73 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
         arquivo,
         [x, y, z]
     ));
+    fn criar_decal_interno(
+        h: &mut Anfitriao,
+        textura: &str,
+        posicao: Vec3,
+        rotacao_graus: Vec3,
+        escala: f32,
+        tempo_de_vida: f32,
+    ) -> String {
+        let mut nome = "Decal".to_string();
+        let mut n = 1;
+        while !h.nomes.insert(nome.clone()) {
+            n += 1;
+            nome = format!("Decal {n}");
+        }
+        let s = escala.clamp(0.05, 100.0);
+        let altura = (s * 0.5).max(0.25);
+        h.pedidos.push(Pedido::CriarDecal {
+            nome: nome.clone(),
+            textura: textura.to_string(),
+            posicao,
+            rotacao_graus,
+            escala: Vec3::new(s, altura, s),
+            tempo_de_vida: tempo_de_vida.max(0.0),
+        });
+        nome
+    }
+    registrar!(
+        "criar_decal",
+        |h,
+         textura: &str,
+         x: Dynamic,
+         y: Dynamic,
+         z: Dynamic,
+         escala: Dynamic,
+         tempo_vida: Dynamic| {
+            criar_decal_interno(
+                &mut h,
+                textura,
+                Vec3::new(real(&x) as f32, real(&y) as f32, real(&z) as f32),
+                Vec3::ZERO,
+                real(&escala) as f32,
+                real(&tempo_vida) as f32,
+            )
+        }
+    );
+    registrar!(
+        "criar_decal",
+        |h,
+         textura: &str,
+         x: Dynamic,
+         y: Dynamic,
+         z: Dynamic,
+         rx: Dynamic,
+         ry: Dynamic,
+         rz: Dynamic,
+         escala: Dynamic,
+         tempo_vida: Dynamic| {
+            criar_decal_interno(
+                &mut h,
+                textura,
+                Vec3::new(real(&x) as f32, real(&y) as f32, real(&z) as f32),
+                Vec3::new(real(&rx) as f32, real(&ry) as f32, real(&rz) as f32),
+                real(&escala) as f32,
+                real(&tempo_vida) as f32,
+            )
+        }
+    );
     registrar!("destruir", |h, nome: &str| h
         .pedidos
         .push(Pedido::Destruir(nome.to_string())));
@@ -548,6 +615,66 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
             &mut h,
             Visual::ResolucaoFixa(largura.max(0) as u32, altura.max(0) as u32),
         )
+    });
+    registrar!("vento", |h, dx: Dynamic, dz: Dynamic, forca: Dynamic| {
+        no_visual(
+            &mut h,
+            Visual::Vento {
+                dx: n(&dx),
+                dz: n(&dz),
+                forca: n(&forca),
+                rajadas: None,
+                turbulencia: None,
+            },
+        )
+    });
+    registrar!("vento", |h,
+                         dx: Dynamic,
+                         dz: Dynamic,
+                         forca: Dynamic,
+                         rajadas: Dynamic,
+                         turbulencia: Dynamic| {
+        no_visual(
+            &mut h,
+            Visual::Vento {
+                dx: n(&dx),
+                dz: n(&dz),
+                forca: n(&forca),
+                rajadas: Some(n(&rajadas)),
+                turbulencia: Some(n(&turbulencia)),
+            },
+        )
+    });
+    registrar!("hora_do_dia", |h, hora: Dynamic| no_visual(
+        &mut h,
+        Visual::HoraDoDia(n(&hora))
+    ));
+    registrar!("velocidade_do_dia", |h, vel: Dynamic| no_visual(
+        &mut h,
+        Visual::VelocidadeDoDia(n(&vel))
+    ));
+    registrar!("clima", |h, nome: &str| {
+        if let Some(p) = crate::visual::PresetDeClima::de_nome(nome) {
+            no_visual(&mut h, Visual::Clima(p, None));
+        } else {
+            h.mensagens.push(format!(
+                "Erro: clima \"{nome}\" desconhecido (limpo, nublado, nebuloso, chuva, tempestade ou noite)"
+            ));
+        }
+    });
+    registrar!("clima", |h, nome: &str, intensidade: Dynamic| {
+        if let Some(p) = crate::visual::PresetDeClima::de_nome(nome) {
+            no_visual(&mut h, Visual::Clima(p, Some(n(&intensidade))));
+        } else {
+            h.mensagens.push(format!(
+                "Erro: clima \"{nome}\" desconhecido (limpo, nublado, nebuloso, chuva, tempestade ou noite)"
+            ));
+        }
+    });
+    registrar!("altura_da_agua", |h, x: Dynamic, z: Dynamic| {
+        h.aguas
+            .altura_em(n(&x), n(&z))
+            .map_or(Dynamic::UNIT, |y| Dynamic::from_float(f64::from(y)))
     });
     fn mapa_do_raio(raio: Ray3d) -> Dynamic {
         let mut m = Map::new();

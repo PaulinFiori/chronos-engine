@@ -257,6 +257,7 @@ enum Conteudo {
     Prefab,
     Script,
     Shader,
+    Grafo,
 }
 
 /// O que é um `.ron`, se for válido.
@@ -269,7 +270,7 @@ fn classificar(caminho: &str, conteudo: &str) -> Result<Conteudo, String> {
         crate::idioma::Idioma::interpretar(conteudo)?;
         return Ok(Conteudo::Idioma);
     }
-    if ron::from_str::<Material>(conteudo).is_ok() {
+    if Material::interpretar_texto(conteudo).is_ok() {
         return Ok(Conteudo::Material);
     }
     let cena = cena::interpretar(conteudo).map_err(|erro| {
@@ -352,6 +353,11 @@ fn validar(caminho: &str, conteudo: &str, antigo: Option<&[u8]>) -> Result<Conte
     }
     if caminho.ends_with(".wgsl") {
         return Ok(Conteudo::Shader);
+    }
+    if caminho.ends_with(crate::visual::grafo::SUFIXO) {
+        crate::visual::grafo::Grafo::interpretar(conteudo)
+            .map_err(|e| format!("{caminho} inválido: {e}"))?;
+        return Ok(Conteudo::Grafo);
     }
     let novo = classificar(caminho, conteudo).map_err(|e| format!("{caminho} inválido: {e}"))?;
     let da_pasta = match caminho.split('/').next() {
@@ -436,10 +442,43 @@ fn gravar_arquivo(
         ..default()
     }];
     let mut avisos = Vec::new();
+    // O grafo leva o `.wgsl` junto, no mesmo passo do desfazer.
+    if tipo == Conteudo::Grafo {
+        use crate::visual::grafo::{CABECALHO, Grafo, SUFIXO};
+        let shader = format!("{}.wgsl", caminho.trim_end_matches(SUFIXO));
+        match Grafo::interpretar(conteudo)?.compilar() {
+            Ok(codigo) => {
+                let destino = arquivos::destino(&projeto.raiz, &shader)?;
+                let antes = fs::read(destino).ok();
+                if antes
+                    .as_ref()
+                    .is_some_and(|a| !a.starts_with(CABECALHO.as_bytes()))
+                {
+                    avisos.push(format!("{shader} foi escrito à mão e ficou como estava"));
+                } else {
+                    trocas.push(Troca {
+                        caminho: shader,
+                        antes,
+                        depois: Some(codigo.into_bytes()),
+                        ..default()
+                    });
+                }
+            }
+            Err(erro) => avisos.push(format!("o grafo não compila: {erro}")),
+        }
+    }
     // Um material pode ser escrito antes do que ele aponta, mas é bom avisar.
     if tipo == Conteudo::Material
         && let Ok(m) = ron::from_str::<Material>(conteudo)
     {
+        if let Some(ref pai) = m.pai {
+            Material::conferir_ciclo_proposto(&projeto.raiz, &caminho, pai)?;
+            if !pai.is_empty() && !projeto.raiz.join(pai).is_file() {
+                avisos.push(format!(
+                    "{caminho} aponta para material mestre ausente: {pai}"
+                ));
+            }
+        }
         for arquivo in [
             &m.textura,
             &m.normal,

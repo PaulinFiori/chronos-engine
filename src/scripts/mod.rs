@@ -75,6 +75,8 @@ pub(super) struct Anfitriao {
     /// Num objeto controlado por outra máquina, o raio do mouse dela (`Some(None)`
     /// se ela não aponta para nada). Vale no lugar da câmera daqui.
     pub(super) mira_de_fora: Option<Option<Ray3d>>,
+    /// Superfícies de água ativas no quadro (para `altura_da_agua(x, z)`, G23).
+    pub(super) aguas: crate::visual::AguasAtivas,
 }
 
 impl Anfitriao {
@@ -535,6 +537,12 @@ impl Scripts {
     pub fn definir_mapas(&self, novos: HashMap<String, (Transform, crate::mapa::MapaDeBlocos)>) {
         if let Ok(mut h) = self.anfitriao.write() {
             h.mapas_2d = novos;
+        }
+    }
+
+    pub fn definir_aguas(&self, aguas: crate::visual::AguasAtivas) {
+        if let Ok(mut h) = self.anfitriao.write() {
+            h.aguas = aguas;
         }
     }
 

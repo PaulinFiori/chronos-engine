@@ -76,7 +76,7 @@ fn atender(mudanca: &MudouFora, alvos: &mut Alvos) {
     } else if extensao == "ron"
         && (nome.starts_with("materiais/") || alvos.materiais.iter().any(|m| m.0 == nome))
     {
-        match Material::ler(caminho) {
+        match Material::ler_resolvido(&alvos.projeto.raiz, &nome) {
             Err(erro) if !excluido => mantido(&mut alvos.console, erro),
             _ => {
                 alvos.versao.0 += 1;
@@ -107,7 +107,7 @@ fn atender(mudanca: &MudouFora, alvos: &mut Alvos) {
         recarregar_modelos(mudanca, &nome, alvos);
     } else if matches!(
         extensao,
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr"
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr" | "ktx2"
     ) {
         if let Some(servidor) = &alvos.servidor
             && !excluido

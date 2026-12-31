@@ -1,0 +1,6 @@
+(
+    cor: (220, 62, 48),
+    rugosidade: 0.75,
+    dupla_face: true,
+    shader: "shaders/bandeira_vento.wgsl",
+)

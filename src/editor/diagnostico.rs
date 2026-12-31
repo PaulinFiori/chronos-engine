@@ -7,6 +7,10 @@ use std::collections::HashMap;
 
 use bevy::{
     asset::{RenderAssetUsages, uuid::Uuid},
+    camera::{
+        primitives::Aabb,
+        visibility::{NoFrustumCulling, VisibilityRange},
+    },
     core_pipeline::{
         FullscreenShader,
         prepass::{DepthPrepass, NormalPrepass, ViewPrepassTextures},
@@ -36,7 +40,11 @@ use bevy::{
     shader::Shader,
 };
 
-use crate::{editor::vista::CameraDoEditor, jogo::Jogo, visual::shader::ComShader};
+use crate::{
+    editor::vista::CameraDoEditor,
+    jogo::Jogo,
+    visual::{lod::NivelLodAtivo, shader::ComShader},
+};
 
 const ID_SHADER_DIAG: Uuid = Uuid::from_u128(0xC4_80_09_00_00_00_00_01_u128);
 
@@ -59,10 +67,12 @@ pub enum ModoDiagnosticoVisual {
     Lightmaps,
     Overdraw,
     Complexidade,
+    LimitesAabb,
+    NiveisLod,
 }
 
 impl ModoDiagnosticoVisual {
-    pub const TODOS: [Self; 15] = [
+    pub const TODOS: [Self; 17] = [
         Self::Normal,
         Self::Wireframe,
         Self::WireframeRaioX,
@@ -78,6 +88,8 @@ impl ModoDiagnosticoVisual {
         Self::Lightmaps,
         Self::Overdraw,
         Self::Complexidade,
+        Self::LimitesAabb,
+        Self::NiveisLod,
     ];
 
     pub fn nome(self) -> &'static str {
@@ -97,6 +109,8 @@ impl ModoDiagnosticoVisual {
             Self::Lightmaps => "Lightmaps",
             Self::Overdraw => "Overdraw (sobreposição)",
             Self::Complexidade => "Complexidade de material",
+            Self::LimitesAabb => "Limites (AABB / Culling)",
+            Self::NiveisLod => "Níveis de LOD",
         }
     }
 
@@ -121,6 +135,7 @@ impl ModoDiagnosticoVisual {
                 | Self::Lightmaps
                 | Self::Overdraw
                 | Self::Complexidade
+                | Self::NiveisLod
         )
     }
 }
@@ -137,6 +152,8 @@ struct EstadoTrocaDiagnostico {
     aplicado: ModoDiagnosticoVisual,
     originais: HashMap<Entity, Handle<StandardMaterial>>,
     tex_uv: Option<Handle<Image>>,
+    /// Restaura o estado de prepass/MSAA da câmera do editor ao sair de Normais/Profundidade.
+    prepass_anterior: HashMap<Entity, (bool, bool, Option<Msaa>)>,
 }
 
 fn gerar_textura_uv() -> Image {
@@ -178,12 +195,17 @@ fn atualizar_diagnostico(
     mut wireframe: Option<ResMut<WireframeConfig>>,
     materiais: Option<ResMut<Assets<StandardMaterial>>>,
     imagens: Option<ResMut<Assets<Image>>>,
-    cameras: Query<Entity, With<CameraDoEditor>>,
+    cameras: Query<
+        (Entity, Has<DepthPrepass>, Has<NormalPrepass>, Option<&Msaa>),
+        With<CameraDoEditor>,
+    >,
     mut objetos: Query<(
         Entity,
         &mut MeshMaterial3d<StandardMaterial>,
         Option<&Lightmap>,
         Has<MeshMaterial3d<ComShader>>,
+        Option<&NivelLodAtivo>,
+        Option<&VisibilityRange>,
     )>,
 ) {
     // No Play, volta sempre para Normal para não atrapalhar o teste do jogo.
@@ -208,24 +230,49 @@ fn atualizar_diagnostico(
         return;
     }
 
-    // Ativa/desativa prepass na câmera do editor para Normais / Profundidade.
-    for cam in &cameras {
-        let mut ent = commands.entity(cam);
-        match diag.modo {
-            ModoDiagnosticoVisual::Normais => {
-                ent.insert((DepthPrepass, NormalPrepass, Msaa::Off));
+    // Ativa ou restaura prepass/MSAA na câmera do editor para Normais / Profundidade.
+    let precisa_prepass = matches!(
+        diag.modo,
+        ModoDiagnosticoVisual::Normais | ModoDiagnosticoVisual::Profundidade
+    );
+    if precisa_prepass {
+        for (cam, tem_depth, tem_norm, msaa) in &cameras {
+            estado
+                .prepass_anterior
+                .entry(cam)
+                .or_insert((tem_depth, tem_norm, msaa.copied()));
+            let mut ent = commands.entity(cam);
+            match diag.modo {
+                ModoDiagnosticoVisual::Normais => {
+                    ent.insert((DepthPrepass, NormalPrepass, Msaa::Off));
+                }
+                ModoDiagnosticoVisual::Profundidade => {
+                    ent.insert((DepthPrepass, Msaa::Off));
+                }
+                _ => {}
             }
-            ModoDiagnosticoVisual::Profundidade => {
-                ent.insert((DepthPrepass, Msaa::Off));
+        }
+    } else if !estado.prepass_anterior.is_empty() {
+        for (cam, (tinha_depth, tinha_norm, msaa_antes)) in estado.prepass_anterior.drain() {
+            if cameras.contains(cam) {
+                let mut ent = commands.entity(cam);
+                if !tinha_depth {
+                    ent.remove::<DepthPrepass>();
+                }
+                if !tinha_norm {
+                    ent.remove::<NormalPrepass>();
+                }
+                if let Some(m) = msaa_antes {
+                    ent.insert(m);
+                }
             }
-            _ => {}
         }
     }
 
     // Primeiro restaura todos os materiais originais salvos.
     if !estado.originais.is_empty() {
         for (ent, orig) in estado.originais.drain() {
-            if let Ok((_, mut mat, _, _)) = objetos.get_mut(ent) {
+            if let Ok((_, mut mat, ..)) = objetos.get_mut(ent) {
                 mat.0 = orig;
             }
         }
@@ -250,7 +297,7 @@ fn atualizar_diagnostico(
         None
     };
 
-    for (ent, mut mat_comp, lightmap, tem_shader) in &mut objetos {
+    for (ent, mut mat_comp, lightmap, tem_shader, nivel_lod, vis_range) in &mut objetos {
         let orig_handle = mat_comp.0.clone();
         let orig = materiais.get(&orig_handle).cloned().unwrap_or_default();
         let diag_mat = match diag.modo {
@@ -331,6 +378,22 @@ fn atualizar_diagnostico(
                 };
                 StandardMaterial {
                     base_color: nivel,
+                    unlit: true,
+                    ..default()
+                }
+            }
+            ModoDiagnosticoVisual::NiveisLod => {
+                let cor = match nivel_lod.map(|n| n.0) {
+                    Some(0) => Color::srgb(0.2, 0.85, 0.35),
+                    Some(1) => Color::srgb(0.95, 0.82, 0.2),
+                    Some(2) => Color::srgb(0.95, 0.45, 0.15),
+                    Some(n) if n < usize::MAX => Color::srgb(0.9, 0.2, 0.2),
+                    Some(_) => Color::srgb(0.2, 0.78, 0.92),
+                    None if vis_range.is_some() => Color::srgb(0.2, 0.78, 0.92),
+                    None => Color::srgb(0.45, 0.45, 0.5),
+                };
+                StandardMaterial {
+                    base_color: cor,
                     unlit: true,
                     ..default()
                 }
@@ -484,10 +547,11 @@ fn preparar_diag(
     mut buffer: ResMut<BufferDiag>,
     diag: Option<Res<DiagnosticoVisual>>,
     views: Query<(Entity, &ViewTarget)>,
+    preparadas: Query<Entity, With<PreparadoDiag>>,
 ) {
     let modo = diag.as_deref().map_or(0, |d| d.modo.modo_gpu());
     if modo == 0 {
-        for (e, _) in &views {
+        for e in &preparadas {
             commands.entity(e).remove::<PreparadoDiag>();
         }
         return;
@@ -559,13 +623,53 @@ fn executar_diag(
     pass.draw(0..3, 0..1);
 }
 
+/// Desenha as caixas delimitadoras (AABB) das malhas visíveis quando o modo `LimitesAabb` está ativo.
+#[allow(clippy::type_complexity)]
+fn desenhar_limites_aabb(
+    diag: Res<DiagnosticoVisual>,
+    mut gizmos: Gizmos,
+    malhas: Query<
+        (
+            &GlobalTransform,
+            &Aabb,
+            &ViewVisibility,
+            Has<NoFrustumCulling>,
+            Option<&VisibilityRange>,
+        ),
+        With<Mesh3d>,
+    >,
+) {
+    if diag.modo != ModoDiagnosticoVisual::LimitesAabb {
+        return;
+    }
+    for (gt, aabb, vis, sem_culling, range) in &malhas {
+        if !vis.get() {
+            continue;
+        }
+        let cor = if sem_culling {
+            Color::srgb(0.95, 0.25, 0.25)
+        } else if range.is_some() {
+            Color::srgb(0.2, 0.82, 0.95)
+        } else {
+            Color::srgb(0.3, 0.95, 0.45)
+        };
+        let local = Transform {
+            translation: Vec3::from(aabb.center),
+            scale: Vec3::from(aabb.half_extents) * 2.0,
+            ..default()
+        };
+        let mat = gt.to_matrix() * local.to_matrix();
+        gizmos.cube(mat, cor);
+    }
+}
+
 pub struct DiagnosticoVisualPlugin;
 
 impl Plugin for DiagnosticoVisualPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DiagnosticoVisual>()
             .init_resource::<EstadoTrocaDiagnostico>()
-            .add_systems(Update, atualizar_diagnostico);
+            .add_systems(Update, (atualizar_diagnostico, desenhar_limites_aabb));
 
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(

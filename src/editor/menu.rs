@@ -173,6 +173,7 @@ pub fn desenhar(ui: &mut egui::Ui, c: &Contexto, layout: &mut Layout) -> Option<
                         Item::Material,
                         Item::Script,
                         Item::Shader,
+                        Item::Grafo,
                     ] {
                         item(ui, true, tipo.nome(), "", Pedido::Criar(tipo), s);
                     }

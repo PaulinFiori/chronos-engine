@@ -6,7 +6,7 @@ use std::{
 };
 
 use bevy::{
-    camera::{primitives::Aabb, visibility::NoFrustumCulling},
+    camera::primitives::Aabb,
     gltf::{GltfAssetLabel, GltfLoaderSettings, GltfMaterialName},
     light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
     math::Affine3A,
@@ -20,6 +20,7 @@ use crate::{
     projeto::{FacesVisiveis, Material, ModoDeTransparencia, Projeto},
     visual::{
         SubstituicaoDeMaterial, Visual,
+        lod::{ExpansaoMaterial, FilhoDeLod},
         shader::{
             ComShader, DadosDoShader, DoProjeto, ParametrosDoArquivo, SHADER_AFFINE_INTERNO,
             Shaders, ValorDeParametro,
@@ -81,13 +82,42 @@ pub fn listar_materiais_do_glb(caminho: &Path) -> Vec<(usize, String)> {
         .collect()
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct AssetsDeModelo<'w> {
+    projeto: Res<'w, Projeto>,
+    versao: Res<'w, VersaoDosMateriais>,
+    materiais: ResMut<'w, Assets<StandardMaterial>>,
+    com_shader: Option<ResMut<'w, Assets<ComShader>>>,
+    shaders: Option<ResMut<'w, Shaders>>,
+    codigos: Option<ResMut<'w, Assets<bevy::shader::Shader>>>,
+    imagens: Option<ResMut<'w, Assets<Image>>>,
+    texturas: Option<ResMut<'w, Texturas>>,
+}
+
 /// Aplica substituições individuais por slot (`Visual::materiais_do_modelo`), sobrescrita
 /// global (`MaterialDoModelo`) ou filtragem (`Visual::amostragem`) nas malhas filhas do glTF,
 /// preservando o material original para restauração e sobrevivendo a animações e hot-reload.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn aplicar_material_em_modelos(
     mut commands: Commands,
-    modelos: Query<(Entity, &Tipo, Option<&MaterialDoModelo>, Option<&Visual>), With<NaCena>>,
+    modelos: Query<
+        (
+            Entity,
+            Ref<'static, Tipo>,
+            Option<Ref<'static, MaterialDoModelo>>,
+            Option<Ref<'static, Visual>>,
+        ),
+        With<NaCena>,
+    >,
+    mut sem_visual: RemovedComponents<Visual>,
+    mut sem_mat_modelo: RemovedComponents<MaterialDoModelo>,
+    novas_malhas: Query<
+        (),
+        (
+            Without<NaCena>,
+            Or<(Added<Mesh3d>, Added<MeshMaterial3d<StandardMaterial>>)>,
+        ),
+    >,
     filhos: Query<&Children>,
     malhas: Query<
         (
@@ -96,52 +126,101 @@ pub(super) fn aplicar_material_em_modelos(
             Option<&MeshMaterial3d<StandardMaterial>>,
             Option<&MeshMaterial3d<ComShader>>,
             Option<&MaterialOriginalDoModelo>,
+            Has<NotShadowCaster>,
+            Has<NotShadowReceiver>,
+            Has<FilhoDeLod>,
         ),
         Without<NaCena>,
     >,
-    projeto: Res<Projeto>,
-    versao: Res<VersaoDosMateriais>,
-    mut materiais: ResMut<Assets<StandardMaterial>>,
-    mut com_shader: Option<ResMut<Assets<ComShader>>>,
-    mut shaders: Option<ResMut<Shaders>>,
-    mut codigos: Option<ResMut<Assets<bevy::shader::Shader>>>,
-    mut imagens: Option<ResMut<Assets<Image>>>,
-    mut texturas: Option<ResMut<Texturas>>,
+    recursos: AssetsDeModelo,
     mut variantes: Local<
         HashMap<(AssetId<StandardMaterial>, ChaveDeAmostragem), Handle<StandardMaterial>>,
     >,
     mut cache_slots: Local<
         HashMap<Entity, (u32, SubstituicaoDeMaterial, Option<MaterialDoModelo>)>,
     >,
+    mut processados: Local<HashMap<Entity, bool>>,
+    mut fila: Local<Vec<Entity>>,
 ) {
+    let AssetsDeModelo {
+        projeto,
+        versao,
+        mut materiais,
+        mut com_shader,
+        mut shaders,
+        mut codigos,
+        mut imagens,
+        mut texturas,
+    } = recursos;
     let versao_atual = versao.0;
-    cache_slots.retain(|e, _| malhas.contains(*e));
+    let versao_mudou = versao.is_changed();
+    let chegaram_malhas = !novas_malhas.is_empty();
+    let removidos_vis: Vec<Entity> = sem_visual.read().collect();
+    let removidos_mat: Vec<Entity> = sem_mat_modelo.read().collect();
+    if !cache_slots.is_empty() {
+        cache_slots.retain(|e, _| malhas.contains(*e));
+    }
+    if !processados.is_empty() {
+        processados.retain(|e, _| modelos.contains(*e));
+    }
 
     for (entidade, tipo, desejado_global, visual) in &modelos {
-        if !matches!(tipo, Tipo::Modelo { .. }) {
+        if !matches!(*tipo, Tipo::Modelo { .. }) {
+            processados.remove(&entidade);
             continue;
         }
-        let amostragem_global = visual.and_then(|v| v.amostragem.as_ref());
-        let mapa_slots = visual.map(|v| &v.materiais_do_modelo);
-        let projetar_obj = visual.and_then(|v| v.projetar_sombras);
-        let receber_obj = visual.and_then(|v| v.receber_sombras);
+        let mudou_modelo = versao_mudou
+            || chegaram_malhas
+            || tipo.is_changed()
+            || desejado_global.as_ref().is_some_and(|m| m.is_changed())
+            || visual.as_ref().is_some_and(|v| v.is_changed())
+            || removidos_vis.contains(&entidade)
+            || removidos_mat.contains(&entidade);
+        if !mudou_modelo && processados.get(&entidade) == Some(&true) {
+            continue;
+        }
 
-        let mut fila = vec![entidade];
+        let amostragem_global = visual.as_ref().and_then(|v| v.amostragem.as_ref());
+        let mapa_slots = visual.as_ref().map(|v| &v.materiais_do_modelo);
+        let projetar_obj = visual.as_ref().and_then(|v| v.projetar_sombras);
+        let receber_obj = visual.as_ref().and_then(|v| v.receber_sombras);
+        let desejado_global_ref = desejado_global.as_deref();
+
+        fila.clear();
+        fila.push(entidade);
         let mut indice_malha = 0usize;
         while let Some(pai) = fila.pop() {
             for &filho in filhos.get(pai).into_iter().flatten() {
-                let Ok((tem_malha, gltf_nome, atual_padrao, atual_shader, original)) =
-                    malhas.get(filho)
+                let Ok((
+                    tem_malha,
+                    gltf_nome,
+                    atual_padrao,
+                    atual_shader,
+                    original,
+                    tem_sem_sombra_proj,
+                    tem_sem_sombra_rec,
+                    eh_filho_lod,
+                )) = malhas.get(filho)
                 else {
                     continue;
                 };
+                if eh_filho_lod {
+                    continue;
+                }
                 if tem_malha || atual_padrao.is_some() || atual_shader.is_some() {
                     let slot_idx = original.map_or(indice_malha, |o| o.indice);
-                    let slot_nome = original
-                        .map(|o| o.nome.clone())
-                        .or_else(|| gltf_nome.map(|n| n.0.clone()))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| format!("#{slot_idx}"));
+                    let slot_nome_ref: Option<&str> = original
+                        .map(|o| o.nome.as_str())
+                        .or_else(|| gltf_nome.map(|n| n.0.as_str()))
+                        .filter(|s| !s.is_empty());
+                    let fallback_nome;
+                    let slot_nome: &str = match slot_nome_ref {
+                        Some(s) => s,
+                        None => {
+                            fallback_nome = format!("#{slot_idx}");
+                            &fallback_nome
+                        }
+                    };
                     indice_malha += 1;
 
                     // Salva o material original do GLB na primeira vez que vemos esta malha.
@@ -150,7 +229,7 @@ pub(super) fn aplicar_material_em_modelos(
                     } else if let Some(atual) = atual_padrao {
                         commands.entity(filho).insert(MaterialOriginalDoModelo {
                             handle: atual.0.clone(),
-                            nome: slot_nome.clone(),
+                            nome: slot_nome.to_string(),
                             indice: slot_idx,
                         });
                         Some(atual.0.clone())
@@ -158,25 +237,28 @@ pub(super) fn aplicar_material_em_modelos(
                         None
                     };
 
-                    // Sombras por objeto propagadas às primitivas do modelo.
+                    // Sombras por objeto propagadas às primitivas do modelo somente quando mudam.
                     if let Some(proj) = projetar_obj {
-                        if proj {
+                        if proj && tem_sem_sombra_proj {
                             commands.entity(filho).remove::<NotShadowCaster>();
-                        } else {
+                        } else if !proj && !tem_sem_sombra_proj {
                             commands.entity(filho).insert(NotShadowCaster);
                         }
                     }
                     if let Some(rec) = receber_obj {
-                        if rec {
+                        if rec && tem_sem_sombra_rec {
                             commands.entity(filho).remove::<NotShadowReceiver>();
-                        } else {
+                        } else if !rec && !tem_sem_sombra_rec {
                             commands.entity(filho).insert(NotShadowReceiver);
                         }
                     }
 
                     // 1. Procura substituição individual por nome estável (ou `#indice`).
                     let sub_slot = mapa_slots.and_then(|m| {
-                        m.get(&slot_nome)
+                        if m.is_empty() {
+                            return None;
+                        }
+                        m.get(slot_nome)
                             .or_else(|| m.get(&format!("#{slot_idx}")))
                             .filter(|s| !s.vazia())
                     });
@@ -211,10 +293,12 @@ pub(super) fn aplicar_material_em_modelos(
                         fila.push(filho);
                         continue;
                     }
-                    cache_slots.remove(&filho);
+                    if !cache_slots.is_empty() {
+                        cache_slots.remove(&filho);
+                    }
 
                     // 2. Sobrescrita global (`UsaMaterial`).
-                    if let Some(global) = desejado_global {
+                    if let Some(global) = desejado_global_ref {
                         aplicar_material_em_filho(
                             &mut commands,
                             filho,
@@ -271,6 +355,7 @@ pub(super) fn aplicar_material_em_modelos(
                 fila.push(filho);
             }
         }
+        processados.insert(entidade, indice_malha > 0);
     }
 }
 
@@ -338,7 +423,7 @@ fn montar_substituicao_slot(
         .material
         .as_deref()
         .filter(|s| !s.is_empty())
-        .and_then(|arq| Material::ler(&raiz.join(arq)).ok());
+        .and_then(|arq| Material::ler_resolvido(raiz, arq).ok());
     if let (Some(mat), Some(a)) = (dados_mat.as_mut(), &sub.amostragem) {
         mat.amostragem = a.clone();
     }
@@ -410,6 +495,7 @@ fn montar_substituicao_slot(
                 dados: DadosDoShader {
                     parametros: legados,
                     ambiente: Vec4::new(0.0, affine.clamp(0.0, 1.0), 1280.0, 720.0),
+                    vento: Vec4::ZERO,
                     slots,
                 },
                 textura: tex_principal,
@@ -428,19 +514,33 @@ fn montar_substituicao_slot(
     Some(MaterialDoModelo::Padrao(materiais.add(base)))
 }
 
+#[allow(clippy::type_complexity)]
 pub(super) fn medir_modelos(
     mut commands: Commands,
-    objetos: Query<(Entity, &Tipo, Option<&Limites>), With<NaCena>>,
+    objetos: Query<(Entity, Ref<'static, Tipo>, Option<&Limites>), With<NaCena>>,
+    mudou_parte: Query<
+        (),
+        (
+            Without<NaCena>,
+            Or<(Added<Aabb>, Changed<Aabb>, Changed<Children>)>,
+        ),
+    >,
     filhos: Query<&Children>,
-    partes: Query<(&Transform, Option<&Aabb>), Without<NaCena>>,
+    partes: Query<(&Transform, Option<&Aabb>), (Without<NaCena>, Without<FilhoDeLod>)>,
+    mut fila: Local<Vec<(Entity, Affine3A)>>,
 ) {
+    let partes_mudaram = !mudou_parte.is_empty();
     for (entidade, tipo, atual) in &objetos {
-        if !matches!(tipo, Tipo::Modelo { .. }) {
+        if !matches!(*tipo, Tipo::Modelo { .. }) {
+            continue;
+        }
+        if atual.is_some() && !tipo.is_changed() && !partes_mudaram {
             continue;
         }
         let mut minimo = Vec3::MAX;
         let mut maximo = Vec3::MIN;
-        let mut fila = vec![(entidade, Affine3A::IDENTITY)];
+        fila.clear();
+        fila.push((entidade, Affine3A::IDENTITY));
         while let Some((pai, acima)) = fila.pop() {
             for &filho in filhos.get(pai).into_iter().flatten() {
                 let Ok((transform, aabb)) = partes.get(filho) else {
@@ -498,6 +598,36 @@ pub fn carregar_cena_do_modelo(
         .load(GltfAssetLabel::Scene(0).from_asset(PathBuf::from(arquivo)))
 }
 
+/// Chave de cache para compartilhar `Handle<Mesh>` entre primitivas idênticas (instanciamento GPU).
+#[derive(Hash, PartialEq, Eq, Clone, Copy)]
+enum ChaveMalha {
+    Plano(u32),
+    Capsula(u32, u32),
+    Caixa(u32, u32, u32),
+    Esfera(u32),
+}
+
+/// Chave de cache para compartilhar `Handle<StandardMaterial>` / `Handle<ComShader>` entre props repetidos.
+#[derive(Hash, PartialEq, Eq, Clone)]
+enum ChaveMaterialCompartilhado {
+    Arquivo(String),
+    CorSimples((u8, u8, u8)),
+}
+
+#[derive(Default)]
+pub(super) struct CacheDeMontagem {
+    /// O último material bom de cada arquivo, enquanto outro programa o escreve.
+    ultimos: HashMap<String, Material>,
+    /// Malhas primitivas reutilizadas para habilitar GPU instancing automático no Bevy.
+    malhas: HashMap<ChaveMalha, Handle<Mesh>>,
+    /// Versão de materiais correspondente aos caches de material abaixo.
+    versao_materiais: u32,
+    /// Handles compartilhados de `StandardMaterial` (sem overrides por objeto).
+    padrao: HashMap<ChaveMaterialCompartilhado, Handle<StandardMaterial>>,
+    /// Handles compartilhados de `ComShader` (sem overrides por objeto).
+    shader: HashMap<ChaveMaterialCompartilhado, Handle<ComShader>>,
+}
+
 /// Cria ou atualiza malha, material e luz quando o `Tipo`, `UsaMaterial` ou `Visual` mudam.
 type ObjetosParaMontar<'w, 's> = Query<
     'w,
@@ -528,9 +658,13 @@ pub(super) fn aplicar_tipo(
     servidor: Option<Res<AssetServer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materiais: ResMut<Assets<StandardMaterial>>,
-    // O último material bom de cada arquivo, enquanto outro programa o escreve.
-    mut ultimos: Local<HashMap<String, Material>>,
+    mut cache: Local<CacheDeMontagem>,
 ) {
+    if cache.versao_materiais != versao.0 {
+        cache.versao_materiais = versao.0;
+        cache.padrao.clear();
+        cache.shader.clear();
+    }
     let removidos: Vec<Entity> = removidos.read().collect();
     let sem_visual: Vec<Entity> = sem_visual.read().collect();
     let (mut imagens, mut codigos, mut com_shader) = (imagens, codigos, com_shader);
@@ -553,12 +687,12 @@ pub(super) fn aplicar_tipo(
         // Sem arquivo (ou com arquivo quebrado), vale a cor do `Tipo`.
         let do_arquivo = usa.as_ref().and_then(|m| {
             let caminho = projeto.raiz.join(&m.0);
-            match Material::ler(&caminho) {
+            match Material::ler_resolvido(&projeto.raiz, &m.0) {
                 Ok(lido) => {
-                    ultimos.insert(m.0.clone(), lido.clone());
+                    cache.ultimos.insert(m.0.clone(), lido.clone());
                     Some(lido)
                 }
-                Err(_) if caminho.exists() => ultimos.get(&m.0).cloned(),
+                Err(_) if caminho.exists() => cache.ultimos.get(&m.0).cloned(),
                 Err(_) => None,
             }
         });
@@ -575,26 +709,19 @@ pub(super) fn aplicar_tipo(
                 | Tipo::Esfera { cor, .. } => cor,
                 _ => default(),
             };
+            let chave_comp = if overrides_obj.is_empty() {
+                match (&usa, do_arquivo.is_some()) {
+                    (Some(m), true) => Some(ChaveMaterialCompartilhado::Arquivo(m.0.clone())),
+                    _ => Some(ChaveMaterialCompartilhado::CorSimples(cor)),
+                }
+            } else {
+                None
+            };
             let dados = do_arquivo.unwrap_or(Material {
                 cor,
                 rugosidade: 0.5,
                 ..default()
             });
-            let base = material_padrao_com_ajustes(
-                &dados,
-                &projeto.raiz,
-                texturas.as_deref_mut(),
-                imagens.as_deref_mut(),
-            );
-            let mut textura = |arquivo: &str, e_cor: bool, amostragem: &Amostragem| {
-                texturas.as_mut()?.carregar_com(
-                    &projeto.raiz,
-                    arquivo,
-                    e_cor,
-                    amostragem,
-                    imagens.as_mut()?,
-                )
-            };
             let projetar = visual
                 .as_ref()
                 .and_then(|v| v.projetar_sombras)
@@ -632,9 +759,9 @@ pub(super) fn aplicar_tipo(
                 alvo.insert(NotShadowReceiver);
             }
             if dados.expansao_culling > 0.0 {
-                alvo.insert(NoFrustumCulling);
+                alvo.insert(ExpansaoMaterial(dados.expansao_culling));
             } else {
-                alvo.remove::<NoFrustumCulling>();
+                alvo.remove::<ExpansaoMaterial>();
             }
 
             match (carregado, com_shader.as_mut()) {
@@ -645,40 +772,71 @@ pub(super) fn aplicar_tipo(
                         Some(&overrides_obj),
                         None,
                     );
-                    let tex_principal =
-                        textura(&dados.textura, true, dados.amostragem_de("textura"));
-                    let mut aux_tex = |nome: &Option<String>| {
-                        let arq = nome.as_deref()?;
-                        textura(arq, true, &dados.amostragem)
-                    };
-                    let novo = com_shader.add(ComShader {
-                        extension: DoProjeto {
-                            dados: DadosDoShader {
-                                parametros: legados,
-                                ambiente: Vec4::new(
-                                    0.0,
-                                    dados.intensidade_affine.clamp(0.0, 1.0),
-                                    1280.0,
-                                    720.0,
-                                ),
-                                slots,
+                    let handle_shader = if let Some(chave) = &chave_comp
+                        && let Some(h) = cache.shader.get(chave)
+                        && com_shader.contains(h.id())
+                    {
+                        h.clone()
+                    } else {
+                        let base = material_padrao_com_ajustes(
+                            &dados,
+                            &projeto.raiz,
+                            texturas.as_deref_mut(),
+                            imagens.as_deref_mut(),
+                        );
+                        let mut textura = |arquivo: &str, e_cor: bool, amostragem: &Amostragem| {
+                            texturas.as_mut()?.carregar_com(
+                                &projeto.raiz,
+                                arquivo,
+                                e_cor,
+                                amostragem,
+                                imagens.as_mut()?,
+                            )
+                        };
+                        let tex_principal =
+                            textura(&dados.textura, true, dados.amostragem_de("textura"));
+                        let mut aux_tex = |nome: &Option<String>| {
+                            let arq = nome.as_deref()?;
+                            textura(arq, true, &dados.amostragem)
+                        };
+                        let novo = com_shader.add(ComShader {
+                            extension: DoProjeto {
+                                dados: DadosDoShader {
+                                    parametros: legados,
+                                    ambiente: Vec4::new(
+                                        0.0,
+                                        dados.intensidade_affine.clamp(0.0, 1.0),
+                                        1280.0,
+                                        720.0,
+                                    ),
+                                    vento: Vec4::ZERO,
+                                    slots,
+                                },
+                                textura: tex_principal,
+                                textura_aux_1: aux_tex(&aux_nomes[0]),
+                                textura_aux_2: aux_tex(&aux_nomes[1]),
+                                textura_aux_3: aux_tex(&aux_nomes[2]),
+                                textura_aux_4: aux_tex(&aux_nomes[3]),
+                                shader: carregado.id,
+                                prepass_shader: carregado.prepass_id,
+                                usa_vertice_custom: carregado.usa_vertice_custom,
                             },
-                            textura: tex_principal,
-                            textura_aux_1: aux_tex(&aux_nomes[0]),
-                            textura_aux_2: aux_tex(&aux_nomes[1]),
-                            textura_aux_3: aux_tex(&aux_nomes[2]),
-                            textura_aux_4: aux_tex(&aux_nomes[3]),
-                            shader: carregado.id,
-                            prepass_shader: carregado.prepass_id,
-                            usa_vertice_custom: carregado.usa_vertice_custom,
-                        },
-                        base,
-                    });
+                            base,
+                        });
+                        if let Some(chave) = chave_comp {
+                            cache.shader.insert(chave, novo.clone());
+                        }
+                        novo
+                    };
                     alvo.insert((
-                        MeshMaterial3d(novo),
+                        MeshMaterial3d(handle_shader),
                         ParametrosDoArquivo {
                             legados,
                             affine: dados.intensidade_affine,
+                            usa_tempo: carregado.usa_tempo,
+                            usa_vento: carregado.usa_vento,
+                            tem_prepass_vertice: carregado.prepass_id.is_some(),
+                            slots_base: slots,
                             layout: carregado.layout,
                             do_material: dados.parametros_nomeados,
                             do_objeto: overrides_obj,
@@ -687,28 +845,42 @@ pub(super) fn aplicar_tipo(
                     alvo.remove::<MeshMaterial3d<StandardMaterial>>();
                 }
                 _ => {
-                    alvo.insert(MeshMaterial3d(materiais.add(base)));
+                    let handle_padrao = if let Some(chave) = &chave_comp
+                        && let Some(h) = cache.padrao.get(chave)
+                        && materiais.contains(h.id())
+                    {
+                        h.clone()
+                    } else {
+                        let base = material_padrao_com_ajustes(
+                            &dados,
+                            &projeto.raiz,
+                            texturas.as_deref_mut(),
+                            imagens.as_deref_mut(),
+                        );
+                        let novo = materiais.add(base);
+                        if let Some(chave) = chave_comp {
+                            cache.padrao.insert(chave, novo.clone());
+                        }
+                        novo
+                    };
+                    alvo.insert(MeshMaterial3d(handle_padrao));
                     alvo.remove::<(MeshMaterial3d<ComShader>, ParametrosDoArquivo)>();
                 }
             }
         } else if matches!(*tipo, Tipo::Modelo { .. }) {
             let mut alvo = commands.entity(entidade);
             if let Some(dados) = do_arquivo {
-                let base = material_padrao_com_ajustes(
-                    &dados,
-                    &projeto.raiz,
-                    texturas.as_deref_mut(),
-                    imagens.as_deref_mut(),
-                );
-                let mut textura = |arquivo: &str, e_cor: bool, amostragem: &Amostragem| {
-                    texturas.as_mut()?.carregar_com(
-                        &projeto.raiz,
-                        arquivo,
-                        e_cor,
-                        amostragem,
-                        imagens.as_mut()?,
-                    )
+                let chave_comp = if overrides_obj.is_empty() {
+                    usa.as_ref()
+                        .map(|m| ChaveMaterialCompartilhado::Arquivo(m.0.clone()))
+                } else {
+                    None
                 };
+                if dados.expansao_culling > 0.0 {
+                    alvo.insert(ExpansaoMaterial(dados.expansao_culling));
+                } else {
+                    alvo.remove::<ExpansaoMaterial>();
+                }
                 let shader_arq = if !dados.shader.is_empty() {
                     Some(dados.shader.as_str())
                 } else if dados.intensidade_affine > 0.0 {
@@ -732,40 +904,72 @@ pub(super) fn aplicar_tipo(
                             Some(&overrides_obj),
                             None,
                         );
-                        let tex_principal =
-                            textura(&dados.textura, true, dados.amostragem_de("textura"));
-                        let mut aux_tex = |nome: &Option<String>| {
-                            let arq = nome.as_deref()?;
-                            textura(arq, true, &dados.amostragem)
-                        };
-                        let novo = com_shader.add(ComShader {
-                            extension: DoProjeto {
-                                dados: DadosDoShader {
-                                    parametros: legados,
-                                    ambiente: Vec4::new(
-                                        0.0,
-                                        dados.intensidade_affine.clamp(0.0, 1.0),
-                                        1280.0,
-                                        720.0,
-                                    ),
-                                    slots,
+                        let handle_shader = if let Some(chave) = &chave_comp
+                            && let Some(h) = cache.shader.get(chave)
+                            && com_shader.contains(h.id())
+                        {
+                            h.clone()
+                        } else {
+                            let base = material_padrao_com_ajustes(
+                                &dados,
+                                &projeto.raiz,
+                                texturas.as_deref_mut(),
+                                imagens.as_deref_mut(),
+                            );
+                            let mut textura =
+                                |arquivo: &str, e_cor: bool, amostragem: &Amostragem| {
+                                    texturas.as_mut()?.carregar_com(
+                                        &projeto.raiz,
+                                        arquivo,
+                                        e_cor,
+                                        amostragem,
+                                        imagens.as_mut()?,
+                                    )
+                                };
+                            let tex_principal =
+                                textura(&dados.textura, true, dados.amostragem_de("textura"));
+                            let mut aux_tex = |nome: &Option<String>| {
+                                let arq = nome.as_deref()?;
+                                textura(arq, true, &dados.amostragem)
+                            };
+                            let novo = com_shader.add(ComShader {
+                                extension: DoProjeto {
+                                    dados: DadosDoShader {
+                                        parametros: legados,
+                                        ambiente: Vec4::new(
+                                            0.0,
+                                            dados.intensidade_affine.clamp(0.0, 1.0),
+                                            1280.0,
+                                            720.0,
+                                        ),
+                                        vento: Vec4::ZERO,
+                                        slots,
+                                    },
+                                    textura: tex_principal,
+                                    textura_aux_1: aux_tex(&aux_nomes[0]),
+                                    textura_aux_2: aux_tex(&aux_nomes[1]),
+                                    textura_aux_3: aux_tex(&aux_nomes[2]),
+                                    textura_aux_4: aux_tex(&aux_nomes[3]),
+                                    shader: carregado.id,
+                                    prepass_shader: carregado.prepass_id,
+                                    usa_vertice_custom: carregado.usa_vertice_custom,
                                 },
-                                textura: tex_principal,
-                                textura_aux_1: aux_tex(&aux_nomes[0]),
-                                textura_aux_2: aux_tex(&aux_nomes[1]),
-                                textura_aux_3: aux_tex(&aux_nomes[2]),
-                                textura_aux_4: aux_tex(&aux_nomes[3]),
-                                shader: carregado.id,
-                                prepass_shader: carregado.prepass_id,
-                                usa_vertice_custom: carregado.usa_vertice_custom,
-                            },
-                            base,
-                        });
+                                base,
+                            });
+                            if let Some(chave) = chave_comp {
+                                cache.shader.insert(chave, novo.clone());
+                            }
+                            novo
+                        };
                         alvo.insert((
-                            MaterialDoModelo::Shader(novo),
+                            MaterialDoModelo::Shader(handle_shader),
                             ParametrosDoArquivo {
                                 legados,
                                 affine: dados.intensidade_affine,
+                                usa_tempo: carregado.usa_tempo,
+                                usa_vento: carregado.usa_vento,
+                                tem_prepass_vertice: carregado.prepass_id.is_some(),
+                                slots_base: slots,
                                 layout: carregado.layout,
                                 do_material: dados.parametros_nomeados,
                                 do_objeto: overrides_obj,
@@ -773,12 +977,30 @@ pub(super) fn aplicar_tipo(
                         ));
                     }
                     _ => {
-                        alvo.insert(MaterialDoModelo::Padrao(materiais.add(base)));
+                        let handle_padrao = if let Some(chave) = &chave_comp
+                            && let Some(h) = cache.padrao.get(chave)
+                            && materiais.contains(h.id())
+                        {
+                            h.clone()
+                        } else {
+                            let base = material_padrao_com_ajustes(
+                                &dados,
+                                &projeto.raiz,
+                                texturas.as_deref_mut(),
+                                imagens.as_deref_mut(),
+                            );
+                            let novo = materiais.add(base);
+                            if let Some(chave) = chave_comp {
+                                cache.padrao.insert(chave, novo.clone());
+                            }
+                            novo
+                        };
+                        alvo.insert(MaterialDoModelo::Padrao(handle_padrao));
                         alvo.remove::<ParametrosDoArquivo>();
                     }
                 }
             } else {
-                alvo.remove::<(MaterialDoModelo, ParametrosDoArquivo)>();
+                alvo.remove::<(MaterialDoModelo, ParametrosDoArquivo, ExpansaoMaterial)>();
             }
         }
         let mut entidade = commands.entity(entidade);
@@ -794,10 +1016,19 @@ pub(super) fn aplicar_tipo(
             }
             Tipo::Plano { tamanho, .. } => {
                 if tipo.is_changed() {
-                    entidade.insert(Mesh3d(meshes.add(da_forma(
-                        &tipo,
-                        Plane3d::default().mesh().size(tamanho, tamanho),
-                    ))))
+                    let chave = ChaveMalha::Plano(tamanho.to_bits());
+                    let h = match cache.malhas.get(&chave) {
+                        Some(h) if meshes.contains(h.id()) => h.clone(),
+                        _ => {
+                            let h = meshes.add(da_forma(
+                                &tipo,
+                                Plane3d::default().mesh().size(tamanho, tamanho),
+                            ));
+                            cache.malhas.insert(chave, h.clone());
+                            h
+                        }
+                    };
+                    entidade.insert(Mesh3d(h))
                 } else {
                     &mut entidade
                 }
@@ -806,9 +1037,16 @@ pub(super) fn aplicar_tipo(
                 raio, comprimento, ..
             } => {
                 if tipo.is_changed() {
-                    entidade.insert(Mesh3d(
-                        meshes.add(da_forma(&tipo, Capsule3d::new(raio, comprimento))),
-                    ))
+                    let chave = ChaveMalha::Capsula(raio.to_bits(), comprimento.to_bits());
+                    let h = match cache.malhas.get(&chave) {
+                        Some(h) if meshes.contains(h.id()) => h.clone(),
+                        _ => {
+                            let h = meshes.add(da_forma(&tipo, Capsule3d::new(raio, comprimento)));
+                            cache.malhas.insert(chave, h.clone());
+                            h
+                        }
+                    };
+                    entidade.insert(Mesh3d(h))
                 } else {
                     &mut entidade
                 }
@@ -817,16 +1055,33 @@ pub(super) fn aplicar_tipo(
                 tamanho: (x, y, z), ..
             } => {
                 if tipo.is_changed() {
-                    entidade.insert(Mesh3d(meshes.add(da_forma(&tipo, Cuboid::new(x, y, z)))))
+                    let chave = ChaveMalha::Caixa(x.to_bits(), y.to_bits(), z.to_bits());
+                    let h = match cache.malhas.get(&chave) {
+                        Some(h) if meshes.contains(h.id()) => h.clone(),
+                        _ => {
+                            let h = meshes.add(da_forma(&tipo, Cuboid::new(x, y, z)));
+                            cache.malhas.insert(chave, h.clone());
+                            h
+                        }
+                    };
+                    entidade.insert(Mesh3d(h))
                 } else {
                     &mut entidade
                 }
             }
             Tipo::Esfera { raio, .. } => {
                 if tipo.is_changed() {
-                    entidade.insert(Mesh3d(
-                        meshes.add(da_forma(&tipo, Sphere::new(raio).mesh().uv(48, 24))),
-                    ))
+                    let chave = ChaveMalha::Esfera(raio.to_bits());
+                    let h = match cache.malhas.get(&chave) {
+                        Some(h) if meshes.contains(h.id()) => h.clone(),
+                        _ => {
+                            let h =
+                                meshes.add(da_forma(&tipo, Sphere::new(raio).mesh().uv(48, 24)));
+                            cache.malhas.insert(chave, h.clone());
+                            h
+                        }
+                    };
+                    entidade.insert(Mesh3d(h))
                 } else {
                     &mut entidade
                 }

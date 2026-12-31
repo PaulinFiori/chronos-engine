@@ -410,6 +410,9 @@ struct Controles<'w, 's> {
     mapas: Option<Res<'w, Mapas>>,
     mapas_play: Option<Res<'w, MapasNoPlay>>,
     traducoes: Option<Res<'w, crate::idioma::Traducoes>>,
+    vento: Option<Res<'w, crate::visual::VentoAtivo>>,
+    clima: Option<Res<'w, crate::visual::EstadoClima>>,
+    aguas: Option<Res<'w, crate::visual::AguasAtivas>>,
 }
 
 impl Controles<'_, '_> {
@@ -667,6 +670,13 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
         entrada.com_idiomas("", &[]);
     }
     entrada.com_fps(desempenho.as_deref().map_or(0.0, |d| d.fps));
+    let vento_padrao = crate::visual::VentoAtivo::default();
+    let clima_padrao = crate::visual::EstadoClima::default();
+    entrada.com_ambiente(
+        controles.vento.as_deref().unwrap_or(&vento_padrao),
+        controles.clima.as_deref().unwrap_or(&clima_padrao),
+    );
+    scripts.definir_aguas(controles.aguas.as_deref().cloned().unwrap_or_default());
     entrada.com_vista(tamanho_vista_real);
     entrada.com_rede(scripts.rede(|r| mapa_da_rede(r)));
     let camera = controles.camera_da_vista(mouse_para_mira);
@@ -1373,6 +1383,42 @@ pub fn despachar(
                         }
                         Err(erro) => console.escrever(format!("Erro ao criar {arquivo}: {erro}")),
                     }
+                }
+                Pedido::CriarDecal {
+                    nome,
+                    textura,
+                    posicao,
+                    rotacao_graus,
+                    escala,
+                    tempo_de_vida,
+                } => {
+                    ocupados.insert(nome.clone());
+                    let num = scripts.proximo_numero;
+                    scripts.proximo_numero += 1;
+                    let rot = Quat::from_euler(
+                        EulerRot::YXZ,
+                        rotacao_graus.y.to_radians(),
+                        rotacao_graus.x.to_radians(),
+                        rotacao_graus.z.to_radians(),
+                    );
+                    commands.spawn((
+                        NaCena(num),
+                        Name::new(nome),
+                        Tipo::Vazio,
+                        Transform {
+                            translation: posicao,
+                            rotation: rot,
+                            scale: escala,
+                        },
+                        crate::visual::Visual {
+                            decal: Some(crate::visual::ConfigDecal {
+                                textura,
+                                tempo_de_vida,
+                                ..default()
+                            }),
+                            ..default()
+                        },
+                    ));
                 }
                 Pedido::Destruir(nome) => {
                     let Some(&entidade) = por_nome.get(&nome) else {

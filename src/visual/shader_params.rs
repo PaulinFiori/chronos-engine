@@ -23,6 +23,8 @@ pub struct DadosDoShader {
     /// `x`: tempo do mundo (segue pausa/escala); `y`: intensidade_affine (0..1);
     /// `z`: largura da vista; `w`: altura da vista.
     pub ambiente: Vec4,
+    /// Vento global (G22): `xy` = direção normalizada (X, Z), `z` = força efetiva, `w` = turbulência.
+    pub vento: Vec4,
     /// Até 16 `vec4<f32>` (64 floats) para parâmetros nomeados `//@param`.
     pub slots: [Vec4; MAX_SLOTS_VEC4],
 }
@@ -32,6 +34,7 @@ impl Default for DadosDoShader {
         Self {
             parametros: Vec4::ZERO,
             ambiente: Vec4::new(0.0, 0.0, 1280.0, 720.0),
+            vento: Vec4::ZERO,
             slots: [Vec4::ZERO; MAX_SLOTS_VEC4],
         }
     }

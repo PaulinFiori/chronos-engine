@@ -5,9 +5,14 @@
 use std::{collections::HashMap, sync::Arc};
 
 mod forma;
+pub mod gpu;
 pub mod rastro;
 
 pub use forma::{FormaDeEmissao, Superficie};
+pub use gpu::{
+    ContagemParticulasGpu, MAXIMO_GPU, ModoSimulacaoParticulas, RajadasGpuPendentes,
+    SuporteParticulasGpu,
+};
 pub use rastro::Rastro;
 
 use bevy::{
@@ -142,6 +147,12 @@ pub struct Particulas {
     /// 1 cai como um corpo, negativo sobe.
     pub gravidade: f32,
     pub arrasto: f32,
+    /// Influência do vento global (G22): 0 ignora, 1 recebe a força completa do vento.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub vento: f32,
+    /// Onde as partículas são simuladas (`Cpu` padrão ou `Gpu` de alta densidade com fallback CPU, G25).
+    #[serde(default, skip_serializing_if = "ModoSimulacaoParticulas::e_cpu")]
+    pub modo: ModoSimulacaoParticulas,
     pub forma: FormaDaParticula,
     /// No começo e no fim da vida.
     pub tamanho: (f32, f32),
@@ -250,6 +261,8 @@ impl Default for Particulas {
             centro: (0.0, 0.0, 0.0),
             gravidade: 0.0,
             arrasto: 0.0,
+            vento: 0.0,
+            modo: ModoSimulacaoParticulas::Cpu,
             forma: FormaDaParticula::Ponto,
             tamanho: (0.1, 0.02),
             cor: (255, 200, 80, 255),
@@ -301,6 +314,32 @@ fn na_curva<T: Copy>(curva: &[(f32, T)], t: f32, misturar: impl Fn(T, T, f32) ->
     }
 }
 
+/// Converte `(r, g, b, a)` em sRGBA para `Vec4` linear.
+#[inline]
+pub(super) fn cor_linear_rgba((r, g, b, a): (u8, u8, u8, u8)) -> Vec4 {
+    let cor = Color::srgba_u8(r, g, b, a).to_linear();
+    Vec4::new(cor.red, cor.green, cor.blue, cor.alpha)
+}
+
+/// Avalia uma curva de cor `(t, rgba)` diretamente sem alocar `Vec` intermediário.
+pub(super) fn cor_na_curva(curva: &[(f32, (u8, u8, u8, u8))], t: f32) -> Option<Vec4> {
+    let antes = curva
+        .iter()
+        .filter(|p| p.0 <= t)
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let depois = curva
+        .iter()
+        .filter(|p| p.0 > t)
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    match (antes, depois) {
+        (Some(a), Some(b)) => {
+            Some(cor_linear_rgba(a.1).lerp(cor_linear_rgba(b.1), (t - a.0) / (b.0 - a.0)))
+        }
+        (Some(p), None) | (None, Some(p)) => Some(cor_linear_rgba(p.1)),
+        (None, None) => None,
+    }
+}
+
 impl Particulas {
     /// Este e os outros emissores do objeto.
     pub fn emissores(&self) -> impl Iterator<Item = &Particulas> {
@@ -323,27 +362,20 @@ impl Particulas {
 
     /// A cor, já em linear, aplicando eventual variação sorteada na cor inicial.
     pub fn cor_em_com_variacao(&self, t: f32, fator_cor: f32) -> Vec4 {
-        let linear = |(r, g, b, a): (u8, u8, u8, u8)| {
-            let cor = Color::srgba_u8(r, g, b, a).to_linear();
-            Vec4::new(cor.red, cor.green, cor.blue, cor.alpha)
-        };
         let base_ini = match self.cor_variacao {
-            Some(v) => linear(self.cor).lerp(linear(v), fator_cor.clamp(0.0, 1.0)),
-            None => linear(self.cor),
+            Some(v) => {
+                cor_linear_rgba(self.cor).lerp(cor_linear_rgba(v), fator_cor.clamp(0.0, 1.0))
+            }
+            None => cor_linear_rgba(self.cor),
         };
         if !self.curva_de_cor.is_empty() {
-            let curva: Vec<(f32, Vec4)> = self
-                .curva_de_cor
-                .iter()
-                .map(|&(p, c)| (p, linear(c)))
-                .collect();
-            let c = na_curva(&curva, t, |a, b, f| a.lerp(b, f)).unwrap_or(base_ini);
+            let c = cor_na_curva(&self.curva_de_cor, t).unwrap_or(base_ini);
             if self.cor_variacao.is_some() {
                 return c.lerp(base_ini, (1.0 - t) * 0.5);
             }
             return c;
         }
-        base_ini.lerp(linear(self.cor_final), t)
+        base_ini.lerp(cor_linear_rgba(self.cor_final), t)
     }
 
     /// A cor, já em linear.
@@ -531,14 +563,18 @@ impl Emissor {
         p: &Particulas,
         emissor: &Transform,
         gravidade: f32,
+        vento_global: Vec3,
         dt: f32,
         toque: Toque,
     ) {
-        let queda = Vec3::NEG_Y * gravidade * p.gravidade;
+        let mut aceleracao = Vec3::NEG_Y * gravidade * p.gravidade;
+        if p.vento > 0.0 {
+            aceleracao += vento_global * p.vento.clamp(0.0, 5.0);
+        }
         let queda = if p.no_mundo {
-            queda
+            aceleracao
         } else {
-            emissor.rotation.inverse() * queda
+            emissor.rotation.inverse() * aceleracao
         };
         let freio = (-p.arrasto.max(0.0) * dt).exp();
         for particula in &mut self.particulas {
@@ -627,16 +663,18 @@ impl Emissor {
     }
 
     /// Um passo: as que existem andam, e saem as novas.
+    #[allow(clippy::too_many_arguments)]
     fn avancar(
         &mut self,
         p: &Particulas,
         emissor: &Transform,
         emitindo: bool,
         gravidade: f32,
+        vento_global: Vec3,
         dt: f32,
         toque: Toque,
     ) {
-        self.envelhecer(p, emissor, gravidade, dt, toque);
+        self.envelhecer(p, emissor, gravidade, vento_global, dt, toque);
         for rajada in std::mem::take(&mut self.pendentes) {
             let quantas = rajada.quantas.unwrap_or(p.rajada);
             self.soltar(p, emissor, quantas, rajada.ate);
@@ -653,12 +691,16 @@ impl Emissor {
 }
 
 /// Um passo de todos os emissores de um objeto.
+#[allow(clippy::too_many_arguments)]
 fn avancar_objeto(
     principal: &mut Emissor,
     p: &Particulas,
     emissor: &Transform,
     emitindo: Option<bool>,
     gravidade: f32,
+    vento_global: Vec3,
+    gpu_suportado: bool,
+    mut para_gpu: Option<&mut Vec<(Option<u32>, Option<u64>)>>,
     dt: f32,
     toque: Toque,
 ) {
@@ -672,24 +714,53 @@ fn avancar_objeto(
             ..default()
         });
     }
+    let usa_gpu = |d: &Particulas| d.modo == ModoSimulacaoParticulas::Gpu && gpu_suportado;
     // Cada rajada pedida vai para quem tem o nome, ou para todos.
     let pedidas = std::mem::take(&mut principal.pendentes);
     for rajada in pedidas {
         let serve = |d: &Particulas| rajada.emissor.is_none_or(|n| n == chave_do_nome(&d.nome));
         if serve(p) {
-            principal.pendentes.push(rajada);
+            if usa_gpu(p) {
+                if let Some(lista) = para_gpu.as_deref_mut() {
+                    lista.push((rajada.quantas, rajada.emissor));
+                }
+            } else {
+                principal.pendentes.push(rajada);
+            }
         }
         for (outro, definido) in principal.outros.iter_mut().zip(&p.outros) {
             if serve(definido) {
-                outro.pendentes.push(rajada);
+                if usa_gpu(definido) {
+                    if let Some(lista) = para_gpu.as_deref_mut() {
+                        lista.push((rajada.quantas, rajada.emissor));
+                    }
+                } else {
+                    outro.pendentes.push(rajada);
+                }
             }
         }
     }
-    let ligado = emitindo.unwrap_or(p.emitindo);
-    principal.avancar(p, emissor, ligado, gravidade, dt, toque);
+    if usa_gpu(p) {
+        principal.particulas.clear();
+    } else {
+        let ligado = emitindo.unwrap_or(p.emitindo);
+        principal.avancar(p, emissor, ligado, gravidade, vento_global, dt, toque);
+    }
     for (outro, definido) in principal.outros.iter_mut().zip(&p.outros) {
-        let ligado = emitindo.unwrap_or(definido.emitindo);
-        outro.avancar(definido, emissor, ligado, gravidade, dt, toque);
+        if usa_gpu(definido) {
+            outro.particulas.clear();
+        } else {
+            let ligado = emitindo.unwrap_or(definido.emitindo);
+            outro.avancar(
+                definido,
+                emissor,
+                ligado,
+                gravidade,
+                vento_global,
+                dt,
+                toque,
+            );
+        }
     }
 }
 
@@ -719,8 +790,15 @@ pub struct PreviaDeParticulas {
     pub repetir: bool,
 }
 
-type ComParticulas<'w, 's> =
-    Query<'w, 's, (Entity, &'static Particulas, &'static Transform), With<NaCena>>;
+type ComParticulas<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static Particulas, &'static Transform),
+    Or<(
+        With<NaCena>,
+        With<crate::visual::clima::PrecipitacaoDoClima>,
+    )>,
+>;
 
 /// Os triângulos de quem solta partículas pela própria superfície.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -773,11 +851,21 @@ pub(crate) fn avancar(
     objetos: ComParticulas,
     superficies: Superficies,
     config: Option<Res<crate::config::ConfigDoProjeto>>,
+    vento: Option<Res<crate::visual::clima::VentoAtivo>>,
+    suporte_gpu: Option<Res<SuporteParticulasGpu>>,
+    mut rajadas_gpu: Option<ResMut<RajadasGpuPendentes>>,
 ) {
     let Some(dt_real) = passo.0.filter(|_| !jogo.pausa_do_jogo) else {
         return;
     };
     let gravidade = config.map_or(9.81, |c| c.gravidade);
+    let gpu_ok = suporte_gpu
+        .as_deref()
+        .is_some_and(SuporteParticulasGpu::suportado);
+    let vento_vec = vento.as_deref().map_or(Vec3::ZERO, |v| {
+        let u = v.uniform();
+        Vec3::new(u.x * u.z, 0.0, u.y * u.z)
+    });
     let toque = |de: Vec3, ate: Vec3| scripts.primeiro_toque(de, ate);
     emissores.0.retain(|e, _| objetos.contains(*e));
     for (entidade, p, transform) in &objetos {
@@ -806,12 +894,37 @@ pub(crate) fn avancar(
                 }
             }
         }
-        avancar_objeto(emissor, p, transform, emitindo, gravidade, dt, &toque);
+        let mut fila_gpu = Vec::new();
+        avancar_objeto(
+            emissor,
+            p,
+            transform,
+            emitindo,
+            gravidade,
+            vento_vec,
+            gpu_ok,
+            Some(&mut fila_gpu),
+            dt,
+            &toque,
+        );
+        if !fila_gpu.is_empty()
+            && let Some(rg) = rajadas_gpu.as_deref_mut()
+        {
+            rg.0.entry(entidade).or_default().extend(fila_gpu);
+        }
         Superficies::repartir(emissor);
         let continua = p
             .emissores()
             .any(|d| emitindo.unwrap_or(d.emitindo) && d.por_segundo > 0.0);
-        if p.destruir_ao_acabar && emissor.emitiu_algo() && emissor.vazio() && !continua {
+        let tem_gpu_ativo = gpu_ok
+            && p.emissores()
+                .any(|d| d.modo == ModoSimulacaoParticulas::Gpu);
+        if p.destruir_ao_acabar
+            && !tem_gpu_ativo
+            && emissor.emitiu_algo()
+            && emissor.vazio()
+            && !continua
+        {
             mundo.estados.entry(entidade).or_default().destruir = true;
         }
     }
@@ -826,6 +939,9 @@ fn previa(
     mut emissores: ResMut<Emissores>,
     objetos: ComParticulas,
     superficies: Superficies,
+    vento: Option<Res<crate::visual::clima::VentoAtivo>>,
+    suporte_gpu: Option<Res<SuporteParticulasGpu>>,
+    mut rajadas_gpu: Option<ResMut<RajadasGpuPendentes>>,
     mut antes: Local<(bool, Option<Entity>)>,
 ) {
     let rodando = jogo.rodando();
@@ -853,8 +969,41 @@ fn previa(
         });
     }
     let dt = tempo.delta_secs().min(0.1);
+    let gpu_ok = suporte_gpu
+        .as_deref()
+        .is_some_and(SuporteParticulasGpu::suportado);
+    let vento_vec = vento.as_deref().map_or(Vec3::ZERO, |v| {
+        let u = v.uniform();
+        Vec3::new(u.x * u.z, 0.0, u.y * u.z)
+    });
     // Mostra a emissão contínua mesmo que o jogo só a ligue depois.
-    avancar_objeto(emissor, p, transform, Some(true), 9.81, dt, &|_, _| None);
+    let mut fila_gpu = Vec::new();
+    avancar_objeto(
+        emissor,
+        p,
+        transform,
+        Some(true),
+        9.81,
+        vento_vec,
+        gpu_ok,
+        Some(&mut fila_gpu),
+        dt,
+        &|_, _| None,
+    );
+    if !fila_gpu.is_empty()
+        && let Some(rg) = rajadas_gpu.as_deref_mut()
+    {
+        rg.0.entry(entidade).or_default().extend(fila_gpu);
+    }
+}
+
+/// Chave para cachear a textura resolvida do emissor sem fazer I/O em disco todo quadro.
+#[derive(Clone, PartialEq)]
+struct ChaveTexturaParticula {
+    textura: Option<String>,
+    material: Option<String>,
+    amostragem: crate::visual::Amostragem,
+    versao: u32,
 }
 
 /// A entidade que desenha as partículas de um objeto.
@@ -864,10 +1013,12 @@ struct Desenho {
     /// Qual dos emissores do objeto.
     indice: usize,
     malha: Handle<Mesh>,
+    chave_textura: ChaveTexturaParticula,
+    textura_cache: Handle<Image>,
 }
 
 /// Um ponto macio: o desenho de toda partícula.
-fn ponto_macio() -> Image {
+pub(crate) fn ponto_macio() -> Image {
     const LADO: u32 = 32;
     let mut dados = Vec::new();
     for y in 0..LADO {
@@ -925,7 +1076,13 @@ fn geometria(
     camera: &GlobalTransform,
     fator_brilho: f32,
 ) -> Geometria {
-    let mut g = Geometria::default();
+    let n = emissor.particulas.len();
+    let mut g = Geometria {
+        posicoes: Vec::with_capacity(n * 4),
+        uvs: Vec::with_capacity(n * 4),
+        cores: Vec::with_capacity(n * 4),
+        indices: Vec::with_capacity(n * 6),
+    };
     let brilho = Vec4::new(fator_brilho, fator_brilho, fator_brilho, 1.0);
     let olho = camera.translation();
     let (direita, cima) = (*camera.right(), *camera.up());
@@ -1047,6 +1204,18 @@ fn preencher(malha: &mut Mesh, g: Geometria) {
     malha.insert_indices(Indices::U32(g.indices));
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct AssetsParticulas<'w> {
+    malhas: ResMut<'w, Assets<Mesh>>,
+    materiais: ResMut<'w, Assets<StandardMaterial>>,
+    imagens: ResMut<'w, Assets<Image>>,
+    texturas: Option<ResMut<'w, crate::visual::Texturas>>,
+    projeto: Option<Res<'w, crate::projeto::Projeto>>,
+    versao: Option<Res<'w, crate::cena::VersaoDosMateriais>>,
+    bloom_exp: Option<Res<'w, crate::visual::BloomExplicitoAtivo>>,
+    servidor: Res<'w, AssetServer>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn desenhar(
     mut commands: Commands,
@@ -1055,22 +1224,27 @@ fn desenhar(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut desenhos: Query<(
         Entity,
-        &Desenho,
+        &mut Desenho,
         &mut Visibility,
         &MeshMaterial3d<StandardMaterial>,
     )>,
-    mut malhas: ResMut<Assets<Mesh>>,
-    mut materiais: ResMut<Assets<StandardMaterial>>,
-    mut imagens: ResMut<Assets<Image>>,
-    mut texturas: Option<ResMut<crate::visual::Texturas>>,
-    projeto: Option<Res<crate::projeto::Projeto>>,
-    bloom_exp: Option<Res<crate::visual::BloomExplicitoAtivo>>,
-    servidor: Res<AssetServer>,
+    recursos: AssetsParticulas,
     mut ponto: Local<Option<Handle<Image>>>,
 ) {
+    let AssetsParticulas {
+        mut malhas,
+        mut materiais,
+        mut imagens,
+        mut texturas,
+        projeto,
+        versao,
+        bloom_exp,
+        servidor,
+    } = recursos;
     let Some((_, camera)) = cameras.iter().find(|(c, _)| c.is_active) else {
         return;
     };
+    let versao_mat = versao.as_deref().map_or(0, |v| v.0);
     let brilho_efetivo = |p: &Particulas| -> f32 {
         let base = p.brilho.max(0.0);
         if let Some(be) = bloom_exp.as_deref()
@@ -1088,6 +1262,12 @@ fn desenhar(
     let ponto = ponto
         .get_or_insert_with(|| imagens.add(ponto_macio()))
         .clone();
+    let chave_de = |p: &Particulas| ChaveTexturaParticula {
+        textura: p.textura.clone(),
+        material: p.material.clone(),
+        amostragem: p.amostragem.clone(),
+        versao: versao_mat,
+    };
     let mut textura = |p: &Particulas| {
         if let Some(arquivo) = &p.textura {
             if let (Some(texturas), Some(projeto)) = (texturas.as_deref_mut(), projeto.as_deref())
@@ -1099,7 +1279,7 @@ fn desenhar(
             return servidor.load(arquivo.clone());
         }
         if let (Some(mat_arq), Some(projeto)) = (p.material.as_deref(), projeto.as_deref())
-            && let Ok(mat) = crate::projeto::Material::ler(&projeto.raiz.join(mat_arq))
+            && let Ok(mat) = crate::projeto::Material::ler_resolvido(&projeto.raiz, mat_arq)
             && !mat.textura.is_empty()
             && let Some(texturas) = texturas.as_deref_mut()
             && let Some(h) = texturas.carregar_particula(
@@ -1114,7 +1294,7 @@ fn desenhar(
         ponto.clone()
     };
     let mut feitos = Vec::new();
-    for (entidade, desenho, mut visivel, material) in &mut desenhos {
+    for (entidade, mut desenho, mut visivel, material) in &mut desenhos {
         let Ok((_, p, transform)) = objetos.get(desenho.dono) else {
             commands.entity(entidade).despawn();
             continue;
@@ -1134,9 +1314,17 @@ fn desenhar(
             continue;
         };
         visivel.set_if_neq(Visibility::Inherited);
+        if desenho.chave_textura.versao != versao_mat
+            || desenho.chave_textura.textura != definido.textura
+            || desenho.chave_textura.material != definido.material
+            || desenho.chave_textura.amostragem != definido.amostragem
+        {
+            desenho.chave_textura = chave_de(definido);
+            desenho.textura_cache = textura(definido);
+        }
         let (modo, imagem, bias) = (
             modo_de(definido),
-            Some(textura(definido)),
+            Some(desenho.textura_cache.clone()),
             definido.suavizar_intersecao.clamp(0.0, 10.0),
         );
         if materiais.get(&material.0).is_some_and(|m| {
@@ -1189,8 +1377,9 @@ fn desenhar(
                 ),
             );
             let malha = malhas.add(malha);
+            let tex_h = textura(definido);
             let material = materiais.add(StandardMaterial {
-                base_color_texture: Some(textura(definido)),
+                base_color_texture: Some(tex_h.clone()),
                 unlit: true,
                 cull_mode: None,
                 alpha_mode: modo_de(definido),
@@ -1202,6 +1391,8 @@ fn desenhar(
                     dono: entidade,
                     indice,
                     malha: malha.clone(),
+                    chave_textura: chave_de(definido),
+                    textura_cache: tex_h,
                 },
                 Mesh3d(malha),
                 MeshMaterial3d(material),
@@ -1214,7 +1405,7 @@ fn desenhar(
     }
 }
 
-fn modo_de(p: &Particulas) -> AlphaMode {
+pub(crate) fn modo_de(p: &Particulas) -> AlphaMode {
     match p.mistura_efetiva() {
         ModoMisturaParticula::Alfa => AlphaMode::Blend,
         ModoMisturaParticula::Aditivo => AlphaMode::Add,
@@ -1231,6 +1422,7 @@ impl Plugin for ParticulasPlugin {
         app.init_resource::<Emissores>()
             .init_resource::<PreviaDeParticulas>()
             .init_resource::<rastro::RastrosAtivos>()
+            .add_plugins(gpu::ParticulasGpuPlugin)
             .add_systems(FixedUpdate, avancar.in_set(FimDoPasso).after(despachar))
             .add_systems(Update, previa)
             .add_systems(

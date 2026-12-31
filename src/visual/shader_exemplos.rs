@@ -1,7 +1,7 @@
 //! Exemplos funcionais e originais de shaders WGSL usando a API pública da Chronos.
 
 /// Todos os shaders de exemplo disponíveis no editor de shaders.
-pub const EXEMPLOS: [(&str, &str); 13] = [
+pub const EXEMPLOS: [(&str, &str); 18] = [
     ("Textura simples", crate::projeto::SHADER_NOVO),
     (
         "Pixelização",
@@ -290,6 +290,109 @@ fn efeito(e: EntradaPos) -> vec4<f32> {
     let n = max(f32(niveis_cor), 2.0);
     let q = floor(clamp(cor.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * n + vec3<f32>(0.5 + d)) / n;
     return vec4<f32>(clamp(q, vec3<f32>(0.0), vec3<f32>(1.0)), cor.a);
+}
+"#,
+    ),
+    (
+        "2D: Contorno pixelado",
+        r#"// Contorno nítido ao redor de sprites pixel art (adicione em Efeito 2D > Shader).
+//@param cor_contorno: cor = (255, 240, 140) "Cor do contorno" @categoria("2D")
+//@param espessura: float = 1.0 [1.0..4.0 passo=1.0] "Espessura em pixels" @categoria("2D")
+fn superficie_2d(e: Entrada2d, s: Superficie2d) -> Superficie2d {
+    var saida = s;
+    if s.cor.a > 0.1 {
+        return saida;
+    }
+    let px = e.tamanho_pixel * max(espessura, 1.0);
+    let viz = max(
+        max(textura_2d(e.uv + vec2<f32>(px.x, 0.0)).a, textura_2d(e.uv - vec2<f32>(px.x, 0.0)).a),
+        max(textura_2d(e.uv + vec2<f32>(0.0, px.y)).a, textura_2d(e.uv - vec2<f32>(0.0, px.y)).a),
+    );
+    if viz > 0.1 {
+        saida.cor = vec4<f32>(cor_contorno, 1.0);
+        saida.emissao = cor_contorno * 0.35;
+    }
+    return saida;
+}
+"#,
+    ),
+    (
+        "2D: Flash de dano",
+        r#"// Flash branco/vermelho controlado por script via `obj.definir_parametro("intensidade", 1.0)`.
+//@param intensidade: float = 0.0 [0.0..1.0 passo=0.05] "Força do flash" @categoria("2D")
+//@param cor_flash: cor = (255, 255, 255) "Cor do flash" @categoria("2D")
+fn superficie_2d(e: Entrada2d, s: Superficie2d) -> Superficie2d {
+    var saida = s;
+    let t = clamp(intensidade, 0.0, 1.0);
+    saida.cor = vec4<f32>(mix(s.cor.rgb, cor_flash, t), s.cor.a);
+    saida.emissao = cor_flash * (t * 0.65 * s.cor.a);
+    return saida;
+}
+"#,
+    ),
+    (
+        "2D: Dissolução",
+        r#"// Dissolução procedural com borda brilhante para sprites e blocos 2D.
+//@param progresso: float = 0.25 [0.0..1.0 passo=0.02] "Quanto já dissolveu" @categoria("2D")
+//@param escala: float = 24.0 [4.0..96.0 passo=2.0] "Granulação do ruído" @categoria("2D")
+//@param cor_borda: cor = (255, 130, 40) "Cor da borda queimada" @categoria("2D")
+fn hash_2d(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn superficie_2d(e: Entrada2d, s: Superficie2d) -> Superficie2d {
+    var saida = s;
+    let cel = floor(e.uv * escala);
+    let n = hash_2d(cel);
+    if n < progresso {
+        saida.cor.a = 0.0;
+        return saida;
+    }
+    let borda = smoothstep(progresso + 0.12, progresso, n);
+    saida.emissao = cor_borda * (borda * 2.2 * s.cor.a);
+    return saida;
+}
+"#,
+    ),
+    (
+        "2D: Água animada",
+        r#"// Superfície de água 2D com ondulação, reflexo e espuma no topo.
+//@param velocidade: float = 2.0 [0.0..8.0 passo=0.1] "Velocidade das ondas" @categoria("Água 2D")
+//@param amplitude: float = 0.015 [0.0..0.06 passo=0.002] "Amplitude de distorção" @categoria("Água 2D")
+//@param cor_espuma: cor = (220, 245, 255) "Cor da espuma superior" @categoria("Água 2D")
+fn superficie_2d(e: Entrada2d, s: Superficie2d) -> Superficie2d {
+    var saida = s;
+    let onda = sin(e.posicao.x * 5.0 + e.tempo * velocidade + e.vento.x * e.vento.z) * amplitude;
+    let uv_ond = vec2<f32>(e.uv.x + onda, e.uv.y + cos(e.posicao.x * 3.5 - e.tempo * velocidade) * amplitude * 0.5);
+    let base = textura_2d(uv_ond);
+    let espuma = smoothstep(0.14, 0.0, e.uv.y + onda * 1.5);
+    let cor_agua = mix(base.rgb * s.cor.rgb, cor_espuma, espuma * 0.85);
+    saida.cor = vec4<f32>(cor_agua, base.a * s.cor.a);
+    saida.emissao = cor_espuma * (espuma * 0.25);
+    return saida;
+}
+"#,
+    ),
+    (
+        "2D: Troca de paleta",
+        r#"// Mapeia a luminância do sprite para uma paleta retrô de 4 tons.
+//@param cor_1: cor = (15, 56, 15) "Tom mais escuro" @categoria("Paleta")
+//@param cor_2: cor = (48, 98, 48) "Tom médio-escuro" @categoria("Paleta")
+//@param cor_3: cor = (139, 172, 15) "Tom médio-claro" @categoria("Paleta")
+//@param cor_4: cor = (155, 188, 15) "Tom mais claro" @categoria("Paleta")
+fn superficie_2d(e: Entrada2d, s: Superficie2d) -> Superficie2d {
+    var saida = s;
+    let lum = dot(s.cor.rgb, vec3<f32>(0.299, 0.587, 0.114));
+    var c = cor_4;
+    if lum < 0.25 {
+        c = cor_1;
+    } else if lum < 0.52 {
+        c = cor_2;
+    } else if lum < 0.78 {
+        c = cor_3;
+    }
+    saida.cor = vec4<f32>(c, s.cor.a);
+    return saida;
 }
 "#,
     ),

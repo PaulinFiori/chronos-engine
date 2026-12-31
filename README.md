@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.13.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.13.1 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,60 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.13.1
+
+- **Grafo de shader, mundos grandes e reflexos (G26–G28)**:
+  - **Grafo de shader**: materiais montados por nós, sem escrever WGSL, com prévia
+    3D e conversão para código (**Janela > Grafo de shader**; `testes/grafo`).
+  - **Mundos grandes**: HLOD (um conjunto parado vira uma malha ao longe),
+    compressão BC1/BC3 opcional, texturas `.ktx2`, trechos preparados antes de o
+    jogador chegar e limite de envio à placa (`testes/mundos`).
+  - **Reflexos na tela (SSR)**, ligados na câmera (`testes/reflexos`). Não há na
+    Web com WebGL 2.
+  - **Correções**: resolução interna na vista do editor e chuva quase invisível.
+- **Auditoria, otimizações e evolução gráfica (Fase 2 — G16–G25)**:
+  - **Desempenho (G16)**: congelamento *one-shot* do IBL do céu (`GeneratedEnvironmentMapLight` →
+    `EnvironmentMapLight` após filtragem inicial na GPU), reduzindo em ~39–63% o tempo de GPU nas
+    cenas com iluminação do céu; eliminação de I/O, clonagens e mutações redundantes por quadro em
+    todo o pipeline gráfico e exportação de perfil via `CHRONOS_PERFIL`.
+  - **LOD, Instanciamento e Culling (G17)**: `VisibilityRange` nativo (`ConfigVisibilidade` e
+    `ConfigLod` com LOD0/LOD1/LOD2/oculto), `fator_lod` global na câmera, compartilhamento automático
+    de `Handle<Mesh>`/`Handle<StandardMaterial>`/`Handle<ComShader>` para GPU instancing de props
+    (com *copy-on-write* seguro no Play), `NoFrustumCulling`, expansão de `Aabb` para vertex shaders,
+    `OcclusionCulling` opt-in com detecção de suporte na GPU e modos diagnósticos `Limites (AABB)` e
+    `Níveis de LOD` (17 modos ao todo).
+  - **Materiais Mestres e Instâncias (G18)**: campo `pai` em `Material` com herança completa de PBR,
+    texturas, amostragem, shader e `//@param`, serialização parcial em RON apenas dos campos
+    sobrescritos, recusa de ciclos (carregamento, `--conferir` e MCP), hot-reload propagado e criação
+    com 1 clique no editor com indicação visual herdado/sobrescrito e restauração individual.
+  - **Sistema de Decals 3D (G19)**: `ConfigDecal` sobre `ForwardDecal` nativo com albedo, normal,
+    emissivo, filtragem configurável, cor/opacidade, fade por profundidade/ângulo, prioridade, tempo
+    de vida com fade-out suave no Play, gizmo direcional no editor e `criar_decal(...)` em Rhai.
+  - **Volumes Visuais por Área (G20)**: componente `VolumeVisual` (Caixa, Esfera ou Global) com
+    prioridade, peso e transição suave *in-place* para luz ambiente, neblina, pós-processamento,
+    bloom e parâmetros WGSL de `efeitos_pos`, preservando precedência de scripts Rhai.
+  - **Light Probes e Reflection Probes (G21)**: componente `SondaDeLuz` integrando `LightProbe`,
+    `ParallaxCorrection` e `EnvironmentMapLight` com congelamento *one-shot*, fallback hemisférico,
+    mistura suave nas bordas e captura equiretangular `.hdr` da cena em `assets/sondas/`.
+  - **Clima, Ciclo Dia/Noite e Vento Global (G22)**: `VentoGlobal` (`e.vento` em shaders WGSL,
+    balanço de vegetação, ondas de água e partículas) e `ClimaDinamico` (hora 0..24, rotação
+    automática do Sol, 6 presets interpoláveis e precipitação ligada à câmera), com controle por
+    Rhai (`vento`, `hora_do_dia`, `velocidade_do_dia`, `clima`, `jogo.vento`/`jogo.hora`/`jogo.clima`).
+  - **Sistema de Água 3D (G23)**: `ConfigAgua` com estilos `Realista`, `Estilizado` (toon) e
+    `RetroPsx`, ondas por vertex shader acopladas ao vento, absorção de cor por profundidade, espuma
+    automática nas bordas via `DepthPrepass` (com fallback seguro) e consulta `altura_da_agua(x, z)`
+    em Rhai sincronizada com a GPU.
+  - **Iluminação e Shaders 2D (G24)**: `Luz2d` (`Pontual`, `Holofote` e `Ambiente` respeitando
+    camadas), normal maps tangent-space em sprites e `MapaDeBlocos`, sombras 2D projetadas por blocos
+    sólidos/oclusores, shaders WGSL 2D (`fn superficie_2d` + `//@param`, 18 exemplos no total) e
+    custo zero em projetos 2D sem luzes/shaders 2D.
+  - **Partículas em GPU (G25)**: modo `Gpu` opcional em `Particulas` (até 65.536 partículas por
+    emissor via compute shader + vertex pulling em `ShaderBuffer`, fallback automático para CPU em
+    WebGL2 e servidor dedicado) e métricas separadas `particulas_cpu`/`particulas_gpu` no painel
+    Desempenho e no MCP `metricas_graficas`.
+  - **Demonstrações Fase 2**: `testes/fase2` (G17–G21), `testes/ambiente` (G22, G23 e G25) e
+    `testes/luz2d` (G24).
 
 ## Novidades da 0.13.0
 
@@ -123,8 +177,10 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   com prévia 3D no editor, substituição individual de slots em modelos `.glb`/`.gltf`,
   shaders WGSL com `fn vertice` (pós-skinning), `fn superficie`, `fn apos_iluminacao` (HDR),
   interpolação affine de UV, parâmetros nomeados `//@param`, editor WGSL com destaque e
-  13 exemplos, pós-processamento WGSL ordenável, resolução interna independente da UI e
-  lightmaps com validação UV2 em modelos GLB estáticos.
+  18 exemplos, pós-processamento WGSL ordenável, resolução interna independente da UI,
+  lightmaps com validação UV2 em modelos GLB estáticos, sistema de LOD/instanciamento/culling,
+  materiais mestres e instâncias, decals 3D (`ForwardDecal` + `criar_decal`), volumes visuais
+  por área e sondas de luz/reflexo (`LightProbe`).
 - **Mundo**: terreno esculpido e pintado, vegetação e prefabs com pincel, fases
   carregadas aos poucos e luz indireta pré-calculada.
 - **Jogos 2D**: projetos 2D e 3D (no editor e no Hub), câmera ortográfica e
@@ -205,6 +261,7 @@ cargo run -- --projeto testes/agentes
 | `testes/mundo` | terreno, vegetação, trecho e luz pré-calculada, sem script |
 | `testes/visual` | céu, neblina, texturas e shaders, sem script |
 | `testes/graficos` | demonstração PSX HD-Retro completa: texturas pixeladas, vertex snapping, affine UV, iluminação quantizada, Bayer, GLB animado por slot, tocha dinâmica, rastro, neblina por altura, bloom, pós-processamento WGSL e resolução interna |
+| `testes/fase2` | demonstração gráfica Fase 2 (G17–G21): colunata instanciada com LOD, material mestre + instâncias, decals 3D (`ForwardDecal` + `criar_decal`), volume visual de cripta (teclas 1/2) e sondas de luz/reflexo |
 | `testes/colisor` | caixa de dano e corpo côncavo |
 | `testes/agentes` | patrulha, perseguição, salto e obstáculo |
 | `testes/controle` | dois jogadores (precisa de controles) |

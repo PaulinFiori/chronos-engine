@@ -499,6 +499,33 @@ impl Entrada {
         mapa.insert("fps".into(), Dynamic::from_float(f64::from(fps)));
     }
 
+    /// `jogo.vento`, `jogo.hora` e `jogo.clima` (G22).
+    pub fn com_ambiente(
+        &mut self,
+        vento: &crate::visual::VentoAtivo,
+        clima: &crate::visual::EstadoClima,
+    ) {
+        let mapa = Arc::make_mut(&mut self.mapa);
+        let mut mv = Map::new();
+        mv.insert("x".into(), Dynamic::from_float(f64::from(vento.direcao.x)));
+        mv.insert("z".into(), Dynamic::from_float(f64::from(vento.direcao.y)));
+        mv.insert(
+            "forca".into(),
+            Dynamic::from_float(f64::from(vento.forca_efetiva)),
+        );
+        mv.insert(
+            "rajadas".into(),
+            Dynamic::from_float(f64::from(vento.rajadas)),
+        );
+        mv.insert(
+            "turbulencia".into(),
+            Dynamic::from_float(f64::from(vento.turbulencia)),
+        );
+        mapa.insert("vento".into(), Dynamic::from(MapaLeitura::de(mv)));
+        mapa.insert("hora".into(), Dynamic::from_float(f64::from(clima.hora)));
+        mapa.insert("clima".into(), clima.preset.chave().to_string().into());
+    }
+
     /// `jogo.vista`: largura e altura lógicas da vista do jogo em pixels.
     pub fn com_vista(&mut self, tamanho: Vec2) {
         let mapa = Arc::make_mut(&mut self.mapa);
@@ -759,6 +786,15 @@ pub enum Pedido {
         arquivo: String,
         posicao: Vec3,
         nome: String,
+    },
+    /// `criar_decal()`: cria um decal 3D em tempo de execução (G19).
+    CriarDecal {
+        nome: String,
+        textura: String,
+        posicao: Vec3,
+        rotacao_graus: Vec3,
+        escala: Vec3,
+        tempo_de_vida: f32,
     },
     Destruir(String),
     /// Um evento ou o fim de uma animação do objeto.

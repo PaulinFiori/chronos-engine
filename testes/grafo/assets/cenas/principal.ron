@@ -1,0 +1,7 @@
+(objetos: [
+    (nome: "Camera", posicao: (0.0, 1.6, 4.5), rotacao: (-14.0, 0.0, 0.0), tipo: Camera),
+    (nome: "Sol", rotacao: (-45.0, 30.0, 0.0), tipo: Sol(lux: 8000.0)),
+    (nome: "Chao", tipo: Plano(tamanho: 12.0, cor: (80, 85, 95))),
+    (nome: "Esfera", posicao: (-1.0, 1.0, 0.0), tipo: Esfera(raio: 0.8, cor: (255, 255, 255)), material: Some("materiais/pulso.ron")),
+    (nome: "Caixa", posicao: (1.2, 0.7, 0.0), rotacao: (0.0, 30.0, 0.0), tipo: Caixa(tamanho: (1.2, 1.2, 1.2), cor: (255, 255, 255)), material: Some("materiais/pulso.ron")),
+])
