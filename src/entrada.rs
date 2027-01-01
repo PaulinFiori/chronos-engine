@@ -327,6 +327,7 @@ impl Entradas {
     pub fn engolir(&mut self, nome: &str) {
         let nome: Cow<'static, str> = nome.to_string().into();
         self.apertadas.remove(&nome);
+        self.soltas.remove(&nome);
         self.engolidas.insert(nome);
         for jogador in &mut self.jogadores {
             jogador.engolir_so_este(self.engolidas.iter());
@@ -336,6 +337,7 @@ impl Entradas {
     fn engolir_so_este<'a>(&mut self, nomes: impl Iterator<Item = &'a Cow<'static, str>>) {
         for nome in nomes {
             self.apertadas.remove(nome);
+            self.soltas.remove(nome);
             self.engolidas.insert(nome.clone());
         }
     }

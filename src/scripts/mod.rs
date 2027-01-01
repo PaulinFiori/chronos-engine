@@ -159,7 +159,7 @@ pub struct Scripts {
 }
 
 /// O que roda num objeto sincronizado de quem não tem autoridade.
-const NO_CLIENTE: [&str; 17] = [
+const NO_CLIENTE: [&str; 21] = [
     "ao_iniciar",
     "apresentar",
     "ao_destruir",
@@ -175,6 +175,10 @@ const NO_CLIENTE: [&str; 17] = [
     "ao_iniciar_partida",
     "ao_clicar",
     "ao_mudar",
+    "ao_pressionar",
+    "ao_arrastar",
+    "ao_soltar",
+    "ao_cancelar_arrasto",
     "ao_animacao",
     "ao_terminar_animacao",
 ];

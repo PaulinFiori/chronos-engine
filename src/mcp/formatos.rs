@@ -156,6 +156,7 @@ fn audio() -> Audio {
 
 fn logica() -> Logica {
     Logica {
+        mouse: crate::logica::MouseNaInterface::Passa,
         jogador: 1,
         variaveis: BTreeMap::from([
             ("velocidade".into(), Valor::Numero(4.5)),

@@ -1,7 +1,10 @@
 //! Teclado e mouse nos controles, sem janela de verdade: as entradas são
 //! postas à mão e os nós saem do mesmo cálculo que desenha na tela.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
 
 use bevy::{
     prelude::*,
@@ -11,11 +14,12 @@ use bevy::{
 
 use super::*;
 use crate::{
-    cena::{Instantaneo, PedidoDeCena},
+    cena::{Instantaneo, PedidoDeCena, UsaScripts},
     config::ConfigDoProjeto,
     entrada::Entradas,
     fisica::FisicaPlugin,
     jogo::JogoPlugin,
+    logica::MouseNaInterface,
     opcoes::Opcoes,
     projeto::Projeto,
 };
@@ -94,7 +98,12 @@ fn montar(
 }
 
 fn app() -> (App, [Entity; 3]) {
-    let raiz = std::env::temp_dir().join(format!("chronos-entrada-{}", std::process::id()));
+    static VEZ: AtomicU32 = AtomicU32::new(0);
+    let raiz = std::env::temp_dir().join(format!(
+        "chronos-entrada-{}-{}",
+        std::process::id(),
+        VEZ.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&raiz).unwrap();
     let mut app = App::new();
     app.add_plugins((
@@ -384,4 +393,279 @@ fn a_ia_clica_e_mexe_nos_controles_com_o_jogo_pausado() {
     app.world_mut().resource_mut::<Entradas>().simular(None);
     app.update();
     assert_eq!(foco(&app), None);
+}
+
+const ITEM: &str = r#"
+fn variaveis() { #{ log: "", alvo: "", arrastou: false } }
+fn ao_pressionar(obj, p) { obj.log += "P"; obj }
+fn ao_arrastar(obj, p) { obj.log += "A"; obj.x += p.idx; obj.y += p.idy; obj }
+fn ao_soltar(obj, p) { obj.log += "S"; obj.alvo = p.sobre; obj.arrastou = p.arrastou; obj }
+fn ao_cancelar_arrasto(obj, p) { obj.log += "C"; obj }
+"#;
+
+const OLHO: &str = r#"
+fn variaveis() { #{ apertou: 0, soltou: 0, cancelou: 0, jogo_apertou: 0, jogo_soltou: 0, sobre: "", quem: "" } }
+fn atualizar(obj, dt, jogo) {
+    if jogo.ponteiro.apertou { obj.apertou += 1; }
+    if jogo.ponteiro.soltou { obj.soltou += 1; }
+    if jogo.ponteiro.cancelou { obj.cancelou += 1; }
+    if jogo.mouse.apertou.esquerdo { obj.jogo_apertou += 1; }
+    if jogo.mouse.soltou.esquerdo { obj.jogo_soltou += 1; }
+    if jogo.ponteiro.soltou { obj.quem = jogo.ponteiro.pressionado; }
+    obj.sobre = jogo.ponteiro.sobre;
+    obj
+}
+"#;
+
+fn imagem(tamanho: f32) -> Tipo {
+    Tipo::Imagem {
+        arquivo: String::new(),
+        cor: (255, 255, 255),
+        opacidade: 1.0,
+        tamanho: (tamanho, tamanho),
+        preenchimento: 1.0,
+        ancora: Ancora::Centro,
+    }
+}
+
+/// No lugar dos três controles: um item (à esquerda), um destino (à direita) e
+/// quem observa o `jogo`.
+struct Arrasto {
+    app: App,
+    item: Entity,
+    olho: Entity,
+}
+
+impl Arrasto {
+    fn novo(mouse_do_item: MouseNaInterface, canvas: f32) -> Self {
+        let (mut app, controles) = app();
+        let raiz = app.world().resource::<Projeto>().raiz.clone();
+        std::fs::write(raiz.join("item.rhai"), ITEM).unwrap();
+        std::fs::write(raiz.join("olho.rhai"), OLHO).unwrap();
+        app.world_mut().resource_mut::<Jogo>().encerrar();
+        for e in controles {
+            app.world_mut().despawn(e);
+        }
+        let mundo = app.world_mut();
+        for mut tipo in mundo.query::<&mut Tipo>().iter_mut(mundo) {
+            if let Tipo::Canvas { largura, altura } = &mut *tipo {
+                (*largura, *altura) = (VISTA.x * canvas, VISTA.y * canvas);
+            }
+        }
+        let logica = Logica {
+            mouse: mouse_do_item,
+            ..default()
+        };
+        let item = mundo
+            .spawn((
+                NaCena(1),
+                Name::new("Item"),
+                Transform::from_xyz(-200.0 * canvas, 0.0, 2.0),
+                imagem(100.0 * canvas),
+                Pai::novo(0),
+                logica,
+                UsaScripts(vec!["item.rhai".into()]),
+            ))
+            .id();
+        mundo.spawn((
+            NaCena(2),
+            Name::new("Destino"),
+            Transform::from_xyz(200.0 * canvas, 0.0, 1.0),
+            imagem(100.0 * canvas),
+            Pai::novo(0),
+        ));
+        let olho = mundo
+            .spawn((
+                NaCena(3),
+                Name::new("Olho"),
+                Transform::default(),
+                Tipo::Vazio,
+                UsaScripts(vec!["olho.rhai".into()]),
+                Logica {
+                    na_pausa: true,
+                    ..default()
+                },
+            ))
+            .id();
+        mundo.resource_mut::<Desenhados>().0.clear();
+        mundo.resource_mut::<Jogo>().iniciar(Instantaneo::default());
+        let mut teste = Self { app, item, olho };
+        teste.ponteiro(ITEM_EM, false);
+        teste
+    }
+
+    fn ponteiro(&mut self, onde: Vec2, apertado: bool) {
+        mouse(&mut self.app, onde, apertado);
+        // Sem o plugin de entrada, o "acabou de apertar" não se apaga sozinho.
+        self.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        self.app.update();
+    }
+
+    fn ler(&self, e: Entity, nome: &str) -> String {
+        self.app.world().resource::<Mundo>().estados[&e].variaveis[nome].to_string()
+    }
+
+    fn do_olho(&self) -> [String; 5] {
+        [
+            "apertou",
+            "soltou",
+            "cancelou",
+            "jogo_apertou",
+            "jogo_soltou",
+        ]
+        .map(|n| self.ler(self.olho, n))
+    }
+}
+
+const ITEM_EM: Vec2 = Vec2::new(440.0, 360.0);
+const DESTINO_EM: Vec2 = Vec2::new(840.0, 360.0);
+
+#[test]
+fn arrastar_uma_imagem_ate_outra_sem_acionar_o_jogo() {
+    // O mesmo em telas com escala 1, 2 e 0,5.
+    for canvas in [1.0, 0.5, 2.0] {
+        let mut t = Arrasto::novo(MouseNaInterface::Padrao, canvas);
+        t.ponteiro(ITEM_EM, true);
+        t.ponteiro(ITEM_EM + Vec2::new(200.0, 10.0), true);
+        t.ponteiro(DESTINO_EM, true);
+        t.ponteiro(DESTINO_EM, false);
+        assert_eq!(t.ler(t.item, "log"), "PAAS", "canvas {canvas}");
+        assert_eq!(t.ler(t.item, "alvo"), "Destino");
+        assert_eq!(t.ler(t.item, "arrastou"), "true");
+        let posicao = t.app.world().get::<Transform>(t.item).unwrap().translation;
+        let esperado = Vec2::new(200.0 * canvas, 0.0);
+        assert!(posicao.truncate().distance(esperado) < 0.01, "{posicao}");
+        // O script de interface vê tudo; o jogo, nada.
+        assert_eq!(t.do_olho(), ["1", "1", "0", "0", "0"]);
+        assert_eq!(t.ler(t.olho, "quem"), "Item");
+    }
+}
+
+#[test]
+fn clicar_sem_arrastar_e_soltar_fora_do_destino() {
+    let mut t = Arrasto::novo(MouseNaInterface::Padrao, 1.0);
+    t.ponteiro(ITEM_EM, true);
+    t.ponteiro(ITEM_EM + Vec2::new(1.0, 0.0), true);
+    t.ponteiro(ITEM_EM + Vec2::new(1.0, 0.0), false);
+    assert_eq!(t.ler(t.item, "log"), "PS");
+    assert_eq!(t.ler(t.item, "arrastou"), "false");
+    t.ponteiro(ITEM_EM, true);
+    t.ponteiro(Vec2::new(640.0, 100.0), true);
+    t.ponteiro(Vec2::new(640.0, 100.0), false);
+    assert_eq!(t.ler(t.item, "log"), "PSPAS");
+    assert_eq!(t.ler(t.item, "alvo"), "");
+}
+
+#[test]
+fn imagem_que_deixa_passar_entrega_o_clique_ao_jogo() {
+    let mut t = Arrasto::novo(MouseNaInterface::Passa, 1.0);
+    t.ponteiro(ITEM_EM, true);
+    t.ponteiro(ITEM_EM, false);
+    assert_eq!(t.ler(t.item, "log"), "");
+    assert_eq!(t.do_olho(), ["1", "1", "0", "1", "1"]);
+}
+
+#[test]
+fn o_arrasto_funciona_na_pausa_do_jogo() {
+    let mut t = Arrasto::novo(MouseNaInterface::Padrao, 1.0);
+    t.app.world_mut().resource_mut::<Jogo>().pausa_do_jogo = true;
+    t.ponteiro(ITEM_EM, true);
+    t.ponteiro(DESTINO_EM, true);
+    t.ponteiro(DESTINO_EM, false);
+    assert_eq!(t.ler(t.item, "log"), "PAS");
+    assert_eq!(t.do_olho(), ["1", "1", "0", "0", "0"]);
+}
+
+#[test]
+fn esc_botao_direito_e_perder_o_foco_cancelam() {
+    for jeito in 0..3 {
+        let mut t = Arrasto::novo(MouseNaInterface::Padrao, 1.0);
+        t.ponteiro(ITEM_EM, true);
+        t.ponteiro(DESTINO_EM, true);
+        let mundo = t.app.world_mut();
+        match jeito {
+            0 => mundo
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Escape),
+            1 => mundo
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Right),
+            _ => {
+                let mut janelas = mundo.query::<&mut Window>();
+                janelas.single_mut(mundo).unwrap().focused = false;
+            }
+        }
+        if jeito == 1 {
+            // `mouse` limpa os toques do quadro: atualiza direto.
+            t.app.update();
+        } else {
+            t.ponteiro(DESTINO_EM, true);
+        }
+        t.ponteiro(DESTINO_EM, true);
+        t.ponteiro(DESTINO_EM, false);
+        assert_eq!(t.ler(t.item, "log"), "PAC", "jeito {jeito}");
+        assert_eq!(t.do_olho(), ["1", "0", "1", "0", "0"], "jeito {jeito}");
+    }
+}
+
+/// O MCP arrasta como o mouse: pela posição que ele dá, com quem está na frente.
+#[test]
+fn a_ia_arrasta_e_nao_clica_no_que_esta_coberto() {
+    use crate::entrada::{MouseSimulado, Simulada};
+    let mut t = Arrasto::novo(MouseNaInterface::Padrao, 1.0);
+    // O cursor de verdade está em cima do destino: não pode contar.
+    t.ponteiro(DESTINO_EM, false);
+    t.app.world_mut().resource_mut::<Jogo>().alternar_pausa();
+    let avancar = |t: &mut Arrasto, onde: Option<Vec2>, segurar: bool, clicar: Option<&str>| {
+        let mut entradas = t.app.world_mut().resource_mut::<Entradas>();
+        entradas.simular(Some(Simulada {
+            seguradas: segurar
+                .then(|| "mouse_esquerdo".into())
+                .into_iter()
+                .collect(),
+            mouse: onde.map(|posicao| MouseSimulado {
+                posicao,
+                ..default()
+            }),
+            clicar: clicar.map(Into::into),
+            ..default()
+        }));
+        t.app.world_mut().resource_mut::<Jogo>().avancar(2);
+        for _ in 0..4 {
+            t.app.update();
+        }
+    };
+    avancar(&mut t, Some(ITEM_EM), true, None);
+    avancar(&mut t, Some(DESTINO_EM), true, None);
+    // Soltar sem dar a posição solta onde estava.
+    avancar(&mut t, None, false, None);
+    assert_eq!(t.ler(t.item, "log"), "PAS");
+    assert_eq!(t.ler(t.item, "alvo"), "Destino");
+    assert_eq!(t.do_olho(), ["1", "1", "0", "0", "0"]);
+
+    // Um botão debaixo de uma imagem não se clica, nem pelo nome.
+    let mundo = t.app.world_mut();
+    for (n, nome, tipo, z) in [
+        (4, "Baixo", botao("Baixo", None), 0.0),
+        (5, "Tampa", imagem(300.0), 5.0),
+    ] {
+        mundo.spawn((
+            NaCena(n),
+            Name::new(nome),
+            Transform::from_xyz(0.0, -200.0, z),
+            tipo,
+            Pai::novo(0),
+        ));
+    }
+    mundo.resource_mut::<Desenhados>().0.clear();
+    t.app.update();
+    avancar(&mut t, None, false, Some("Baixo"));
+    let entradas = t.app.world().resource::<Entradas>();
+    assert_eq!(
+        entradas.simulada().unwrap().sem_alvo.as_deref(),
+        Some("Baixo")
+    );
 }

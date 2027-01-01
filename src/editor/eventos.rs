@@ -148,6 +148,15 @@ pub fn disponiveis(
         }
         _ => {}
     }
+    if fontes.tipo.e_elemento() {
+        for (evento, nome) in [
+            ("ao_pressionar", "Pressionado"),
+            ("ao_soltar", "Ponteiro solto"),
+            ("ao_cancelar_arrasto", "Arrasto cancelado"),
+        ] {
+            eventos.push((evento.into(), nome.into()));
+        }
+    }
     if matches!(fontes.tipo, Tipo::Modelo { .. }) || fontes.animacao.is_some() {
         for evento in fontes.animacao.iter().flat_map(|a| a.eventos()) {
             eventos.push((evento.clone(), format!("Animação: {evento}")));

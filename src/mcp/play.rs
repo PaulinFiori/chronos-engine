@@ -122,7 +122,7 @@ fn responder(world: &mut World, espera: Espera, atrasou: bool) {
         let mut entradas = world.resource_mut::<Entradas>();
         if let Some(nome) = entradas.simulada_mut().and_then(|s| s.sem_alvo.take()) {
             saida["clique"] = json!(format!(
-                "\"{nome}\" não está à mostra ou está desativado: nada foi clicado"
+                "\"{nome}\" não está à mostra, está desativado ou está coberto: nada foi clicado"
             ));
         }
     }

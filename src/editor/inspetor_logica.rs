@@ -6,7 +6,7 @@ use rhai::{Array, Dynamic};
 
 use super::inspetor::secao;
 use crate::{
-    logica::{Logica, Valor},
+    logica::{Logica, MouseNaInterface, Valor},
     projeto::{Item, Projeto},
     scripts::{Campo, Declaracao, DoObjeto, declaracoes, para_dynamic},
 };
@@ -17,6 +17,8 @@ pub struct Contexto<'a> {
     pub scripts: &'a [String],
     pub nomes: &'a [String],
     pub jogando: bool,
+    /// É um elemento da interface.
+    pub elemento: bool,
 }
 
 pub fn desenhar(ui: &mut egui::Ui, commands: &mut Commands, projeto: &Projeto, ctx: Contexto<'_>) {
@@ -26,6 +28,7 @@ pub fn desenhar(ui: &mut egui::Ui, commands: &mut Commands, projeto: &Projeto, c
         scripts,
         nomes,
         jogando,
+        elemento,
     } = ctx;
     let mut logica = atual.cloned().unwrap_or_default();
     let declaradas = declaradas(scripts, projeto);
@@ -65,6 +68,24 @@ pub fn desenhar(ui: &mut egui::Ui, commands: &mut Commands, projeto: &Projeto, c
             .on_hover_text("Aparece com a ação Mostrar ou com obj.visivel = true");
         ui.checkbox(&mut logica.na_pausa, "Continua na pausa")
             .on_hover_text("A interface já continua; marque nos outros que precisam");
+        if elemento {
+            ui.horizontal(|ui| {
+                ui.label("Mouse");
+                egui::ComboBox::from_id_salt(("mouse", entidade))
+                    .selected_text(logica.mouse.nome())
+                    .show_ui(ui, |ui| {
+                        for modo in MouseNaInterface::TODOS {
+                            ui.selectable_value(&mut logica.mouse, modo, modo.nome());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Bloqueia: o clique para aqui e não vira ação do jogo. Deixa passar: \
+                         vai ao que está atrás. No padrão, Texto deixa passar, Grupo bloqueia \
+                         quando tem fundo e o resto bloqueia.",
+                    );
+            });
+        }
         ui.label("Vai para o jogo salvo:");
         ui.horizontal(|ui| {
             ui.checkbox(&mut logica.salva.posicao, "Posição");

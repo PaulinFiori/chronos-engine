@@ -9,6 +9,7 @@ use bevy::{
 };
 use rhai::Dynamic;
 
+use crate::ui::ponteiro::Ponteiro;
 use crate::{
     acoes::{self, Disparo},
     animacao::{self, Animados, Aviso, Clipes, Tocadores},
@@ -392,6 +393,7 @@ fn avisar_controles(
 struct Controles<'w, 's> {
     entradas: ResMut<'w, Entradas>,
     mouse: ResMut<'w, MouseAcumulado>,
+    ponteiro: Option<ResMut<'w, Ponteiro>>,
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<NaCena>>,
     cameras_apres: Query<
@@ -679,6 +681,16 @@ fn simular(env: AmbienteSimulacao, mut versao_traducoes: Local<Option<u64>>) {
     scripts.definir_aguas(controles.aguas.as_deref().cloned().unwrap_or_default());
     entrada.com_vista(tamanho_vista_real);
     entrada.com_rede(scripts.rede(|r| mapa_da_rede(r)));
+    let mut ponteiro = controles.ponteiro.as_deref().cloned().unwrap_or_default();
+    // Com o editor em uso, o ponteiro não é do jogo.
+    if !mouse_livre {
+        ponteiro.posicao = Vec2::ZERO;
+        ponteiro.movimento = Vec2::ZERO;
+    }
+    entrada.com_ponteiro(ponteiro.mapa());
+    if let Some(p) = controles.ponteiro.as_mut() {
+        p.consumir();
+    }
     let camera = controles.camera_da_vista(mouse_para_mira);
     let mira = camera.as_ref().and_then(CameraDaVista::raio_do_mouse);
     scripts.definir_camera(camera);
@@ -1220,6 +1232,9 @@ pub fn despachar(
                     let (funcao, args) = match interacao {
                         Interacao::Clique => ("ao_clicar", Vec::new()),
                         Interacao::Mudou(valor) => ("ao_mudar", vec![valor]),
+                        Interacao::Ponteiro(fase, dados) => {
+                            (fase.funcao(), vec![Dynamic::from_map(dados)])
+                        }
                     };
                     let estado = mundo.estados.entry(entidade).or_default();
                     chamar_nos_scripts(
@@ -1236,12 +1251,15 @@ pub fn despachar(
                         &mut transform,
                         estado,
                     );
-                    scripts.pedir(Pedido::Emitir {
-                        origem: nome.to_string(),
-                        evento: funcao.into(),
-                        outro: nome.to_string(),
-                        args,
-                    });
+                    // O arrasto vem a cada movimento: só os scripts dele o veem.
+                    if funcao != "ao_arrastar" {
+                        scripts.pedir(Pedido::Emitir {
+                            origem: nome.to_string(),
+                            evento: funcao.into(),
+                            outro: nome.to_string(),
+                            args,
+                        });
+                    }
                 }
                 Pedido::Vibrar(vibracao) => {
                     if let Some(vibracoes) = &mut vibracoes {

@@ -11,6 +11,7 @@
 pub mod carregamento;
 pub mod elementos;
 pub mod interacao;
+pub mod ponteiro;
 #[cfg(test)]
 mod testes_entrada;
 
@@ -808,6 +809,13 @@ struct Desenhado {
 pub struct Desenhados(HashMap<Entity, Desenhado>);
 
 impl Desenhados {
+    /// O objeto tem nós na tela, mesmo que o layout ainda não os tenha medido.
+    pub fn desenha(&self, dono: Entity) -> bool {
+        self.0
+            .values()
+            .any(|feito| feito.nos.iter().any(|no| no.dono == dono))
+    }
+
     /// As caixas, da mais de trás para a mais da frente. A de um texto, e a do
     /// que um Grupo arruma, só existe depois que o layout mede.
     pub fn caixas(&self, nos: &Query<(&ComputedNode, &UiGlobalTransform)>) -> Vec<Caixa> {

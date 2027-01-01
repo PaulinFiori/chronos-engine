@@ -27,9 +27,41 @@ pub struct Logica {
     /// Os scripts e sons continuam com o jogo pausado. A interface já continua.
     #[serde(skip_serializing_if = "nao")]
     pub na_pausa: bool,
+    /// Num elemento da interface, se ele fica com o mouse ou o deixa passar.
+    #[serde(skip_serializing_if = "MouseNaInterface::e_padrao")]
+    pub mouse: MouseNaInterface,
     /// O que o salvamento do jogo guarda deste objeto.
     #[serde(skip_serializing_if = "Salva::nada")]
     pub salva: Salva,
+}
+
+/// O que um elemento da interface faz com o mouse (e o toque).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum MouseNaInterface {
+    /// Imagem e controles ficam com ele; Texto deixa passar; Grupo fica com ele
+    /// quando tem fundo.
+    #[default]
+    Padrao,
+    /// Fica com ele: o clique não chega ao jogo nem ao que está atrás.
+    Bloqueia,
+    /// É como se não estivesse ali para o mouse.
+    Passa,
+}
+
+impl MouseNaInterface {
+    pub const TODOS: [Self; 3] = [Self::Padrao, Self::Bloqueia, Self::Passa];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Padrao => "Padrão do tipo",
+            Self::Bloqueia => "Bloqueia",
+            Self::Passa => "Deixa passar",
+        }
+    }
+
+    pub fn e_padrao(&self) -> bool {
+        *self == Self::Padrao
+    }
 }
 
 fn nao(v: &bool) -> bool {
@@ -119,5 +151,21 @@ impl Valor {
             Self::Texto(t) => t.clone(),
             Self::Cor(r, g, b) => format!("cor({r}, {g}, {b})"),
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn o_mouse_na_interface_so_vai_para_o_arquivo_se_mudado() {
+        // Um projeto de antes não tem o campo.
+        let antiga: Logica = ron::from_str("(oculto: true)").unwrap();
+        assert_eq!(antiga.mouse, MouseNaInterface::Padrao);
+        assert!(!ron::to_string(&antiga).unwrap().contains("mouse"));
+        let passa: Logica = ron::from_str("(mouse: Passa)").unwrap();
+        assert_eq!(passa.mouse, MouseNaInterface::Passa);
+        assert!(ron::to_string(&passa).unwrap().contains("mouse:Passa"));
     }
 }

@@ -99,7 +99,7 @@ pub fn lista() -> Vec<Value> {
             "fisica": ou_nulo("object", "corpo, colisores, personagem, juntas e forca. Um jogador: {\"personagem\": {}}. Um gatilho: {\"colisores\": [{\"forma\": {\"Caixa\": {\"tamanho\": [1,1,1]}}, \"gatilho\": true}]}."),
             "gerar_colisores": { "type": "string", "enum": formatos::nomes::<GerarColisor>(), "description": "num Modelo: tira os colisores da malha. Caixa em volta de tudo, CaixaPorParte, Malha exata (cenário), Convexo ou Partes convexas (corpo dinâmico). Os gatilhos ficam." },
             "audio": ou_nulo("object", "arquivo, volume, repetir, ao_iniciar, grupo, tom, entrada, saida e o som 3D (espacial e distâncias)."),
-            "logica": ou_nulo("object", "variaveis {nome: {\"Numero\": 2.0}}, grupos, jogador, oculto, na_pausa, salva e eventos [{evento, alvo, acao ou funcao, atraso}], como {\"evento\": \"ao_clicar\", \"acao\": {\"TrocarCena\": \"cenas/fase1.ron\"}}. Todas as ações: formato acoes."),
+            "logica": ou_nulo("object", "variaveis {nome: {\"Numero\": 2.0}}, grupos, jogador, oculto, na_pausa, mouse (Padrao, Bloqueia ou Passa, na interface), salva e eventos [{evento, alvo, acao ou funcao, atraso}], como {\"evento\": \"ao_clicar\", \"acao\": {\"TrocarCena\": \"cenas/fase1.ron\"}}. Todas as ações: formato acoes."),
             "animacao": ou_nulo("object", "inicial, transicao, clipes e eventos por quadro; proprias (quadros-chave); quadros (folha de um Sprite); misturas, transicoes e camadas do Animador; movimento_da_raiz."),
             "particulas": ou_nulo("object", "emissão, movimento, aparência, textura, curvas, rastro, colisao e outros emissores."),
             "visual": ou_nulo("object", "na Camera: ortografica, ceu, ambiente, neblina (com altura/volumetrica), pos, bloom, efeitos_pos, resolucao_interna e qualidade; em luzes: sombra; em Modelo 3D: amostragem, materiais_do_modelo; em objetos: parametros_material, projetar_sombras, receber_sombras, bloom_explicito, rastro e volume_de_neblina."),
@@ -458,8 +458,9 @@ pub fn lista() -> Vec<Value> {
                 "segurar": { "type": "array", "items": { "type": "string" },
                              "description": "ações do projeto ou entradas: [\"frente\", \"pular\"], \
                                              [\"espaco\"], [\"mouse_esquerdo\"], [\"lstick_cima\"]" },
-                "clicar": texto("nome de um Botao, Barra, Caixa de marcar ou Lista à mostra; o \
-                                 clique acontece no primeiro quadro"),
+                "clicar": texto("nome de um Botao, Barra, Caixa de marcar ou Lista à mostra e não \
+                                 coberto; o clique acontece no primeiro quadro. Para \
+                                 arrastar, use mouse e segure mouse_esquerdo"),
                 "mouse": { "type": "object",
                            "description": "o que os scripts leem em jogo.mouse: x e y na vista, dx, dy \
                                            e rolagem por quadro",

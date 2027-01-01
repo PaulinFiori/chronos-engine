@@ -274,10 +274,22 @@ impl Entrada {
         ] {
             mouse.insert(chave.into(), numero(valor));
         }
+        let (mut apertou_botao, mut soltou_botao) = (Map::new(), Map::new());
         for &(nome, _) in BOTOES {
             let chave = nome.trim_start_matches("mouse_");
-            mouse.insert(chave.into(), comandos.estado(nome).0.into());
+            let (segurado, apertou, soltou, _) = comandos.estado(nome);
+            mouse.insert(chave.into(), segurado.into());
+            apertou_botao.insert(chave.into(), apertou.into());
+            soltou_botao.insert(chave.into(), soltou.into());
         }
+        mouse.insert(
+            "apertou".into(),
+            Dynamic::from(MapaLeitura::de(apertou_botao)),
+        );
+        mouse.insert(
+            "soltou".into(),
+            Dynamic::from(MapaLeitura::de(soltou_botao)),
+        );
         let (dos_comandos, apertadas) = acoes_e_controle(comandos);
         let jogadores: Vec<(Map, Vec<String>)> = (0..JOGADORES)
             .filter_map(|i| comandos.entradas.jogador(i))
@@ -443,8 +455,13 @@ impl Entrada {
         ] {
             mouse.insert(chave.into(), Dynamic::from_float(f64::from(v)));
         }
+        let mut soltos = Map::new();
         for &(nome, _) in BOTOES {
             mouse.insert(nome.trim_start_matches("mouse_").into(), false.into());
+            soltos.insert(nome.trim_start_matches("mouse_").into(), false.into());
+        }
+        for chave in ["apertou", "soltou"] {
+            mouse.insert(chave.into(), Dynamic::from(MapaLeitura::de(soltos.clone())));
         }
         // A vista de quem joga não é conhecida aqui.
         let mut vista = Map::new();
@@ -469,8 +486,20 @@ impl Entrada {
             Dynamic::from(CONTROLE_DESCONECTADO.clone()),
         );
         mapa.insert("toques".into(), Array::new().into());
+        mapa.insert(
+            "ponteiro".into(),
+            Dynamic::from(MapaLeitura::de(
+                crate::ui::ponteiro::Ponteiro::default().mapa(),
+            )),
+        );
         mapa.insert("digitado".into(), "".into());
         mapa
+    }
+
+    /// `jogo.ponteiro`.
+    pub fn com_ponteiro(&mut self, ponteiro: Map) {
+        let mapa = Arc::make_mut(&mut self.mapa);
+        mapa.insert("ponteiro".into(), Dynamic::from(MapaLeitura::de(ponteiro)));
     }
 
     /// `jogo.rede`.
@@ -869,6 +898,8 @@ pub enum Interacao {
     Clique,
     /// Com o valor novo da barra, da caixa de marcar ou da lista.
     Mudou(Dynamic),
+    /// O ponteiro apertou, arrastou, soltou ou desistiu neste elemento.
+    Ponteiro(crate::ui::ponteiro::Fase, Map),
 }
 
 /// Uma função marcada para depois.

@@ -262,6 +262,7 @@ pub fn desenhar(
                     scripts: &atuais,
                     nomes: &nomes,
                     jogando,
+                    elemento: tipo.e_elemento(),
                 },
             );
 

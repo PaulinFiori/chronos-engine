@@ -5,15 +5,23 @@ use std::collections::HashMap;
 
 use bevy::{ecs::system::SystemParam, input::InputSystems, prelude::*, window::PrimaryWindow};
 
-use super::{Caixa, Desenhados, Estado, elementos::Opcao, estado_do_controle};
+use super::{
+    Caixa, Desenhados, Estado,
+    elementos::Opcao,
+    estado_do_controle,
+    ponteiro::{ARRASTO, Dados, Fase, Ponteiro, fica_com_o_mouse},
+};
 use crate::{
     cena::{NaCena, Tipo},
     config::ConfigDoProjeto,
     entrada::Entradas,
     fisica::Mundo,
     jogo::{Jogo, Modo},
+    logica::Logica,
     opcoes::{Ajuste, Opcoes},
+    parentesco::{Pai, descende},
     scripts::{Interacao, Pedido, Scripts},
+    visual::EstadoResolucaoInterna,
 };
 
 /// Segundos segurando uma direção antes de repetir, e entre as repetições.
@@ -36,12 +44,89 @@ pub struct Menus {
     /// As próprias entradas, um quadro de tela por vez.
     entradas: Entradas,
     segurando: f32,
+    /// O elemento que recebeu o aperto, de qualquer tipo.
+    captura: Option<(Entity, Dados)>,
+    /// O aperto foi cancelado: nada mais vale até soltar.
+    cancelado: bool,
 }
 
 impl Menus {
     fn soltar_tudo(&mut self) {
         *self = Self::default();
     }
+
+    /// Desiste do aperto em andamento e avisa quem o recebeu.
+    fn cancelar(&mut self, ponteiro: &mut Ponteiro, scripts: &Scripts) {
+        if ponteiro.segurado {
+            ponteiro.segurado = false;
+            ponteiro.cancelou = true;
+            self.cancelado = true;
+        }
+        self.apertado = None;
+        if let Some((e, mut dados)) = self.captura.take() {
+            dados.movimento = Vec2::ZERO;
+            avisar(scripts, e, Fase::Cancelar, &dados);
+        }
+    }
+}
+
+fn avisar(scripts: &Scripts, e: Entity, fase: Fase, dados: &Dados) {
+    scripts.pedir(Pedido::Interface(
+        e,
+        Interacao::Ponteiro(fase, dados.mapa()),
+    ));
+}
+
+type Objeto = (
+    Entity,
+    &'static Tipo,
+    &'static Name,
+    &'static NaCena,
+    &'static Transform,
+    Option<&'static Pai>,
+    Option<&'static Logica>,
+);
+
+/// O elemento da frente que fica com o mouse em `p`, sem contar o `menos` e o
+/// que está dentro dele.
+fn na_frente(
+    caixas: &[Caixa],
+    objetos: &Query<Objeto, With<NaCena>>,
+    p: Vec2,
+    menos: Option<Entity>,
+) -> Option<Entity> {
+    let fora = menos.and_then(|e| objetos.get(e).ok()).map(|o| o.3.0);
+    let pai_de: HashMap<u32, u32> = objetos
+        .iter()
+        .filter_map(|o| Some((o.3.0, o.5?.numero)))
+        .collect();
+    caixas
+        .iter()
+        .rev()
+        .find(|c| {
+            let Ok(o) = objetos.get(c.entidade) else {
+                return false;
+            };
+            let excluido = fora.is_some_and(|n| o.3.0 == n || descende(&pai_de, o.3.0, n));
+            !excluido && fica_com_o_mouse(o.1, o.6.map_or_default(|l| l.mouse)) && c.contem(p)
+        })
+        .map(|c| c.entidade)
+}
+
+/// O que o script do elemento `e` fica sabendo com o ponteiro em `p`.
+fn dados_de(caixas: &[Caixa], objetos: &Query<Objeto, With<NaCena>>, e: Entity, p: Vec2) -> Dados {
+    let mut dados = Dados {
+        posicao: p,
+        inicio: p,
+        fator: 1.0,
+        ..default()
+    };
+    if let (Some(caixa), Ok(o)) = (caixas.iter().find(|c| c.entidade == e), objetos.get(e)) {
+        let desvio = (p - caixa.ponto) / caixa.fator.max(0.001);
+        dados.no_canvas = o.4.translation.truncate() + Vec2::new(desvio.x, -desvio.y);
+        dados.fator = caixa.fator;
+    }
+    dados
 }
 
 /// Um controle na tela.
@@ -238,6 +323,9 @@ struct Aparelhos<'w, 's> {
     toques: Option<Res<'w, Touches>>,
     controles: Query<'w, 's, (Entity, &'static Gamepad, Option<&'static Name>)>,
     janela: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    ponteiro: ResMut<'w, Ponteiro>,
+    resolucao: Option<Res<'w, EstadoResolucaoInterna>>,
+    cameras: Query<'w, 's, (Entity, &'static Camera, Has<NaCena>)>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -246,8 +334,7 @@ fn usar(
     jogo: Res<Jogo>,
     desenhados: Res<Desenhados>,
     nos: Query<(&ComputedNode, &UiGlobalTransform)>,
-    objetos: Query<(Entity, &Tipo, &Name), With<NaCena>>,
-    cameras: Query<&Camera, With<NaCena>>,
+    objetos: Query<Objeto, With<NaCena>>,
     aparelhos: Aparelhos,
     tempo: Res<Time>,
     config: Option<Res<ConfigDoProjeto>>,
@@ -258,8 +345,19 @@ fn usar(
     mut do_jogo: Option<ResMut<Entradas>>,
     mut quadro: Local<u32>,
 ) {
+    let Aparelhos {
+        teclado,
+        botoes,
+        toques,
+        controles,
+        janela,
+        mut ponteiro,
+        resolucao,
+        cameras,
+    } = aparelhos;
     if !jogo.rodando() {
         menus.soltar_tudo();
+        *ponteiro = Ponteiro::default();
         *quadro = 0;
         return;
     }
@@ -269,6 +367,8 @@ fn usar(
     let avancando = simulada.is_some() && jogo.avancando();
     if jogo.carregando || jogo.modo == Modo::Pausado && !avancando {
         if simulada.is_none() || jogo.carregando {
+            menus.cancelar(&mut ponteiro, &scripts);
+            // O cancelamento vale: o próximo aperto começa do zero.
             menus.soltar_tudo();
         }
         return;
@@ -281,17 +381,11 @@ fn usar(
     *quadro += 1;
     let padrao = ConfigDoProjeto::default();
     let config = config.as_deref().unwrap_or(&padrao);
-    let Aparelhos {
-        teclado,
-        botoes,
-        toques,
-        controles,
-        janela,
-    } = aparelhos;
     let janela = janela.iter().next();
+    let simulando = menus.entradas.simulada().is_some();
     let em_foco = janela.is_none_or(|j| j.focused);
     let travado = jogo.trava.travada();
-    let mouse_vale = jogo.mouse_livre && !travado;
+    let mouse_vale = (jogo.mouse_livre || simulando) && !travado;
     menus.entradas.juntar(
         teclado.as_deref().filter(|_| jogo.teclado_livre),
         botoes.as_deref().filter(|_| mouse_vale),
@@ -380,8 +474,26 @@ fn usar(
 
     if let Some(nome) = clique_simulado.clone().or_else(|| clique_pedido(*quadro)) {
         let achado = objetos.iter().find(|o| o.2.as_str() == nome);
-        match achado.and_then(|o| item(o.0)) {
-            Some(i) => {
+        // Como o mouse de verdade: precisa de um ponto que nada esteja tapando.
+        let alvo = achado.and_then(|o| item(o.0)).and_then(|i| {
+            [
+                (0.5, 0.5),
+                (0.25, 0.5),
+                (0.75, 0.5),
+                (0.5, 0.25),
+                (0.5, 0.75),
+            ]
+            .into_iter()
+            .map(|(x, y)| i.caixa.na_vista(Vec2::new(x, y)))
+            .find(|&p| na_frente(&caixas, &objetos, p, None) == Some(i.caixa.entidade))
+            .map(|p| (i, p))
+        });
+        match alvo {
+            Some((i, p)) => {
+                let dados = dados_de(&caixas, &objetos, i.caixa.entidade, p);
+                for fase in [Fase::Pressionar, Fase::Soltar] {
+                    avisar(mudancas.scripts, i.caixa.entidade, fase, &dados);
+                }
                 if mudancas.ativar(i, 1) {
                     menus.capturando = Some(i.caixa.entidade);
                 }
@@ -393,7 +505,7 @@ fn usar(
                     simulada.sem_alvo = Some(nome);
                 }
             }
-            None => warn!("CHRONOS_CLICAR: \"{nome}\" não está na tela"),
+            None => warn!("CHRONOS_CLICAR: \"{nome}\" não está na tela ou está coberto"),
         }
     } else if let Some(e) = menus.capturando {
         // Esc desiste; qualquer outra entrada vira a da ação.
@@ -413,35 +525,38 @@ fn usar(
             engolir.push(entrada);
         }
     } else {
-        let canto = cameras
+        // A vista é a da câmera que desenha a interface.
+        let camera = cameras
             .iter()
-            .find_map(Camera::logical_viewport_rect)
+            .find(|c| c.2)
+            .map(|c| resolucao.as_deref().map_or(c.0, |r| r.camera_da_ui(c.0)));
+        let canto = camera
+            .and_then(|e| cameras.get(e).ok())
+            .and_then(|c| c.1.logical_viewport_rect())
             .map_or(Vec2::ZERO, |r| r.min);
-        let toque_ativo = toques.as_deref().and_then(|t| t.iter().next());
-        let toque_solto = toques
-            .as_deref()
-            .and_then(|t| t.iter_just_released().next());
-        let toque_apertou = toques.as_deref().is_some_and(|t| t.any_just_pressed());
-        let ponteiro_toque = toque_ativo.or(toque_solto).map(|d| d.position() - canto);
-        let mouse = ponteiro_toque
-            .or_else(|| janela.and_then(Window::cursor_position).map(|p| p - canto))
+        let toques = toques.as_deref().filter(|_| !simulando);
+        let toque_ativo = toques.and_then(|t| t.iter().next());
+        let toque_solto = toques.and_then(|t| t.iter_just_released().next());
+        let toque_apertou = toques.is_some_and(|t| t.any_just_pressed());
+        let toque_cancelado = toques.is_some_and(|t| t.iter_just_canceled().next().is_some());
+        // Com o MCP jogando, o cursor da pessoa não conta.
+        let lido = match menus.entradas.simulada() {
+            Some(s) => s.mouse.map(|m| m.posicao),
+            None => toque_ativo
+                .or(toque_solto)
+                .map(|d| d.position() - canto)
+                .or_else(|| janela.and_then(Window::cursor_position).map(|p| p - canto)),
+        };
+        // Arrastando para fora da janela, vale o último lugar.
+        let mouse = lido
+            .or(menus.mouse.filter(|_| ponteiro.segurado))
             .filter(|_| mouse_vale);
-        // O que está na frente sob o ponteiro: texto e grupo sem fundo não tapam.
-        let sob = mouse.and_then(|p| {
-            caixas
-                .iter()
-                .rev()
-                .find(|c| {
-                    let tapa = match tipos.get(&c.entidade) {
-                        Some(Tipo::Texto { .. }) | None => false,
-                        Some(Tipo::Grupo { opacidade, .. }) => *opacidade > 0.0,
-                        Some(_) => true,
-                    };
-                    tapa && c.contem(p)
-                })
-                .map(|c| c.entidade)
-        });
+        let captura = menus.captura.as_ref().map(|c| c.0);
+        let sob = mouse.and_then(|p| na_frente(&caixas, &objetos, p, None));
         let mexeu = mouse != menus.mouse;
+        if let (Some(p), Some(antes)) = (mouse, menus.mouse) {
+            ponteiro.movimento += p - antes;
+        }
         menus.mouse = mouse;
         menus.sobre = sob.filter(|&e| item(e).is_some());
         if mexeu {
@@ -458,10 +573,90 @@ fn usar(
             menus.entradas.apertou("mouse_esquerdo") || (mouse_vale && toque_apertou);
         let segurando_ponteiro =
             menus.entradas.segurada("mouse_esquerdo") || (mouse_vale && toque_ativo.is_some());
-        if apertou_ponteiro {
+        if !segurando_ponteiro && !apertou_ponteiro {
+            menus.cancelado = false;
+        }
+        if ponteiro.segurado {
+            let desistiu = ["esc", "mouse_direito", "controle_b"]
+                .into_iter()
+                .find(|n| menus.entradas.apertou(n));
+            let sumiu = captura.is_some_and(|e| !desenhados.desenha(e));
+            if desistiu.is_some()
+                || sumiu
+                || toque_cancelado
+                || !mouse_vale
+                || (!em_foco && !simulando)
+            {
+                // A tecla que desistiu não faz mais nada no jogo.
+                if let Some(nome) = desistiu.filter(|_| captura.is_some()) {
+                    engolir.push(nome.into());
+                }
+                if captura.is_some() {
+                    engolir.push("mouse_esquerdo".into());
+                }
+                menus.cancelar(&mut ponteiro, mudancas.scripts);
+            }
+        }
+        if apertou_ponteiro && !menus.cancelado {
             menus.apertado = menus.sobre;
             if sob.is_some() {
                 engolir.push("mouse_esquerdo".into());
+            }
+            if let Some(p) = mouse {
+                ponteiro.apertou = true;
+                ponteiro.segurado = true;
+                ponteiro.inicio = p;
+                ponteiro.pressionado = sob
+                    .and_then(|e| objetos.get(e).ok())
+                    .map_or_else(String::new, |o| o.2.to_string());
+                // Um controle desativado segura o clique, mas não responde.
+                let responde = sob.filter(|&e| {
+                    itens
+                        .iter()
+                        .all(|i| i.caixa.entidade != e || i.estado.ativo)
+                });
+                menus.captura = responde.map(|e| (e, dados_de(&caixas, &objetos, e, p)));
+                if let Some((e, dados)) = &menus.captura {
+                    avisar(mudancas.scripts, *e, Fase::Pressionar, dados);
+                }
+            }
+        }
+        let captura = menus.captura.as_ref().map(|c| c.0);
+        let alvo = mouse.and_then(|p| na_frente(&caixas, &objetos, p, captura));
+        ponteiro.sobre = alvo
+            .and_then(|e| objetos.get(e).ok())
+            .map_or_else(String::new, |o| o.2.to_string());
+        if let Some(p) = mouse {
+            ponteiro.posicao = p;
+        }
+        if let (Some((e, dados)), Some(p)) = (&mut menus.captura, mouse) {
+            let anterior = dados.posicao;
+            let arrastou = dados.arrastou || p.distance(dados.inicio) >= ARRASTO;
+            let novos = dados_de(&caixas, &objetos, *e, p);
+            dados.sobre = ponteiro.sobre.clone();
+            dados.no_canvas = novos.no_canvas;
+            dados.fator = novos.fator;
+            if arrastou && (p != anterior || !dados.arrastou) {
+                // O primeiro leva tudo desde o aperto.
+                let de = if dados.arrastou {
+                    anterior
+                } else {
+                    dados.inicio
+                };
+                dados.arrastou = true;
+                dados.posicao = p;
+                dados.movimento = p - de;
+                avisar(mudancas.scripts, *e, Fase::Arrastar, dados);
+            } else if dados.arrastou {
+                dados.posicao = p;
+            }
+        }
+        if ponteiro.segurado && !segurando_ponteiro {
+            ponteiro.segurado = false;
+            ponteiro.soltou = true;
+            if let Some((e, mut dados)) = menus.captura.take() {
+                dados.movimento = Vec2::ZERO;
+                avisar(mudancas.scripts, e, Fase::Soltar, &dados);
             }
         }
         if let Some(e) = menus.apertado {
@@ -571,10 +766,12 @@ pub struct InteracaoPlugin;
 
 impl Plugin for InteracaoPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Menus>().add_systems(
-            PreUpdate,
-            usar.after(InputSystems).after(crate::jogo::juntar_entradas),
-        );
+        app.init_resource::<Menus>()
+            .init_resource::<Ponteiro>()
+            .add_systems(
+                PreUpdate,
+                usar.after(InputSystems).after(crate::jogo::juntar_entradas),
+            );
     }
 }
 

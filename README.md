@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.14.0 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.14.1 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,17 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.14.1
+
+- **Mouse na interface**: cada elemento pode bloquear ou deixar passar o clique
+  (**No jogo » Mouse** no Inspetor), então imagens decorativas não atrapalham
+  mais o jogo.
+- **Arrastar e soltar** por script: `ao_pressionar`, `ao_arrastar`, `ao_soltar`,
+  `ao_cancelar_arrasto` e `jogo.ponteiro`, também na pausa. `jogo.mouse` ganhou
+  `apertou` e `soltou`.
+- **Correção**: com o MCP jogando, a interface usa o mouse dele, e `clicar` não
+  aciona mais um elemento coberto por outro.
 
 ## Novidades da 0.14.0
 
@@ -228,7 +239,7 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Navegação**: agentes com patrulha e desvio, obstáculos que se movem, saltos
   e áreas com custo.
 - **Controle**: todos os botões, vibração, até 4 jogadores e um painel de teste.
-- **Interface do jogo**: Canvas, imagens e textos.
+- **Interface do jogo** (com arrastar e soltar por script): Canvas, imagens e textos.
 - **Multiplayer**: hospedar e entrar pela
   rede local, por endereço ou por código de sala; servidor dedicado; salas com
   senha, bots, queda e reconexão; autoridade no anfitrião, informação secreta,

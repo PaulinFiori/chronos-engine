@@ -72,7 +72,8 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/fontes.rs` | Fontes da interface do jogo: conferência de `.ttf`/`.otf`, cache de handles, herança, reserva e recarga |
 | `src/editor/tipografia.rs` | Seletor de fonte (família e variante) e prévia no Inspetor, nas Configurações e no painel Projeto |
 | `src/ui/elementos.rs` | `Aparencia`, `Opcao`, `Direcao` e `Alinhamento` dos elementos |
-| `src/ui/interacao.rs` | `Menus`: foco, mouse, teclado, controle e captura de tecla |
+| `src/ui/interacao.rs` | `Menus`: foco, mouse, teclado, controle, captura de tecla e arrasto |
+| `src/ui/ponteiro.rs` | `jogo.ponteiro`, eventos de arrasto e quem fica com o mouse |
 | `src/ui/carregamento.rs` | Tela de carregamento na troca de cena |
 | `src/opcoes.rs` | Opções do jogador (volume, janela, teclas) e onde ficam |
 | `src/salvar.rs` | Salvamentos, pasta de dados e gravação inteira |
@@ -700,6 +701,26 @@ terminar.
   `salva: (posicao, variaveis, visivel)`. Escondido, o elemento só aparece no
   editor enquanto selecionado.
 
+## Mouse na interface
+
+- Quem fica com o mouse: `logica.mouse` (`Padrao`, fora do arquivo; `Bloqueia`;
+  `Passa`), no Inspetor em **No jogo » Mouse**. No padrão, `Texto` deixa passar,
+  `Grupo` fica quando a opacidade é maior que zero e o resto fica. Vale para
+  mouse e toque, não para teclado e controle. A escolha é do objeto, não herda.
+- Quem fica recebe `ao_pressionar`, `ao_arrastar` (a partir de 4 pontos),
+  `ao_soltar` (mesmo solto fora) e `ao_cancelar_arrasto`, e o clique não vira
+  `jogo.mouse` nem ação. Controle desativado fica com o clique e não recebe nada.
+- Cancelam: Esc, botão direito, `controle_b`, perder o foco, o elemento sumir,
+  o ponteiro deixar de ser do jogo (cursor preso ou fora da vista no editor),
+  pausa do editor, carregamento e toque cancelado. Depois, nada vale até soltar.
+- `jogo.ponteiro` é o mesmo aperto sem filtro, para scripts de interface;
+  `jogo.mouse` é o do jogo, sem o que a interface usou. O que foi engolido não
+  deixa `soltou`.
+- Os eventos saem de `ui/interacao.rs` como `Pedido::Interface`. `ao_arrastar`
+  não é emitido como evento (não se liga na aba Eventos).
+- Com o MCP jogando, vale o `mouse` que ele dá (nunca o cursor da pessoa), e
+  `clicar` falha se o elemento estiver coberto.
+
 ## Fontes da interface
 
 - `Texto`, `Botao`, `Marcacao` e `Lista` têm `tipografia`: um `.ttf` ou `.otf`
@@ -1183,6 +1204,7 @@ fn variaveis() {
   - `mouse_2d()` ou `mouse_2d(z)`: devolve `#{ x, y, z }` no plano frontal `z` (padrão `0.0`, ideal para jogos 2D), ou `()`.
   - `raio_do_mouse()` e `raio_da_tela(x, y)`: devolvem `#{ ox, oy, oz, dx, dy, dz }` (origem e direção unitária saindo da câmera), ou `()`. Podem ser passados direto para `raio()`.
 - **Cursor preso**: `travar_mouse(true)` prende e esconde o cursor para `jogo.mouse.dx/dy` girar a câmera sem sair da janela (`travar_mouse(false)` solta). No editor vale só no Play da aba Jogo. **Esc** solta, e um clique no jogo prende novamente (esse clique não chega ao script). Também solta ao pausar, parar, num ponto de parada ou ao perder foco. Preso, os painéis não recebem cliques e `jogo.mouse.x/y` aponta o centro da vista. Pode ser chamado todo quadro sem desfazer o Esc.
+- **Botões do mouse**: `jogo.mouse.esquerdo` (segurado), `jogo.mouse.apertou.esquerdo` e `jogo.mouse.soltou.esquerdo` (também `direito` e `meio`). São os do jogo: o clique que a interface usou não aparece. Para a interface, use `jogo.ponteiro` (veja "Arrastar e soltar").
 - **Toque (celular/touchscreen)**: `jogo.toques` lista os toques ativos ou recém-soltos com `id`, `x`, `y` (pixels), `nx`, `ny` (normalizados de 0 a 1), `dx`, `dy`, `comecou` e `terminou`. Toques também acionam botões, barras e listas dos menus.
 
 ```rhai
@@ -1246,7 +1268,39 @@ if jogo.pausado { }
 sair_do_jogo();
 ```
 
-`ao_clicar` e `ao_mudar` também aparecem na aba **Eventos**, junto com ações prontas para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento e restaurar opções.
+`ao_clicar`, `ao_mudar`, `ao_pressionar`, `ao_soltar` e `ao_cancelar_arrasto` também aparecem na aba **Eventos**, junto com ações prontas para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento e restaurar opções.
+
+### Arrastar e soltar
+
+O elemento que fica com o mouse (Imagem e controles; `Texto` só com **Mouse »
+Bloqueia** no Inspetor) recebe o aperto, o clique não vira ação do jogo e estas
+funções rodam nele, também com o jogo pausado:
+
+```rhai
+fn ao_pressionar(obj, p) { obj }     // apertou em cima
+fn ao_arrastar(obj, p) {             // moveu 4 pontos ou mais, segurando
+    obj.x += p.idx;                  // acompanha o ponteiro em qualquer escala
+    obj.y += p.idy;
+    obj
+}
+fn ao_soltar(obj, p) {               // soltou, onde quer que esteja
+    if !p.arrastou { print("só um clique"); }
+    else if p.sobre == "Espaço 2" { print("no destino"); }
+    obj
+}
+fn ao_cancelar_arrasto(obj, p) { obj } // Esc, botão direito, B, perda de foco…
+```
+
+`p` traz `x`, `y`, `dx`, `dy`, `inicio_x` e `inicio_y` (pontos da vista); `ix` e
+`iy` (o `obj.x`/`obj.y` sob o ponteiro), `idx` e `idy` (o deslocamento em pixels
+do Canvas); `arrastou` e `sobre` (o elemento da frente sob o ponteiro, sem
+contar o arrastado; `""` se nenhum). Dentro de um Grupo a posição é do grupo:
+arraste um elemento solto no Canvas.
+
+Para um script que não está no elemento (um global, um inventário), há
+`jogo.ponteiro`, que vale mesmo quando a interface fica com o clique: `x`, `y`,
+`dx`, `dy`, `inicio_x`, `inicio_y`, `apertou`, `segurado`, `soltou`, `cancelou`,
+`pressionado` (o nome de quem recebeu o aperto) e `sobre`.
 
 ### Fontes dos textos
 
