@@ -200,8 +200,7 @@ pub trait Provedor: Send {
 
 /// O versionamento da pasta do projeto (a que tem `assets/`).
 pub fn detectar(pasta: &Path) -> Option<TipoDeProvedor> {
-    // `.git` é um arquivo numa árvore de trabalho extra.
-    if pasta.join(".git").exists() {
+    if tem_git(pasta) {
         Some(TipoDeProvedor::Git)
     } else if pasta.join(".plastic").is_dir() {
         Some(TipoDeProvedor::Plastic)
@@ -215,6 +214,13 @@ pub fn provedor(tipo: TipoDeProvedor, pasta: &Path) -> Box<dyn Provedor> {
         TipoDeProvedor::Git => Box::new(git::Git::new(pasta)),
         TipoDeProvedor::Plastic => Box::new(plastic::Plastic::new(pasta)),
     }
+}
+
+/// Um `.git` vazio (sobra de outra ferramenta) não é repositório.
+pub(crate) fn tem_git(pasta: &Path) -> bool {
+    let git = pasta.join(".git");
+    // `.git` é um arquivo numa árvore de trabalho extra.
+    git.is_file() || git.join("HEAD").exists()
 }
 
 /// Por que não se pode mexer nos arquivos do projeto agora (trocar de ramo,
@@ -401,8 +407,11 @@ mod testes {
     fn detecta_pelo_que_ha_na_pasta() {
         let pasta = pasta_de_teste("detectar");
         assert_eq!(detectar(&pasta), None);
+        fs::create_dir(pasta.join(".git")).unwrap();
+        assert_eq!(detectar(&pasta), None);
         fs::create_dir(pasta.join(".plastic")).unwrap();
         assert_eq!(detectar(&pasta), Some(TipoDeProvedor::Plastic));
+        fs::remove_dir(pasta.join(".git")).unwrap();
         fs::write(pasta.join(".git"), "gitdir: x").unwrap();
         assert_eq!(detectar(&pasta), Some(TipoDeProvedor::Git));
         fs::remove_dir_all(pasta).unwrap();

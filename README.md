@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.14.1 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.14.2 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,12 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.14.2
+
+- **Versionamento:** os menus **Remoto** e **+ Ramo** não fecham mais ao clicar no
+  campo de texto, e uma pasta `.git` vazia deixa de contar como repositório Git.
+- **MCP:** quando a captura de uma IA muda a sua vista, o Console avisa.
 
 ## Novidades da 0.14.1
 

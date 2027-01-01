@@ -203,6 +203,12 @@ fn olhar_e_capturar(
     let mut aba = world.resource_mut::<Aba>();
     let aba_antes = *aba;
     *aba = olhar.aba.unwrap_or(Aba::Cena);
+    // A vista da pessoa muda por um instante: o Console diz por quê.
+    if (aba_antes != *aba || camera_antes.is_some())
+        && let Some(mut console) = world.get_resource_mut::<Console>()
+    {
+        console.escrever("IA: capturou a vista (ela muda por um instante)");
+    }
     world.resource_mut::<Mcp>().captura = Some(Captura {
         aba: aba_antes,
         camera: camera_antes,

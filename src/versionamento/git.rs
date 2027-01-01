@@ -50,7 +50,7 @@ impl Git {
 
     /// `git init`, sem mexer no que já houver, e o `.gitignore` do projeto.
     pub fn iniciar(&self) -> Result<String, String> {
-        if !self.pasta.join(".git").exists() {
+        if !super::tem_git(&self.pasta) {
             self.ok(&["init"])?;
         }
         garantir_ignorados(&self.pasta.join(".gitignore"))?;

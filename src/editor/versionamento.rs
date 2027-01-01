@@ -14,6 +14,21 @@ use crate::{
     },
 };
 
+/// Menu com campo de texto: o `menu_button` do egui fecha a qualquer clique,
+/// inclusive no campo. Este só fecha num clique fora ou com `ui.close()`.
+fn menu_com_campo(
+    ui: &mut egui::Ui,
+    rotulo: &str,
+    conteudo: impl FnOnce(&mut egui::Ui),
+) -> (egui::Response, Option<egui::InnerResponse<()>>) {
+    egui::containers::menu::MenuButton::new(rotulo)
+        .config(
+            egui::containers::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        )
+        .ui(ui, conteudo)
+}
+
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Aba {
     #[default]
@@ -277,7 +292,7 @@ impl Painel {
                 if let Some(motivo) = bloqueio {
                     combo.response.on_disabled_hover_text(motivo);
                 }
-                ui.menu_button("+ Ramo", |ui| {
+                menu_com_campo(ui, "+ Ramo", |ui| {
                     ui.set_min_width(220.0);
                     ui.add(egui::TextEdit::singleline(&mut self.novo_ramo).hint_text("Nome"));
                     let nome = self.novo_ramo.trim();
@@ -328,7 +343,7 @@ impl Painel {
                 {
                     pedido = Some(Operacao::Buscar);
                 }
-                let menu = ui.menu_button("Remoto", |ui| {
+                let (menu, _) = menu_com_campo(ui, "Remoto", |ui| {
                     ui.set_min_width(340.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.url)
@@ -341,7 +356,7 @@ impl Painel {
                     }
                 });
                 // Ao abrir, o campo mostra o que está configurado.
-                if menu.response.clicked() {
+                if menu.clicked() {
                     self.url = remoto.clone().unwrap_or_default();
                 }
             });
@@ -674,4 +689,65 @@ fn janela_de_diff(ctx: &egui::Context, arquivo: &str, texto: &str) -> bool {
         });
     });
     fechar || modal.should_close()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Um quadro com o menu; devolve o botão e o campo, se o menu estiver aberto.
+    fn quadro(
+        ctx: &egui::Context,
+        eventos: Vec<egui::Event>,
+        texto: &mut String,
+    ) -> (egui::Rect, Option<egui::Rect>) {
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: eventos,
+            ..Default::default()
+        };
+        let mut achado = None;
+        let mut saida = ctx.run_ui(entrada, |ui| {
+            let mut campo = None;
+            let (botao, _) = menu_com_campo(ui, "Remoto", |ui| {
+                campo = Some(ui.text_edit_singleline(texto).rect);
+            });
+            achado = Some((botao.rect, campo));
+        });
+        // Sem janela, as texturas são descartadas de propósito.
+        saida.textures_delta.clear();
+        achado.unwrap()
+    }
+
+    fn clicar(ctx: &egui::Context, onde: egui::Pos2, texto: &mut String) {
+        let botao = |pressed| egui::Event::PointerButton {
+            pos: onde,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        quadro(ctx, vec![egui::Event::PointerMoved(onde)], texto);
+        quadro(ctx, vec![botao(true)], texto);
+        quadro(ctx, vec![botao(false)], texto);
+    }
+
+    #[test]
+    fn o_menu_com_campo_continua_aberto_ao_clicar_e_digitar() {
+        let ctx = egui::Context::default();
+        let mut texto = String::new();
+        let (botao, _) = quadro(&ctx, Vec::new(), &mut texto);
+        clicar(&ctx, botao.center(), &mut texto);
+        let (_, campo) = quadro(&ctx, Vec::new(), &mut texto);
+        clicar(&ctx, campo.expect("o menu abre").center(), &mut texto);
+        quadro(&ctx, vec![egui::Event::Text("git@x".into())], &mut texto);
+        let (_, campo) = quadro(&ctx, Vec::new(), &mut texto);
+        assert!(campo.is_some(), "o menu fechou");
+        assert_eq!(texto, "git@x");
+        // Clicar fora ainda fecha.
+        clicar(&ctx, egui::pos2(700.0, 500.0), &mut texto);
+        assert!(quadro(&ctx, Vec::new(), &mut texto).1.is_none());
+    }
 }
