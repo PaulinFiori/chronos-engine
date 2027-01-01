@@ -446,7 +446,7 @@ fn estado(world: &mut World) -> Value {
             .unwrap_or_default(),
         "projeto": world.resource::<ConfigDoProjeto>().nome,
         "cena": projeto.relativo(&arquivo.caminho),
-        "cena_salva": arquivo.salvo.as_ref() == Some(&editada.cena()),
+        "cena_salva": !editada.difere_de(arquivo.salvo.as_ref()),
         "cena_do_play": jogo.cena_do_play,
         "modo": nome_do_modo(jogo.modo),
         "escala_do_tempo": jogo.escala_do_tempo,

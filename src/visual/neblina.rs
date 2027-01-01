@@ -525,7 +525,13 @@ fn preparar_neblina(
         &NeblinaAvancadaAtiva,
         Has<PreparadaNeblina>,
     )>,
+    sem_neblina: Query<Entity, (With<PreparadaNeblina>, Without<NeblinaAvancadaAtiva>)>,
 ) {
+    // Como no pós-processamento: sem a neblina, o preparado guardaria o formato
+    // antigo da câmera.
+    for ent in &sem_neblina {
+        commands.entity(ent).remove::<PreparadaNeblina>();
+    }
     buffers.0.clear();
     for (ent, view, target, neb, tem_prep) in &views {
         let ativa_alt = neb

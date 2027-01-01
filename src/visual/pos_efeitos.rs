@@ -471,7 +471,13 @@ fn preparar_pos(
         &PilhaDePos,
         Has<PreparadosPos>,
     )>,
+    sem_efeitos: Query<Entity, (With<PreparadosPos>, Without<PilhaDePos>)>,
 ) {
+    // O que foi preparado não sai sozinho com a pilha: o pipeline ficaria com o
+    // formato antigo (HDR) e a GPU recusaria o passe.
+    for entidade in &sem_efeitos {
+        commands.entity(entidade).remove::<PreparadosPos>();
+    }
     buffers.0.clear();
     for (entidade, view, target, pilha, tem_prep) in &views {
         if pilha.efeitos.is_empty() {

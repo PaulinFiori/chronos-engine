@@ -222,7 +222,7 @@ pub fn cena(
         return nada;
     }
     let nova = cena::interpretar(&texto).and_then(cena::conferir);
-    let pendente = arquivo.pode_salvar && arquivo.salvo.as_ref() != Some(&atual.cena());
+    let pendente = arquivo.pode_salvar && atual.difere_de(arquivo.salvo.as_ref());
     match nova {
         // Sem uma recusa de salvamento, um arquivo ruim só espera mudar.
         Err(erro) if !arquivo.recusou => {

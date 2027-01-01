@@ -73,6 +73,7 @@ pub fn alterados(retrato: &Instantaneo, salvo: Option<&Cena>) -> HashSet<u32> {
             })
         })
         .collect();
+    let clima = cena::clima_gira_o_sol(retrato.0.iter().map(|(_, o)| o));
     retrato
         .0
         .iter()
@@ -81,8 +82,10 @@ pub fn alterados(retrato: &Instantaneo, salvo: Option<&Cena>) -> HashSet<u32> {
                 .pai
                 .and_then(|numero| retrato.0.iter().find(|item| item.0 == numero))
                 .map(|item| item.1.nome.as_str());
-            let atual = (sem_pai(o), pai);
-            !salvos.contains(&atual)
+            let atual = sem_pai(o);
+            !salvos
+                .iter()
+                .any(|(salvo, pai_salvo)| *pai_salvo == pai && cena::iguais(&atual, salvo, clima))
         })
         .map(|(numero, _)| *numero)
         .collect()

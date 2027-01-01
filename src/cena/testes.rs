@@ -525,3 +525,47 @@ fn luzes_coloridas_retrocompativeis_e_dinamicas_no_play() {
 
     std::fs::remove_file(caminho).unwrap();
 }
+
+/// Carrega cada cena, e a restaura como o Parar faz: nada disso é uma edição.
+#[test]
+fn nenhuma_cena_do_repositorio_abre_como_modificada() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let raiz = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut pastas = vec![raiz.join("assets/cenas")];
+    for grupo in ["testes", "projetos"] {
+        for entrada in std::fs::read_dir(raiz.join(grupo)).unwrap().flatten() {
+            pastas.push(entrada.path().join("assets/cenas"));
+            pastas.push(entrada.path().join("cenas"));
+        }
+    }
+    if let Some(extra) = std::env::var_os("CHRONOS_CENAS_A_CONFERIR") {
+        pastas.push(extra.into());
+    }
+    let mut conferidas = 0;
+    for caminho in pastas
+        .iter()
+        .filter_map(|p| std::fs::read_dir(p).ok())
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|c| c.extension().is_some_and(|e| e == "ron"))
+    {
+        let Ok(salva) = ler(&caminho) else { continue };
+        let mut app = app_sem_janela(&caminho);
+        let retrato = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|objetos: DadosDaCena| capturar(&objetos))
+                .unwrap()
+        };
+        let aberta = retrato(&mut app);
+        assert!(!aberta.difere_de(Some(&salva)), "{}", caminho.display());
+        pedir(&mut app, PedidoDeCena::Restaurar(aberta.clone()));
+        let restaurada = retrato(&mut app);
+        assert!(!restaurada.difere_de(Some(&salva)), "{}", caminho.display());
+        assert!(restaurada.equivale(&aberta), "{}", caminho.display());
+        conferidas += 1;
+    }
+    println!("{conferidas} cenas conferidas");
+    assert!(conferidas > 10);
+}

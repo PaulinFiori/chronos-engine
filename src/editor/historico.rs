@@ -126,7 +126,7 @@ impl Historico {
             self.atual = Some(novo);
             return;
         }
-        if self.atual.as_ref() == Some(&novo) {
+        if self.atual.as_ref().is_some_and(|a| a.equivale(&novo)) {
             return;
         }
         if let Some(anterior) = self.atual.replace(novo) {
@@ -149,7 +149,8 @@ impl Historico {
     }
 
     fn registrar_de(&mut self, depois: Instantaneo, arquivos: Vec<Troca>, da_ia: bool) {
-        let mudou = !depois.0.is_empty() && self.atual.as_ref() != Some(&depois);
+        let mudou =
+            !depois.0.is_empty() && !self.atual.as_ref().is_some_and(|a| a.equivale(&depois));
         let cena = if mudou {
             self.atual.replace(depois)
         } else {

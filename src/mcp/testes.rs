@@ -17,6 +17,8 @@ use super::{Acesso, Mcp, arquivos, atender};
 mod escrita;
 #[path = "testes_play.rs"]
 mod play;
+#[path = "testes_salva.rs"]
+mod salva;
 use crate::{
     animacao::NoOsso,
     cena::{self, ArquivoDaCena, Cena, VersaoDosMateriais},

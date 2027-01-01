@@ -755,8 +755,7 @@ fn exportar_jogo(world: &mut World, argumentos: &Argumentos) -> Result<Value, St
         _ => return Err("\"pasta\" precisa ser um texto simples".into()),
     };
     let cena_atual = retrato(world)?.0;
-    let salva = world.resource::<ArquivoDaCena>().salvo.as_ref() == Some(&cena_atual.cena());
-    if !salva {
+    if cena_atual.difere_de(world.resource::<ArquivoDaCena>().salvo.as_ref()) {
         return Err("salve a cena antes de exportar (use salvar_cena)".into());
     }
     let projeto = world.resource::<Projeto>().clone();

@@ -15,7 +15,7 @@ pub fn abrir_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, S
             .ok_or("\"criar\" precisa ser true ou false")?,
     };
     let (atual, entidades) = retrato(world)?;
-    if world.resource::<ArquivoDaCena>().salvo.as_ref() != Some(&atual.cena()) {
+    if atual.difere_de(world.resource::<ArquivoDaCena>().salvo.as_ref()) {
         return Err("a cena aberta tem mudanças não salvas; salve ou desfaça antes".into());
     }
     if criar {
@@ -108,7 +108,10 @@ pub fn salvar_cena(world: &mut World, argumentos: &Argumentos) -> Result<Value, 
         }
         _ => {}
     }
-    let cena = atual.cena();
+    let mut cena = atual.cena();
+    if let Some(salva) = &salvo {
+        cena.conservar(salva);
+    }
     arquivos::gravar(&destino, cena::texto(&cena)?.as_bytes())?;
     let mut arquivo = world.resource_mut::<ArquivoDaCena>();
     arquivo.caminho = destino;
@@ -222,7 +225,7 @@ pub fn desfazer(world: &mut World, argumentos: &Argumentos) -> Result<Value, Str
     let projeto = world.resource::<Projeto>().clone();
     let arquivo = world.resource::<ArquivoDaCena>();
     let aberta = projeto.relativo(&arquivo.caminho);
-    let alterada = arquivo.salvo.as_ref() != Some(&atual.cena());
+    let alterada = atual.difere_de(arquivo.salvo.as_ref());
     if let Some(cena) = volta.cena {
         por_na_tela(world, cena)?;
         seguir(world)?;

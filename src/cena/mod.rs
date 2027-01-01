@@ -1,5 +1,6 @@
 //! A cena como arquivo de texto (RON): formato, carregamento e gravação.
 
+mod comparar;
 mod formato;
 mod montar;
 #[cfg(test)]
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 
+pub use comparar::{clima_gira_o_sol, iguais};
 use formato::escala_padrao;
 pub use formato::{
     Cena, DoPrefab, Objeto, Tipo, conferir, gravar, interpretar, ler, ler_objetos, texto,
@@ -87,7 +89,7 @@ pub struct ArquivoDaCena {
     pub mudou_fora: bool,
     /// Um salvamento foi recusado por causa disso.
     pub recusou: bool,
-    /// Lida há pouco: o editor anota como ela ficou na tela.
+    /// Lida há pouco: o editor ainda precisa refazer a seleção.
     pub assentar: bool,
 }
 
@@ -226,7 +228,10 @@ fn atender_pedidos(
             }
             PedidoDeCena::Salvar if arquivo.mudou_no_disco() => Err(arquivo.recusar()),
             PedidoDeCena::Salvar => {
-                let cena = capturar(&objetos).cena();
+                let mut cena = capturar(&objetos).cena();
+                if let Some(salva) = &arquivo.salvo {
+                    cena.conservar(salva);
+                }
                 gravar(&arquivo.caminho, &cena).map(|()| {
                     arquivo.salvo = Some(cena);
                     arquivo.conhecer_o_disco();
@@ -234,7 +239,10 @@ fn atender_pedidos(
                 })
             }
             PedidoDeCena::SalvarComo(caminho) => {
-                let cena = capturar(&objetos).cena();
+                let mut cena = capturar(&objetos).cena();
+                if let Some(salva) = &arquivo.salvo {
+                    cena.conservar(salva);
+                }
                 gravar(caminho, &cena).map(|()| {
                     arquivo.caminho = caminho.clone();
                     arquivo.salvo = Some(cena);

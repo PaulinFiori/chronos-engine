@@ -65,6 +65,7 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `hub/src/baixar.rs` | Índice de versões, download, SHA-256 e instalação, sem interface |
 | `hub/src/versoes.rs` | Tela "Baixar versões", na aba Editores |
 | `src/cena/mod.rs` | `CenaPlugin`, carregamento/gravação, criação/restauração e captura da cena |
+| `src/cena/comparar.rs` | Se duas versões da cena são a mesma (cena modificada, desfazer, salvar sem trocar números) |
 | `src/cena/formato.rs` | Formato RON da cena (`Cena`, `Objeto`, `Tipo`), leitura, validação e serialização |
 | `src/cena/montar.rs` | Criação de malhas, materiais PBR, shaders, luzes e modelos glTF a partir da cena |
 | `src/ui.rs` | Interface do jogo (Canvas e elementos) montada em `bevy_ui` |
@@ -372,6 +373,17 @@ Enviar o `main` ou o ramo `ci-versao` só testa e empacota, sem publicar (mudan�
 só em documentação não rodam). A execução do `main` guarda as dependências
 compiladas em cache, que a etiqueta reaproveita: envie a etiqueta depois que ela
 terminar.
+
+## Cena modificada
+
+- Para saber se há mudanças não salvas use `Instantaneo::difere_de` ou
+  `equivale` (`src/cena/comparar.rs`), nunca `==`: o arquivo pode ter mais de
+  quatro casas, -180 ou outro jeito de escrever o mesmo giro, e a tela não
+  guarda isso. Vale no editor, no MCP, no desfazer e na Hierarquia.
+- `Cena::conservar` roda antes de gravar: o que não mudou fica com os números do
+  arquivo. `ArquivoDaCena::salvo` é o que foi lido ou gravado, sem normalizar.
+- Com o clima girando o Sol (`rotacionar_sol`), o giro dele não conta.
+- Campo novo que o editor recalcula sozinho entra em `comparar::iguais`.
 
 ## Regras da arquitetura
 
@@ -1513,6 +1525,9 @@ Contra laços infinitos, cada chamada de script tem um teto configurável de ope
   filtros disjuntos ou `ParamSet`. Os testes não pegam isso; rode o editor.
 - No arquivo da cena a rotação é XYZ; no inspetor e nos scripts é YXZ.
 - Na primeira execução os shaders demoram: a captura espera 180 quadros.
+- O que um sistema do `RenderApp` insere na câmera (pipeline preparado) não sai
+  quando o componente extraído sai: remova você mesmo. Sem bloom a câmera deixa
+  de ser HDR, o pipeline antigo não serve mais e o erro de GPU fecha o editor.
 - APIs do Bevy e do egui mudam entre versões. Confira no código instalado em
   `~/.cargo/registry/src/*/` antes de supor.
 

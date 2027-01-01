@@ -511,11 +511,9 @@ fn desenhar_editor(
         estado.console.escrever(aviso);
     }
 
-    // Uma cena lida há pouco: o salvo é como ela ficou na tela, para um número
-    // escrito de outro jeito por fora não contar como mudança da pessoa.
+    // Uma cena lida há pouco: refaz a seleção.
     if estado.arquivo.assentar && !retrato.0.is_empty() && !estado.jogo.rodando() {
         estado.arquivo.assentar = false;
-        estado.arquivo.salvo = Some(retrato.cena());
         for nome in std::mem::take(&mut *estado.reselecionar) {
             if let Some(item) = cena.p1().iter().find(|o| o.2.as_str() == nome) {
                 estado.selecionado.somar(item.0);
@@ -548,7 +546,7 @@ fn desenhar_editor(
             &mut estado.console,
         );
     }
-    let alterada = editando && estado.arquivo.salvo.as_ref() != Some(&retrato.cena());
+    let alterada = editando && retrato.difere_de(estado.arquivo.salvo.as_ref());
     let pendencias = hierarquia::Pendencias {
         cena: alterada,
         objetos: if alterada {
