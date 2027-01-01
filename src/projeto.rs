@@ -87,6 +87,7 @@ pub fn criar_projeto(
         "vegetacao",
         "mapas",
         "idiomas",
+        "fontes",
     ] {
         fs::create_dir_all(assets.join(sub)).map_err(erro)?;
     }
@@ -145,6 +146,8 @@ pub enum Item {
     Vegetacao,
     Mapa,
     Idioma,
+    /// `.ttf` ou `.otf` da interface do jogo.
+    Fonte,
     /// Grafo de shader (`shaders/*.grafo.ron`).
     Grafo,
 }
@@ -166,6 +169,7 @@ impl Item {
             Self::Vegetacao => "Vegetação",
             Self::Mapa => "Mapa de blocos",
             Self::Idioma => "Idioma",
+            Self::Fonte => "Fonte",
         }
     }
 
@@ -185,12 +189,18 @@ impl Item {
             Self::Modelo => Some("glb"),
             Self::Imagem => Some("png"),
             Self::Shader => Some("wgsl"),
+            Self::Fonte => Some("ttf"),
         }
     }
 
     fn conteudo(self) -> &'static str {
         match self {
-            Self::Pasta | Self::Audio | Self::Prefab | Self::Modelo | Self::Imagem => "",
+            Self::Pasta
+            | Self::Audio
+            | Self::Prefab
+            | Self::Modelo
+            | Self::Imagem
+            | Self::Fonte => "",
             Self::Cena => CENA_NOVA,
             Self::Material => {
                 "(\n    cor: (200, 200, 200),\n    metalico: 0.0,\n    rugosidade: 0.5,\n)\n"
@@ -218,6 +228,7 @@ impl Item {
             // `.hdr` serve de panorama do céu; os demais em materiais, sprites e interface.
             "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "hdr" | "ktx2" => Some(Self::Imagem),
             "wgsl" => Some(Self::Shader),
+            "ttf" | "otf" => Some(Self::Fonte),
             "ron" if Material::ler(caminho).is_ok() => Some(Self::Material),
             "ron" if crate::terreno::Relevo::ler(caminho).is_ok() => Some(Self::Terreno),
             "ron" if crate::vegetacao::Plantio::ler(caminho).is_ok() => Some(Self::Vegetacao),
@@ -1249,10 +1260,15 @@ impl Projeto {
             Some(Item::Imagem) => "imagens",
             Some(Item::Shader | Item::Grafo) => "shaders",
             Some(Item::Idioma) => "idiomas",
+            Some(Item::Fonte) => {
+                let bytes = fs::read(origem).map_err(|e| e.to_string())?;
+                crate::fontes::examinar(&bytes).map_err(|e| format!("fonte inválida: {e}"))?;
+                "fontes"
+            }
             _ => {
                 return Err(
                     "formatos aceitos: .ron, .rhai, .wgsl, áudio (.ogg, .wav, .mp3, .flac), \
-                     imagem (.png, .jpg, .webp, .bmp, .tga, .hdr) e modelo (.glb, .gltf, .obj)"
+                     imagem (.png, .jpg, .webp, .bmp, .tga, .hdr), fonte (.ttf, .otf) e modelo (.glb, .gltf, .obj)"
                         .into(),
                 );
             }
@@ -1355,6 +1371,26 @@ impl Projeto {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn importar_uma_fonte_confere_o_arquivo() {
+        let base =
+            std::env::temp_dir().join(format!("chronos-importa-fonte-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let projeto = Projeto {
+            raiz: base.join("assets"),
+        };
+        fs::create_dir_all(&projeto.raiz).unwrap();
+        fs::write(base.join("boa.ttf"), crate::fontes::BYTES_EMBUTIDA).unwrap();
+        fs::write(base.join("ruim.otf"), "nada").unwrap();
+        let destino = projeto.importar(&base.join("boa.ttf")).unwrap();
+        assert_eq!(projeto.relativo(&destino), "fontes/boa.ttf");
+        assert_eq!(Item::de(&destino), Some(Item::Fonte));
+        let erro = projeto.importar(&base.join("ruim.otf")).unwrap_err();
+        assert!(erro.contains("fonte inválida"), "{erro}");
+        assert!(!projeto.raiz.join("fontes/ruim.otf").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn um_projeto_novo_abre_e_nao_sobrescreve() {

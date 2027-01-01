@@ -19,6 +19,7 @@ mod entrada;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod exportar;
 mod fisica;
+mod fontes;
 mod guardados;
 mod idioma;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]

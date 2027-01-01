@@ -1,6 +1,6 @@
 [package]
 name = "chronos_engine"
-version = "0.13.2"
+version = "0.14.0"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"
 
@@ -22,6 +22,8 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 getrandom = "0.4"
 base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "hdr", "jpeg", "webp", "bmp", "tga"] }
+# Nomes e conferência das fontes (a mesma versão que o Bevy usa no texto).
+skrifa = "0.44"
 # Céu (cubo em meia precisão) e conferência dos shaders (o mesmo naga do Bevy).
 half = "2"
 naga = { version = "30", features = ["wgsl-in"] }

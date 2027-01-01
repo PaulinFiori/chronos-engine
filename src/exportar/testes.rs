@@ -455,3 +455,30 @@ fn o_marcador_do_servidor_entra_e_sai_do_build() {
     assert!(!pasta.join(super::MARCADOR_DE_SERVIDOR).exists());
     std::fs::remove_dir_all(&pasta).unwrap();
 }
+
+#[test]
+fn as_fontes_vao_no_build_e_no_pacote_web_e_android() {
+    let base = pasta_temp("fontes-no-build");
+    let assets = base.join("assets");
+    fs::create_dir_all(assets.join("fontes")).unwrap();
+    fs::write(assets.join("fontes/a.otf"), crate::fontes::BYTES_EMBUTIDA).unwrap();
+    fs::write(base.join("exe"), "MZbinario").unwrap();
+    let destino = base.join("saida");
+    empacotar(
+        &base.join("exe"),
+        &assets,
+        &destino,
+        "Jogo",
+        Plataforma::EsteSistema,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(destino.join("assets/fontes/a.otf")).unwrap(),
+        crate::fontes::BYTES_EMBUTIDA
+    );
+    // Web e Android leem do `assets.pak`.
+    let pacote = crate::arquivos::empacotar_pasta(&assets).unwrap();
+    let dentro = crate::arquivos::desempacotar(&pacote).unwrap();
+    assert_eq!(dentro["fontes/a.otf"], crate::fontes::BYTES_EMBUTIDA);
+    fs::remove_dir_all(base).unwrap();
+}

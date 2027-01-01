@@ -282,9 +282,9 @@ pub fn lista() -> Vec<Value> {
         ),
         ferramenta(
             "importar_arquivo",
-            "Copia para o projeto uma imagem, um som ou um modelo 3D (com as texturas dele) de \
-             uma pasta que a pessoa liberou na janela do MCP. Vai para imagens/, audios/ ou \
-             modelos/, sem substituir nada; .obj vira .glb. listar_arquivos com importaveis \
+            "Copia para o projeto uma imagem, um som, uma fonte (.ttf/.otf) ou um modelo 3D (com \
+             as texturas dele) de uma pasta que a pessoa liberou na janela do MCP. Vai para \
+             imagens/, audios/, fontes/ ou modelos/, sem substituir nada; .obj vira .glb. listar_arquivos com importaveis \
              mostra o que há.",
             json!({
                 "origem": texto("caminho completo do arquivo"),
@@ -338,6 +338,7 @@ pub fn lista() -> Vec<Value> {
                 "acoes": { "type": "array", "description": "o mapa de entrada inteiro: [{nome, entradas: [\"w\", \"controle_a\"]}]" },
                 "zona_morta": { "type": "number" },
                 "brilho_ao_redor": { "type": "number" },
+                "tipografia_padrao": texto("fonte padrão da interface do jogo, ex.: fontes/Titulo.ttf; vazio é a Noto Sans da engine"),
                 "comprimir_texturas": {"type": "boolean", "description": "comprime as texturas suaves (BC1/BC3) onde a placa aceita"},
                 "envio_por_quadro_mb": inteiro("MB de malhas e texturas mandados à placa por quadro (0 = sem limite)"),
                 "limite_de_operacoes": inteiro("máximo de operações Rhai por chamada de script (10000 a 5000000; padrão 100000)"),

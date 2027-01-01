@@ -25,6 +25,7 @@ const VISTA: Vec2 = Vec2::new(1280.0, 720.0);
 fn botao(texto: &str, opcao: Option<Opcao>) -> Tipo {
     Tipo::Botao {
         texto: texto.into(),
+        tipografia: String::new(),
         tamanho: (200.0, 50.0),
         ancora: Ancora::Centro,
         ativo: true,
@@ -51,7 +52,6 @@ fn barra() -> Tipo {
 fn montar(
     mut commands: Commands,
     objetos: Query<(Entity, &NaCena, &Transform, &Tipo, Option<&Pai>)>,
-    fonte: Res<FonteDaInterface>,
     servidor: Res<AssetServer>,
     mut desenhados: ResMut<Desenhados>,
 ) {
@@ -78,7 +78,7 @@ fn montar(
             camera,
             dono,
             &desenho,
-            &fonte.0,
+            &Handle::default(),
             &servidor,
             Vec::new(),
         );
@@ -112,7 +112,6 @@ fn app() -> (App, [Entity; 3]) {
     .init_resource::<Opcoes>()
     .init_resource::<ButtonInput<KeyCode>>()
     .init_resource::<ButtonInput<MouseButton>>()
-    .insert_resource(FonteDaInterface(default()))
     .insert_resource(ConfigDoProjeto::default())
     .add_message::<PedidoDeCena>()
     .add_systems(Update, montar)

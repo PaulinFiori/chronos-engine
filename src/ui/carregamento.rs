@@ -4,13 +4,18 @@
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
     prelude::*,
-    text::{FontSize, FontSource},
+    text::FontSize,
     world_serialization::WorldAssetRoot,
 };
 use serde::{Deserialize, Serialize};
 
-use super::FonteDaInterface;
-use crate::{cena::NaCena, config::ConfigDoProjeto, jogo::Jogo};
+use crate::{
+    cena::NaCena,
+    config::ConfigDoProjeto,
+    fontes::{FontesDoJogo, fonte_do_texto},
+    jogo::Jogo,
+    projeto::Projeto,
+};
 
 /// Fica em `carregamento`, no `projeto.ron` (só se mudado).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -58,7 +63,9 @@ fn mostrar(
     config: Option<Res<ConfigDoProjeto>>,
     traducoes: Option<Res<crate::idioma::Traducoes>>,
     servidor: Option<Res<AssetServer>>,
-    fonte: Option<Res<FonteDaInterface>>,
+    cache: Option<ResMut<FontesDoJogo>>,
+    arquivos_de_fonte: Option<ResMut<Assets<Font>>>,
+    projeto: Option<Res<Projeto>>,
     tempo: Res<Time<Real>>,
     telas: Query<Entity, With<Tela>>,
     cameras: Query<Entity, (With<Camera>, With<NaCena>)>,
@@ -83,12 +90,20 @@ fn mostrar(
             let texto = traducoes
                 .as_deref()
                 .map_or_else(|| definida.texto.clone(), |t| t.resolver(&definida.texto));
+            // A tela de carregamento usa a fonte do projeto.
+            let cadeia = match (cache, arquivos_de_fonte, &projeto) {
+                (Some(mut cache), Some(mut fontes), Some(projeto)) => {
+                    let padrao = config.as_ref().map_or("", |c| &c.tipografia_padrao);
+                    cache.cadeia(&projeto.raiz, "", padrao, &mut fontes)
+                }
+                _ => Vec::new(),
+            };
             criar(
                 &mut commands,
                 definida,
                 &texto,
                 servidor.as_deref(),
-                fonte.as_deref(),
+                &cadeia,
             );
             return;
         }
@@ -128,7 +143,7 @@ fn criar(
     definida: &Carregamento,
     texto: &str,
     servidor: Option<&AssetServer>,
-    fonte: Option<&FonteDaInterface>,
+    cadeia: &[Handle<Font>],
 ) {
     let (r, g, b) = definida.cor;
     let mut tela = commands.spawn((
@@ -153,11 +168,11 @@ fn criar(
             ..default()
         });
     }
-    if let Some(fonte) = fonte {
+    if let Some(reserva) = cadeia.last() {
         tela.with_child((
             Text::new(texto.to_string()),
             TextFont {
-                font: FontSource::Handle(fonte.0.clone()),
+                font: fonte_do_texto(cadeia, reserva),
                 font_size: FontSize::Px(32.0),
                 ..default()
             },

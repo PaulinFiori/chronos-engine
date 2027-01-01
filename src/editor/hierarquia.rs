@@ -656,6 +656,7 @@ pub fn modelos() -> [(&'static str, Tipo); 26] {
             "Texto",
             Tipo::Texto {
                 texto: "Texto".into(),
+                tipografia: String::new(),
                 tamanho: 32.0,
                 cor: (255, 255, 255),
                 opacidade: 1.0,
@@ -666,6 +667,7 @@ pub fn modelos() -> [(&'static str, Tipo); 26] {
             "Botão",
             Tipo::Botao {
                 texto: "Botão".into(),
+                tipografia: String::new(),
                 tamanho: (220.0, 52.0),
                 ancora: Ancora::Centro,
                 ativo: true,
@@ -691,6 +693,7 @@ pub fn modelos() -> [(&'static str, Tipo); 26] {
             "Caixa de marcar",
             Tipo::Marcacao {
                 texto: "Opção".into(),
+                tipografia: String::new(),
                 tamanho: (260.0, 40.0),
                 ancora: Ancora::Centro,
                 marcada: false,
@@ -703,6 +706,7 @@ pub fn modelos() -> [(&'static str, Tipo); 26] {
             "Lista",
             Tipo::Lista {
                 opcoes: vec!["Um".into(), "Dois".into(), "Três".into()],
+                tipografia: String::new(),
                 tamanho: (260.0, 44.0),
                 ancora: Ancora::Centro,
                 escolhida: 0,

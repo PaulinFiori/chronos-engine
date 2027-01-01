@@ -133,22 +133,33 @@ fn conferir_tipo(projeto: &Projeto, tipo: &Tipo) -> Result<(), String> {
                 false => existente(projeto, arquivo, Item::Imagem).map(drop),
             }
         }
-        Tipo::Texto { tamanho, .. } => positivos(&[*tamanho], "Texto"),
+        Tipo::Texto {
+            tamanho,
+            tipografia,
+            ..
+        } => {
+            positivos(&[*tamanho], "Texto")?;
+            crate::fontes::conferir_referencia(&projeto.raiz, tipografia)
+        }
         Tipo::Botao {
             tamanho: (x, y),
             aparencia,
+            tipografia,
             ..
         }
         | Tipo::Marcacao {
             tamanho: (x, y),
             aparencia,
+            tipografia,
             ..
         }
         | Tipo::Lista {
             tamanho: (x, y),
             aparencia,
+            tipografia,
             ..
         } => {
+            crate::fontes::conferir_referencia(&projeto.raiz, tipografia)?;
             positivos(&[*x, *y, aparencia.fonte], "controle")?;
             imagem_de_fundo(projeto, &aparencia.imagem)
         }

@@ -37,6 +37,7 @@ pub fn iniciar(resposta: &egui::Response, caminho: &Path) {
                 | Item::Prefab
                 | Item::Modelo
                 | Item::Imagem
+                | Item::Fonte
         )
     ) {
         resposta.dnd_set_drag_payload(Arquivo(caminho.to_path_buf()));
@@ -113,6 +114,13 @@ pub fn aceita(item: Item, objetos: &Objetos, alvo: Entity) -> bool {
             objeto.4,
             crate::cena::Tipo::Sprite { .. } | crate::cena::Tipo::Imagem { .. }
         ),
+        Item::Fonte => matches!(
+            objeto.4,
+            crate::cena::Tipo::Texto { .. }
+                | crate::cena::Tipo::Botao { .. }
+                | crate::cena::Tipo::Marcacao { .. }
+                | crate::cena::Tipo::Lista { .. }
+        ),
         _ => false,
     }
 }
@@ -155,6 +163,17 @@ pub fn aplicar(commands: &mut Commands, objetos: &Objetos, projeto: &Projeto, so
                         commands.entity(alvo).insert(tipo);
                     }
                     _ => {}
+                }
+            }
+            Item::Fonte => {
+                let mut tipo = objeto.4.clone();
+                if let crate::cena::Tipo::Texto { tipografia, .. }
+                | crate::cena::Tipo::Botao { tipografia, .. }
+                | crate::cena::Tipo::Marcacao { tipografia, .. }
+                | crate::cena::Tipo::Lista { tipografia, .. } = &mut tipo
+                {
+                    tipografia.clone_from(&arquivo);
+                    commands.entity(alvo).insert(tipo);
                 }
             }
             _ => {}

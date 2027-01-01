@@ -254,6 +254,16 @@ pub(super) fn configuracoes(
                         ui.add_space(8.0);
                         tema::secao_modal(ui, "Mixer de áudio", |ui| mixer(ui, &mut c.mixer));
                         ui.add_space(8.0);
+                        tema::secao_modal(ui, "Fonte da interface do jogo", |ui| {
+                            super::super::tipografia::escolher(
+                                ui,
+                                "tipografia_padrao",
+                                projeto,
+                                &mut c.tipografia_padrao,
+                                "Noto Sans (da engine)",
+                            );
+                            ui.weak("Vale para os textos sem fonte própria.");
+                        });
                         tema::secao_modal(ui, "Tela de carregamento", |ui| {
                             carregamento(ui, &mut c.carregamento, projeto);
                         });

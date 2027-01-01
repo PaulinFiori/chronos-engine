@@ -44,6 +44,7 @@ mod script;
 pub(crate) mod selecao;
 pub(crate) use chronos_ui::seletor;
 pub use chronos_ui::tema;
+mod tipografia;
 mod traducoes;
 mod tutorial;
 mod versionamento;

@@ -33,7 +33,7 @@ cargo fmt --all                 # antes de terminar
 
 Linha de comando do editor (`src/inicio.rs`): `--projeto <pasta>`, `--versao`,
 `--conferir` (valida `projeto.ron`, cenas, prefabs, materiais, shaders, idiomas,
-terrenos, vegetação, mapas, os arquivos que eles citam e a sintaxe dos scripts
+terrenos, vegetação, mapas, fontes, os arquivos que eles citam e a sintaxe dos scripts
 sem abrir janela; sai com 0 ou código de erro),
 `--novo-projeto <pasta> [--nome X] [--2d | --projeto-modelo <chave>]
 [--versionamento nenhum|git|plastic]`, `--projetos-modelo` (lista os modelos, usada
@@ -69,6 +69,8 @@ cargo run -p chronos_rede --bin chronos_encontro -- --porta 41800   # códigos d
 | `src/cena/formato.rs` | Formato RON da cena (`Cena`, `Objeto`, `Tipo`), leitura, validação e serialização |
 | `src/cena/montar.rs` | Criação de malhas, materiais PBR, shaders, luzes e modelos glTF a partir da cena |
 | `src/ui.rs` | Interface do jogo (Canvas e elementos) montada em `bevy_ui` |
+| `src/fontes.rs` | Fontes da interface do jogo: conferência de `.ttf`/`.otf`, cache de handles, herança, reserva e recarga |
+| `src/editor/tipografia.rs` | Seletor de fonte (família e variante) e prévia no Inspetor, nas Configurações e no painel Projeto |
 | `src/ui/elementos.rs` | `Aparencia`, `Opcao`, `Direcao` e `Alinhamento` dos elementos |
 | `src/ui/interacao.rs` | `Menus`: foco, mouse, teclado, controle e captura de tecla |
 | `src/ui/carregamento.rs` | Tela de carregamento na troca de cena |
@@ -242,6 +244,7 @@ assets/audios/*           sons das Fontes de áudio (`.ogg`, `.wav`, `.mp3`, `.f
 assets/imagens/*          imagens da interface, texturas, sprites e céu (`.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.hdr`)
 assets/prefabs/*.ron      prefabs (formato da cena, sem câmera, raiz primeiro; suporta prefabs aninhados)
 assets/idiomas/*.ron      traduções por idioma (`nome` e mapa `textos`)
+assets/fontes/*.ttf,*.otf fontes da interface do jogo
 assets/extensoes/*.rhai   extensões do editor (menu Extensões e MCP `executar_extensao`)
 assets/terrenos/*.ron     relevo e camadas de um Terreno
 assets/vegetacao/*.ron    espécies e mudas de uma Vegetação
@@ -250,6 +253,7 @@ assets/luz/               atlas de luz por cena (`.ron` e `.hdr`), gerado
 assets/sondas/            panoramas `.hdr` capturados de sondas de luz/reflexo (`SondaDeLuz`)
 assets/modelos/           modelos `.glb`/`.gltf` (`.obj` é convertido para `.glb` ao importar)
 assets/projeto.ron        rede (porta, máximo, taxa, encontro…), nome, cena inicial, modo_2d, icone, orientacao_android, idioma_padrao,
+                          tipografia_padrao,
                           limite_de_operacoes, gravidade, janela, mapa de entrada, scripts globais, eventos declarados
                           e versão do editor
 build/                    saída do build (fora do Git)
@@ -263,6 +267,9 @@ testes/animacao/          projeto de demonstração da animação (`cargo run --
                           `ferramentas/boneco_de_teste.py`, no Blender
 testes/animador           mistura, camada, escudo no osso, root motion e cubo
                           animado; `boneco_de_teste.py ... --raiz` gera o modelo
+testes/fontes             fonte padrão, várias famílias (`.ttf` e `.otf`),
+                          botões, lista e caixa, reserva de glifos e troca por
+                          script (teclas 1–4); origem das fontes no `LICENSE`
 testes/menus              menu, opções, pausa, salvar, carregar e sair, sem
                           script
 testes/navegacao          inimigo que patrulha, persegue e investiga por script
@@ -693,6 +700,27 @@ terminar.
   `salva: (posicao, variaveis, visivel)`. Escondido, o elemento só aparece no
   editor enquanto selecionado.
 
+## Fontes da interface
+
+- `Texto`, `Botao`, `Marcacao` e `Lista` têm `tipografia`: um `.ttf` ou `.otf`
+  relativo a `assets/`, `"embutida"` (Noto Sans da engine) ou vazio, que herda
+  `tipografia_padrao` do `projeto.ron` (Configurações do projeto). Vazio fica
+  fora do arquivo. Em `Aparencia`, `fonte` é o **tamanho** das letras.
+- Ordem de tentativa, caractere a caractere: a do elemento, a do projeto e a
+  Noto Sans. `"embutida"` pula a do projeto. Arquivo ausente ou inválido é
+  pulado e avisado uma vez no Console. Fontes do sistema não são usadas.
+- Cada arquivo é uma fonte (um `Handle<Font>` em `FontesDoJogo`). Negrito e
+  itálico são arquivos separados: o seletor agrupa pela família lida do arquivo
+  e oferece a variante. Fonte variável usa só a instância padrão. `.ttc` e WOFF
+  são recusados.
+- A cada 0,5 s os arquivos em uso são conferidos; um mudado ganha handle novo (o
+  Bevy não relê um `Font` alterado). Um que não abre mantém o anterior.
+- O tamanho dos textos soltos e dos Grupos é medido de novo; botões, listas e
+  caixas mantêm o `tamanho` escolhido, que é a área clicável.
+- A tela de carregamento usa a do projeto. A fonte do editor não muda: a prévia
+  entra no egui com nome próprio.
+- O build copia `assets/` inteiro (e o `assets.pak`), então as fontes vão junto.
+
 ## Pausa, saída e carregamento
 
 - A pausa do jogo (`Jogo::pausa_do_jogo`) é outra que a do editor. Param física,
@@ -1031,8 +1059,8 @@ material, scripts e rede); os formatos saem de `formato_dos_componentes`.
 ### Importar de fora do projeto
 
 Na janela do MCP a pessoa adiciona pastas pelo seletor do sistema; a lista
-começa vazia a cada abertura. `importar_arquivo` só copia imagem, som e modelo
-3D de dentro delas, recusa ocultos, `..`, links que saem da pasta e arquivo
+começa vazia a cada abertura. `importar_arquivo` só copia imagem, som, fonte e
+modelo 3D de dentro delas, recusa ocultos, `..`, links que saem da pasta e arquivo
 grande demais, e não substitui nada. `listar_arquivos` com `importaveis` mostra
 o que há.
 
@@ -1219,6 +1247,21 @@ sair_do_jogo();
 ```
 
 `ao_clicar` e `ao_mudar` também aparecem na aba **Eventos**, junto com ações prontas para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento e restaurar opções.
+
+### Fontes dos textos
+
+`Texto`, `Botao`, `Marcacao` e `Lista` expõem `obj.tipografia`, para ler e
+trocar durante o Play (o Parar restaura):
+
+```rhai
+obj.tipografia = "fontes/Titulo.ttf";   // arquivo em assets/
+obj.tipografia = "embutida";            // a Noto Sans da engine
+obj.tipografia = "";                    // herda a padrão do projeto
+let atual = obj.tipografia;             // "" quando herda
+```
+
+Negrito e itálico são arquivos separados (`"fontes/Titulo-Bold.ttf"`). Numa
+partida em rede, a troca feita pelo anfitrião vale para todos.
 
 ### Jogos 2D (sprites, mapas e câmera)
 

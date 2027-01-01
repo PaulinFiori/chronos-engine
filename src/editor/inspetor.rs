@@ -1103,11 +1103,13 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
             cor,
             opacidade,
             ancora,
+            tipografia,
         } => {
             secao(ui, "Texto", |ui| {
                 ui.add(egui::TextEdit::multiline(texto).desired_rows(2));
                 medida(ui, "Tamanho", tamanho);
                 editar_ancora(ui, ancora);
+                super::tipografia::escolher(ui, "tipografia", projeto, tipografia, "Do projeto");
                 fracao(ui, "Opacidade", opacidade);
                 editar_cor(ui, cor);
             });
@@ -1119,11 +1121,13 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
             ativo,
             opcao,
             aparencia,
+            tipografia,
         } => {
             secao(ui, "Botão", |ui| {
                 ui.add(egui::TextEdit::multiline(texto).desired_rows(1));
                 medidas(ui, tamanho);
                 editar_ancora(ui, ancora);
+                super::tipografia::escolher(ui, "tipografia", projeto, tipografia, "Do projeto");
                 ui.checkbox(ativo, "Ativo");
                 editar_opcao(ui, opcao, Controle::Botao);
             });
@@ -1164,11 +1168,13 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
             ativo,
             opcao,
             aparencia,
+            tipografia,
         } => {
             secao(ui, "Caixa de marcar", |ui| {
                 ui.add(egui::TextEdit::singleline(texto));
                 medidas(ui, tamanho);
                 editar_ancora(ui, ancora);
+                super::tipografia::escolher(ui, "tipografia", projeto, tipografia, "Do projeto");
                 if opcao.is_none() {
                     ui.checkbox(marcada, "Começa marcada");
                 }
@@ -1185,6 +1191,7 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
             ativo,
             opcao,
             aparencia,
+            tipografia,
         } => {
             secao(ui, "Lista de opções", |ui| {
                 if *opcao == Some(Opcao::Resolucao) {
@@ -1207,6 +1214,7 @@ pub fn editar_tipo(ui: &mut egui::Ui, tipo: &mut Tipo, cor_propria: bool, projet
                 }
                 medidas(ui, tamanho);
                 editar_ancora(ui, ancora);
+                super::tipografia::escolher(ui, "tipografia", projeto, tipografia, "Do projeto");
                 ui.checkbox(ativo, "Ativa");
                 editar_opcao(ui, opcao, Controle::Lista);
             });

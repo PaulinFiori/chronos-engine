@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.13.2 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.14.0 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,16 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.14.0
+
+- **Fontes personalizadas** na interface dos jogos: importe `.ttf` ou `.otf`
+  para `assets/fontes/`, escolha a padrão do projeto em **Editar > Configurações
+  do projeto** e troque por elemento (Texto, Botão, Lista e Caixa de marcar) no
+  Inspetor, com família, variante e prévia. Nos scripts, `obj.tipografia`; no
+  MCP, o campo `tipografia`. A Noto Sans continua como padrão e como reserva dos
+  caracteres que faltam. Arquivo mudado no disco é relido, `--conferir` valida as
+  fontes e elas vão no build. Demonstração em `testes/fontes`.
 
 ## Novidades da 0.13.2
 
@@ -173,6 +183,8 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
   `.hdr`), áudio (`.ogg`, `.wav`, `.mp3`, `.flac`), desfazer, temas claro e
   escuro, medidor de desempenho (`Janela > Desempenho`) e extensões em Rhai
   (`assets/extensoes/`).
+- **Fontes personalizadas** (`.ttf`/`.otf`) na interface do jogo, com padrão do
+  projeto, escolha por elemento e troca por script.
 - **Tradução (idiomas)**: arquivos em `assets/idiomas/*.ron`, painel
   `Janela > Traduções` com prévia ao vivo, chaves `@chave` na interface, seletor
   de idioma para o jogador (`Opcao::Idioma`) e funções `traduzir()`/`idioma()` nos scripts.
@@ -261,6 +273,7 @@ cargo run -- --projeto testes/agentes
 
 | Projeto | Mostra |
 |---|---|
+| `testes/fontes` | fontes personalizadas, herança, reserva de glifos e troca por script |
 | `testes/eventos` | um gatilho que abre uma porta, sem script |
 | `testes/2d` | câmera ortográfica, sprites em camadas, animação por folha, tilemap, física 2D e controles (teclado, controle e toque) |
 | `testes/animador` | mistura, camada, investida e escudo na mão |
@@ -340,7 +353,8 @@ três licenças, à sua escolha:
 - [Apache 2.0](LICENSE-APACHE)
 - [Mozilla Public License 2.0](LICENSE-MPL)
 
-As fontes em `fontes/` (Noto) têm a licença própria, a OFL.
+As fontes em `fontes/` (Noto) e em `testes/fontes/assets/fontes/` (Noto e
+Cantarell) têm a licença própria, a OFL.
 
 Contribuições enviadas ao projeto entram sob as mesmas três licenças, sem termos
 adicionais.

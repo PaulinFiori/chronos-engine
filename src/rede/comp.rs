@@ -55,12 +55,13 @@ impl Default for NaRede {
 }
 
 /// As variáveis de aparência, sempre sincronizadas.
-pub const VARIAVEIS_DE_APARENCIA: [&str; 12] = [
+pub const VARIAVEIS_DE_APARENCIA: [&str; 13] = [
     "visivel",
     "cor",
     "colisor_ligado",
     "texto",
     "preenchimento",
+    "tipografia",
     "quadro",
     "espelhar_x",
     "espelhar_y",

@@ -146,6 +146,7 @@ pub struct RelatorioDeConferencia {
     pub shaders: usize,
     pub scripts: usize,
     pub idiomas: usize,
+    pub fontes: usize,
     pub erros: Vec<String>,
 }
 
@@ -153,8 +154,14 @@ impl RelatorioDeConferencia {
     pub fn imprimir(&self) {
         if self.erros.is_empty() {
             println!(
-                "Projeto conferido sem erros ({} cena(s), {} prefab(s), {} material(is), {} shader(s), {} script(s), {} idioma(s)).",
-                self.cenas, self.prefabs, self.materiais, self.shaders, self.scripts, self.idiomas
+                "Projeto conferido sem erros ({} cena(s), {} prefab(s), {} material(is), {} shader(s), {} script(s), {} idioma(s), {} fonte(s)).",
+                self.cenas,
+                self.prefabs,
+                self.materiais,
+                self.shaders,
+                self.scripts,
+                self.idiomas,
+                self.fontes
             );
         } else {
             for erro in &self.erros {
@@ -239,6 +246,9 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                     ));
                 }
                 citado(raiz, ARQUIVO_DO_PROJETO, "ícone", &c.icone, &mut rel.erros);
+                if let Err(erro) = crate::fontes::conferir_referencia(raiz, &c.tipografia_padrao) {
+                    rel.erros.push(format!("{ARQUIVO_DO_PROJETO}: {erro}"));
+                }
                 citado(
                     raiz,
                     ARQUIVO_DO_PROJETO,
@@ -293,6 +303,14 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                 }
             }
             let origem_do_objeto = format!("{origem} ({})", obj.nome);
+            if let Tipo::Texto { tipografia, .. }
+            | Tipo::Botao { tipografia, .. }
+            | Tipo::Marcacao { tipografia, .. }
+            | Tipo::Lista { tipografia, .. } = &obj.tipo
+                && let Err(erro) = crate::fontes::conferir_referencia(raiz, tipografia)
+            {
+                erros.push(format!("{origem_do_objeto}: {erro}"));
+            }
             if let Some(vis) = &obj.visual {
                 for ef in &vis.efeitos_pos {
                     if !ef.arquivo.is_empty() && !raiz.join(&ef.arquivo).is_file() {
@@ -587,6 +605,17 @@ pub fn conferir_projeto(projeto: &crate::projeto::Projeto) -> RelatorioDeConfere
                     }
                 }
                 Err(erro) => rel.erros.push(format!("{nome}: {erro}")),
+            }
+        }
+    }
+
+    // Fontes do projeto, citadas ou não (em qualquer pasta).
+    for extensao in ["ttf", "otf", "TTF", "OTF"] {
+        for caminho in listar_com_extensao(raiz, extensao) {
+            rel.fontes += 1;
+            if let Err(erro) = crate::fontes::info(&caminho) {
+                rel.erros
+                    .push(format!("{}: {erro}", projeto.relativo(&caminho)));
             }
         }
     }

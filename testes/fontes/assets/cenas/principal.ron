@@ -1,0 +1,20 @@
+(
+    objetos: [
+        (nome: "Camera", posicao: (0.0, 0.0, 0.0), tipo: Camera),
+        (nome: "Tela", posicao: (0.0, 0.0, 0.0), tipo: Canvas(largura: 1280.0, altura: 720.0)),
+        (nome: "Fundo", pai: Some(1), posicao: (0.0, 0.0, -10.0), tipo: Grupo(tela_inteira: true, cor: (20, 22, 34), opacidade: 1.0)),
+        (nome: "Titulo", pai: Some(1), posicao: (56.0, -36.0, 0.0), tipo: Texto(texto: "Fontes na Chronos Engine", tipografia: "fontes/NotoSerifDisplay-Bold.ttf", tamanho: 54.0, cor: (255, 214, 120), ancora: AltoEsquerda)),
+        (nome: "Herdada", pai: Some(1), posicao: (56.0, -140.0, 0.0), tipo: Texto(texto: "Sem fonte própria: herda a padrão do projeto (Noto Serif).", tamanho: 24.0, cor: (232, 234, 242), ancora: AltoEsquerda)),
+        (nome: "Negrito", pai: Some(1), posicao: (56.0, -202.0, 0.0), tipo: Texto(texto: "Negrito: coração, pião, ônibus, à noite, € § ±", tipografia: "fontes/NotoSerif-Bold.ttf", tamanho: 30.0, cor: (232, 234, 242), ancora: AltoEsquerda)),
+        (nome: "Italico", pai: Some(1), posicao: (56.0, -264.0, 0.0), tipo: Texto(texto: "Itálico: “Quem não arrisca não petisca” — ÀÉÎÕÜÇ", tipografia: "fontes/NotoSerif-Italic.ttf", tamanho: 26.0, cor: (232, 234, 242), ancora: AltoEsquerda)),
+        (nome: "Otf", pai: Some(1), posicao: (56.0, -326.0, 0.0), tipo: Texto(texto: "OpenType (.otf), Cantarell: pão de açúcar e maçã", tipografia: "fontes/Cantarell-VF.otf", tamanho: 30.0, cor: (232, 234, 242), ancora: AltoEsquerda)),
+        (nome: "Engine", pai: Some(1), posicao: (56.0, -388.0, 0.0), tipo: Texto(texto: "Noto Sans da engine (tipografia: embutida): Il1 O0", tipografia: "embutida", tamanho: 24.0, cor: (232, 234, 242), ancora: AltoEsquerda)),
+        (nome: "Runas", pai: Some(1), posicao: (56.0, -450.0, 0.0), tipo: Texto(texto: "ᚠᚢᚦᚨᚱᚲ — o que falta nas runas vem da reserva: maçã", tipografia: "fontes/NotoSansRunic-Regular.ttf", tamanho: 28.0, cor: (232, 234, 242), ancora: AltoEsquerda)),
+        (nome: "Dinamico", pai: Some(1), posicao: (56.0, -552.0, 0.0), tipo: Texto(texto: "Fonte dinâmica", tamanho: 32.0, cor: (140, 220, 190), ancora: AltoEsquerda), scripts: ["scripts/dinamico.rhai"]),
+        (nome: "Proxima", pai: Some(1), posicao: (-56.0, -150.0, 0.0), tipo: Botao(texto: "Próxima fonte", tipografia: "fontes/NotoSerif-Bold.ttf", tamanho: (300.0, 56.0), ancora: AltoDireita), logica: Some((eventos: [(evento: "ao_clicar", alvo: "Dinamico", funcao: "proxima")]))),
+        (nome: "Lista", pai: Some(1), posicao: (-56.0, -230.0, 0.0), tipo: Lista(opcoes: ["Do projeto", "Negrito", "Itálico", "Cantarell", "Da engine"], tamanho: (300.0, 52.0), ancora: AltoDireita), logica: Some((eventos: [(evento: "ao_mudar", alvo: "Dinamico", funcao: "escolher")]))),
+        (nome: "Marcacao", pai: Some(1), posicao: (-56.0, -310.0, 0.0), tipo: Marcacao(texto: "Opção em Cantarell", tipografia: "fontes/Cantarell-VF.otf", tamanho: (300.0, 44.0), ancora: AltoDireita, marcada: true), logica: Some((eventos: []))),
+        (nome: "Herdado", pai: Some(1), posicao: (-56.0, -380.0, 0.0), tipo: Botao(texto: "Botão herdado: ação", tamanho: (300.0, 56.0), ancora: AltoDireita), logica: Some((eventos: []))),
+        (nome: "Dica", pai: Some(1), posicao: (56.0, -670.0, 0.0), tipo: Texto(texto: "Play: teclas 1 a 4, o botão ou a lista trocam a fonte verde.", tamanho: 18.0, cor: (150, 155, 175), ancora: AltoEsquerda)),
+    ],
+)

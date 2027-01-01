@@ -545,7 +545,9 @@ pub fn formato(nome: &str) -> Result<Value, String> {
                 partir da âncora (y para cima) e z é a ordem; o Grupo arruma os filhos sozinho, \
                 pela ordem de z. Um elemento com opcao mostra e muda uma opção do jogador. Sprite e \
                 Mapa de blocos ficam no plano XY. Terreno, Vegetacao e MapaDeBlocos com arquivo \
-                vazio criam um arquivo novo; pinte com editar_terreno, editar_vegetacao e \
+                vazio criam um arquivo novo. Texto, Botao, Marcacao e Lista aceitam tipografia (arquivo \
+                .ttf/.otf de fontes/, \"embutida\" para a Noto Sans; sem ela, herda o \
+                tipografia_padrao do projeto). Pinte com editar_terreno, editar_vegetacao e \
                 editar_mapa. Trecho carrega outra cena quando o alvo chega a raio metros.",
             "campos": {
                 "especies": nomes::<Tipo>(),

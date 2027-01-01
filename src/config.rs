@@ -65,6 +65,10 @@ pub struct ConfigDoProjeto {
     /// O colisor que cada modelo ganha ao ir para a cena (escolhido ao importar).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colisores_de_modelos: BTreeMap<String, GerarColisor>,
+    /// Fonte padrão da interface do jogo, em `fontes/`; vazia é a Noto Sans da
+    /// engine. Não muda a do editor.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tipografia_padrao: String,
     /// Brilho em volta do que é muito claro (bloom), de 0 (desligado) a 1.
     #[serde(skip_serializing_if = "sem_brilho")]
     pub brilho_ao_redor: f32,
@@ -167,6 +171,7 @@ impl Default for ConfigDoProjeto {
             tela_cheia: false,
             acoes: acoes_iniciais(),
             zona_morta: ZONA_MORTA,
+            tipografia_padrao: String::new(),
             brilho_ao_redor: 0.0,
             comprimir_texturas: false,
             envio_por_quadro_mb: 0,

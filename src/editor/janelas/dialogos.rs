@@ -252,7 +252,8 @@ pub(super) fn importar(
                                 egui::RichText::new(
                                     "Aceita cena, material, prefab ou idioma (.ron), script (.rhai), \
                                      shader (.wgsl), áudio (.ogg, .wav, .mp3, .flac), imagem (.png, \
-                                     .jpg, .webp, .bmp, .tga, .hdr) ou modelo (.glb, .gltf, .obj).",
+                                     .jpg, .webp, .bmp, .tga, .hdr), fonte (.ttf, .otf) ou modelo (.glb, \
+                                     .gltf, .obj).",
                                 )
                                 .size(12.0)
                                 .color(tema::paleta().fraco),
@@ -262,7 +263,8 @@ pub(super) fn importar(
                         ui.add_space(8.0);
                         let aceitos = Alvo::Arquivo(&[
                             "ron", "rhai", "wgsl", "ogg", "oga", "wav", "mp3", "flac", "png",
-                            "jpg", "jpeg", "webp", "bmp", "tga", "hdr", "glb", "gltf", "obj",
+                            "jpg", "jpeg", "webp", "bmp", "tga", "hdr", "glb", "gltf", "obj", "ttf",
+                            "otf",
                         ]);
                         let res =
                             campo_de_texto(ui, caminho, "/caminho/do/arquivo", Some(aceitos));

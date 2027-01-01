@@ -569,3 +569,24 @@ fn nenhuma_cena_do_repositorio_abre_como_modificada() {
     println!("{conferidas} cenas conferidas");
     assert!(conferidas > 10);
 }
+
+#[test]
+fn cenas_antigas_herdam_a_fonte_e_a_escolhida_vai_e_volta() {
+    let antiga = r#"(objetos: [
+        (nome: "C", tipo: Camera),
+        (nome: "T", tipo: Texto(texto: "Oi", tamanho: 20.0, cor: (1, 2, 3))),
+        (nome: "B", tipo: Botao(texto: "Ir", tamanho: (10.0, 10.0))),
+    ])"#;
+    let mut cena = super::formato::interpretar(antiga).unwrap();
+    let texto = super::formato::texto(&cena).unwrap();
+    assert!(!texto.contains("tipografia"), "{texto}");
+
+    let Tipo::Texto { tipografia, .. } = &mut cena.objetos[1].tipo else {
+        panic!("é um texto");
+    };
+    assert!(tipografia.is_empty());
+    *tipografia = "fontes/x.otf".into();
+    let texto = super::formato::texto(&cena).unwrap();
+    assert!(texto.contains("tipografia: \"fontes/x.otf\""), "{texto}");
+    assert_eq!(super::formato::interpretar(&texto).unwrap(), cena);
+}

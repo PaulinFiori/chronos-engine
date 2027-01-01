@@ -260,6 +260,9 @@ pub enum Tipo {
     /// Um texto na interface.
     Texto {
         texto: String,
+        /// Arquivo de fonte em `assets/`; vazio herda a do projeto.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tipografia: String,
         tamanho: f32,
         cor: (u8, u8, u8),
         #[serde(default = "inteiro")]
@@ -270,6 +273,9 @@ pub enum Tipo {
     /// Um botão clicável. O clique emite `ao_clicar`.
     Botao {
         texto: String,
+        /// Arquivo de fonte em `assets/`; vazio herda a do projeto.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tipografia: String,
         tamanho: (f32, f32),
         #[serde(default)]
         ancora: Ancora,
@@ -303,6 +309,9 @@ pub enum Tipo {
     /// Uma caixa de marcar. Mudar emite `ao_mudar`.
     Marcacao {
         texto: String,
+        /// Arquivo de fonte em `assets/`; vazio herda a do projeto.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tipografia: String,
         tamanho: (f32, f32),
         #[serde(default)]
         ancora: Ancora,
@@ -318,6 +327,9 @@ pub enum Tipo {
     /// Uma lista de opções. Mudar emite `ao_mudar`.
     Lista {
         opcoes: Vec<String>,
+        /// Arquivo de fonte em `assets/`; vazio herda a do projeto.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tipografia: String,
         tamanho: (f32, f32),
         #[serde(default)]
         ancora: Ancora,

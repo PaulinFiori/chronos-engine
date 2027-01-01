@@ -648,6 +648,7 @@ fn conferir_config(projeto: &Projeto, c: &ConfigDoProjeto) -> Result<(), String>
         existente(projeto, script, Item::Script)?;
     }
     imagem_de_fundo(projeto, &c.carregamento.imagem)?;
+    crate::fontes::conferir_referencia(&projeto.raiz, &c.tipografia_padrao)?;
     imagem_de_fundo(projeto, &c.icone)?;
     if !(320..=7680).contains(&c.largura) || !(240..=4320).contains(&c.altura) {
         return Err("a janela vai de 320x240 a 7680x4320".into());

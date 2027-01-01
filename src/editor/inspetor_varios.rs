@@ -215,6 +215,16 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
             *alvo = *depois;
         }
     }
+    // A fonte vale para todos os que mostram texto, mesmo diferentes no resto.
+    let (mut velho, mut novo) = (antes.clone(), depois.clone());
+    if let (Some(a), Some(d)) = (tipografia_de(&mut velho), tipografia_de(&mut novo))
+        && a != d
+    {
+        if let Some(tipografia) = tipografia_de(alvo) {
+            tipografia.clone_from(d);
+        }
+        return;
+    }
     match (antes, depois, alvo) {
         (Plano { tamanho: a, cor: b }, Plano { tamanho: c, cor: d }, Plano { tamanho, cor }) => {
             copiar(a, c, tamanho);
@@ -460,6 +470,7 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
         (
             Texto {
                 texto: a,
+                tipografia: _,
                 tamanho: b,
                 cor: c,
                 opacidade: d,
@@ -467,6 +478,7 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
             },
             Texto {
                 texto: f,
+                tipografia: _,
                 tamanho: g,
                 cor: h,
                 opacidade: i,
@@ -474,6 +486,7 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
             },
             Texto {
                 texto,
+                tipografia: _,
                 tamanho,
                 cor,
                 opacidade,
@@ -494,6 +507,17 @@ fn mesclar(antes: &Tipo, depois: &Tipo, alvo: &mut Tipo) {
                 *alvo = d.clone();
             }
         }
+    }
+}
+
+/// O arquivo de fonte de quem mostra texto.
+fn tipografia_de(tipo: &mut Tipo) -> Option<&mut String> {
+    match tipo {
+        Tipo::Texto { tipografia, .. }
+        | Tipo::Botao { tipografia, .. }
+        | Tipo::Marcacao { tipografia, .. }
+        | Tipo::Lista { tipografia, .. } => Some(tipografia),
+        _ => None,
     }
 }
 
@@ -932,5 +956,42 @@ mod testes {
             &caixa(1.0, 1.0, (2, 2, 2))
         ));
         assert!(!mesma_forma(&antes, &depois));
+    }
+
+    #[test]
+    fn a_fonte_passa_para_todos_os_que_mostram_texto() {
+        let texto = |t: &str, fonte: &str| Tipo::Texto {
+            texto: t.into(),
+            tipografia: fonte.into(),
+            tamanho: 20.0,
+            cor: (1, 1, 1),
+            opacidade: 1.0,
+            ancora: default(),
+        };
+        let botao = |fonte: &str| Tipo::Botao {
+            texto: "Ir".into(),
+            tipografia: fonte.into(),
+            tamanho: (10.0, 10.0),
+            ancora: default(),
+            ativo: true,
+            opcao: None,
+            aparencia: default(),
+        };
+        let (antes, depois) = (texto("a", ""), texto("a", "fontes/x.ttf"));
+        let mut outro = botao("fontes/y.ttf");
+        mesclar(&antes, &depois, &mut outro);
+        assert_eq!(outro, botao("fontes/x.ttf"));
+        let mut outro = texto("b", "");
+        mesclar(&antes, &depois, &mut outro);
+        assert_eq!(outro, texto("b", "fontes/x.ttf"));
+        // Mudar a fonte é uma alteração a salvar e a desfazer.
+        let cena = |t: Tipo| {
+            let texto = format!(
+                "(objetos: [(nome: \"T\", tipo: {})])",
+                ron::to_string(&t).unwrap()
+            );
+            super::super::recarregar::retrato(&crate::cena::interpretar(&texto).unwrap())
+        };
+        assert!(cena(depois).difere_de(Some(&cena(antes).cena())));
     }
 }

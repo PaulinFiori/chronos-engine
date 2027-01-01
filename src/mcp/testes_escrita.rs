@@ -1851,3 +1851,68 @@ fn mcp_aceita_material_em_modelo_e_configura_limite_de_operacoes() {
         json!({ "limite_de_operacoes": 9_999_999 }),
     );
 }
+
+#[test]
+fn a_fonte_se_escolhe_le_confere_e_desfaz_por_aqui() {
+    let mut t = editando();
+    std::fs::create_dir_all(t.pasta.assets().join("fontes")).unwrap();
+    std::fs::write(
+        t.pasta.assets().join("fontes/a.ttf"),
+        crate::fontes::BYTES_EMBUTIDA,
+    )
+    .unwrap();
+    gravar(&t, "fontes/ruim.ttf", "isto nao e fonte");
+    let canvas = t.dados("criar_objeto", json!({ "tipo": "Canvas" }))["id"].clone();
+    let texto = |fonte: &str| {
+        json!({ "Texto": { "texto": "Ação", "tamanho": 20.0, "cor": [0, 0, 0],
+                           "tipografia": fonte } })
+    };
+    for ruim in ["fontes/falta.ttf", "fontes/ruim.ttf", "../a.ttf"] {
+        let erro = t.recusa(
+            "criar_objeto",
+            json!({ "tipo": texto(ruim), "pai": canvas.clone() }),
+        );
+        assert!(erro.contains("fonte"), "{erro}");
+    }
+    let id = t.dados(
+        "criar_objeto",
+        json!({ "tipo": texto("fontes/a.ttf"), "pai": canvas }),
+    )["id"]
+        .clone();
+    let numero = id.as_u64().unwrap();
+    assert_eq!(
+        objeto(&mut t, numero)["tipo"]["Texto"]["tipografia"],
+        "fontes/a.ttf"
+    );
+
+    t.dados(
+        "mudar_objeto",
+        json!({ "id": id, "tipo": texto("embutida") }),
+    );
+    assert_eq!(
+        objeto(&mut t, numero)["tipo"]["Texto"]["tipografia"],
+        "embutida"
+    );
+    desfazer(&mut t);
+    assert_eq!(
+        objeto(&mut t, numero)["tipo"]["Texto"]["tipografia"],
+        "fontes/a.ttf"
+    );
+    refazer(&mut t);
+    assert_eq!(
+        objeto(&mut t, numero)["tipo"]["Texto"]["tipografia"],
+        "embutida"
+    );
+
+    t.recusa(
+        "configurar_projeto",
+        json!({ "tipografia_padrao": "fontes/ruim.ttf" }),
+    );
+    t.dados(
+        "configurar_projeto",
+        json!({ "tipografia_padrao": "fontes/a.ttf" }),
+    );
+    assert!(ler(&t, "projeto.ron").contains("tipografia_padrao: \"fontes/a.ttf\""));
+    desfazer(&mut t);
+    assert!(!ler(&t, "projeto.ron").contains("tipografia_padrao"));
+}

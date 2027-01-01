@@ -1808,6 +1808,17 @@ fn semear(tipo: &Tipo, opcoes: Option<&Opcoes>, estado: &mut DoObjeto) {
             .or_insert(Dynamic::from_float(f64::from(opacidade)));
         return;
     }
+    if let Tipo::Texto { tipografia, .. }
+    | Tipo::Botao { tipografia, .. }
+    | Tipo::Marcacao { tipografia, .. }
+    | Tipo::Lista { tipografia, .. } = tipo
+    {
+        // Para o script ler a fonte do elemento; vazia é a herdada.
+        estado
+            .variaveis
+            .entry("tipografia".into())
+            .or_insert(tipografia.clone().into());
+    }
     if !tipo.e_clicavel() {
         return;
     }

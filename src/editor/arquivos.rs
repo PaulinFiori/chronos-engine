@@ -1424,6 +1424,26 @@ pub fn inspecionar(
         Some(Item::Imagem) => {
             ui.weak("Imagem: escolha-a numa Imagem da interface, no Inspetor.");
         }
+        Some(Item::Fonte) => match crate::fontes::info(&caminho) {
+            Ok(info) => {
+                ui.weak(format!(
+                    "Fonte {} · {} · peso {}",
+                    info.familia, info.variante, info.peso
+                ));
+                for tamanho in [14.0, 20.0, 32.0] {
+                    ui.add_space(4.0);
+                    super::tipografia::previa(ui, projeto, &projeto.relativo(&caminho), tamanho);
+                }
+                ui.add_space(6.0);
+                ui.weak(
+                    "Escolha-a num Texto, Botão, Lista ou Caixa de marcar, ou como padrão \
+                     em Configurações do projeto.",
+                );
+            }
+            Err(erro) => {
+                ui.colored_label(tema::paleta().erro, format!("Fonte inválida: {erro}"));
+            }
+        },
         Some(Item::Pasta) => {
             ui.weak("Pasta");
         }

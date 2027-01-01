@@ -21,7 +21,7 @@ fn e_importavel(caminho: &Path) -> bool {
     extensao.is_some_and(|e| !e.eq_ignore_ascii_case("ron"))
         && matches!(
             Item::de(caminho),
-            Some(Item::Imagem | Item::Audio | Item::Modelo)
+            Some(Item::Imagem | Item::Audio | Item::Modelo | Item::Fonte)
         )
 }
 

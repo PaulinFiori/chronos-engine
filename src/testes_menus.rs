@@ -276,3 +276,32 @@ fn o_script_ajusta_o_visual_so_durante_o_play() {
         [Ajuste::Neblina(2.0, 8.0), Ajuste::Exposicao(1.5)]
     );
 }
+
+#[test]
+fn o_script_le_e_troca_a_fonte_sem_sujar_a_cena() {
+    let mut app = app("fonte");
+    let tipo = Tipo::Texto {
+        texto: "Ação".into(),
+        tipografia: "fontes/a.ttf".into(),
+        tamanho: 20.0,
+        cor: (1, 1, 1),
+        opacidade: 1.0,
+        ancora: Default::default(),
+    };
+    let e = objeto(&mut app, 0, "T", tipo.clone(), Logica::default());
+    script(
+        &mut app,
+        e,
+        "f.rhai",
+        "fn ao_iniciar(obj) { obj.lida = obj.tipografia; obj.tipografia = \"fontes/b.ttf\"; obj }",
+    );
+    jogar(&mut app, 3);
+    let variaveis = &app.world().resource::<Mundo>().estados[&e].variaveis;
+    assert_eq!(variaveis["lida"].to_string(), "fontes/a.ttf");
+    assert_eq!(variaveis["tipografia"].to_string(), "fontes/b.ttf");
+    // O componente da cena não muda: o Parar não deixa nada a salvar.
+    app.world_mut().resource_mut::<Jogo>().encerrar();
+    app.update();
+    assert_eq!(app.world().get::<Tipo>(e), Some(&tipo));
+    sem_erros(&app);
+}

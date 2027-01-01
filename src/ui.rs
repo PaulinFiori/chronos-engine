@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 
 use bevy::{
     prelude::*,
-    text::{FontSize, FontSource},
+    text::FontSize,
     ui::{UiGlobalTransform, UiSystems},
 };
 use serde::{Deserialize, Serialize};
@@ -27,11 +27,14 @@ use serde::{Deserialize, Serialize};
 use crate::editor::selecao::Selecionado;
 use crate::{
     cena::{NaCena, Tipo},
+    config::ConfigDoProjeto,
     fisica::Mundo,
+    fontes::{FontesDoJogo, FontesPlugin, fonte_do_texto},
     jogo::Jogo,
     logica::Logica,
     opcoes::Opcoes,
     parentesco::Pai,
+    projeto::Projeto,
 };
 use elementos::{Alinhamento, Aparencia, Direcao, Opcao};
 use interacao::Menus;
@@ -101,6 +104,9 @@ struct Elemento<'a> {
     revelado: bool,
 }
 
+/// Da referência de um elemento às fontes a tentar, em ordem.
+type Fontes<'a> = &'a dyn Fn(&str) -> Vec<Handle<Font>>;
+
 /// O que só quem desenha sabe: o foco, o mouse, as opções e as traduções.
 #[derive(Default)]
 struct Contexto<'a> {
@@ -108,6 +114,28 @@ struct Contexto<'a> {
     /// `None` fora do Play: os controles mostram o que está na cena.
     opcoes: Option<&'a Opcoes>,
     traducoes: Option<&'a crate::idioma::Traducoes>,
+    fontes: Option<Fontes<'a>>,
+}
+
+impl Contexto<'_> {
+    /// A do elemento, ou a que o script pôs em `tipografia`.
+    fn tipografia(&self, elemento: &Elemento) -> Vec<Handle<Font>> {
+        let propria = match elemento.tipo {
+            Tipo::Texto { tipografia, .. }
+            | Tipo::Botao { tipografia, .. }
+            | Tipo::Marcacao { tipografia, .. }
+            | Tipo::Lista { tipografia, .. } => tipografia,
+            _ => return Vec::new(),
+        };
+        let Some(fontes) = self.fontes else {
+            return Vec::new();
+        };
+        let do_script = elemento
+            .variaveis
+            .and_then(|v| v.get("tipografia"))
+            .map(|v| v.to_string());
+        fontes(do_script.as_deref().unwrap_or(propria))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +156,7 @@ enum Conteudo {
     },
     Texto {
         texto: String,
+        tipografia: Vec<Handle<Font>>,
         tamanho: f32,
         cor: [u8; 4],
     },
@@ -139,7 +168,9 @@ enum Conteudo {
         contorno: Option<[u8; 4]>,
         destaque: [u8; 4],
         cor_do_texto: [u8; 4],
+        /// Tamanho das letras.
         fonte: f32,
+        tipografia: Vec<Handle<Font>>,
         peca: Peca,
     },
     Grupo {
@@ -461,6 +492,7 @@ fn controle_de(
         destaque: com_opacidade(aparencia.destaque, opacidade),
         cor_do_texto: com_opacidade(cor_do_texto, opacidade),
         fonte: (aparencia.fonte * fator).max(1.0),
+        tipografia: contexto.tipografia(elemento),
         peca: peca(&estado, texto),
     }
 }
@@ -503,6 +535,7 @@ fn conteudo_de(
             ..
         } => Conteudo::Texto {
             texto: traduzir(texto_do_script().unwrap_or_else(|| texto.clone())),
+            tipografia: contexto.tipografia(elemento),
             tamanho: (tamanho * fator).max(1.0),
             cor: com_opacidade(cor_do_script.unwrap_or(*cor), *opacidade),
         },
@@ -680,15 +713,6 @@ fn calcular(elementos: &[Elemento], vista: Vec2, contexto: &Contexto) -> Vec<(En
     raizes
 }
 
-/// A mesma fonte do editor, com os acentos, também no build.
-#[derive(Resource)]
-pub struct FonteDaInterface(pub Handle<Font>);
-
-fn carregar_fonte(mut commands: Commands, mut fontes: ResMut<Assets<Font>>) {
-    let bytes = include_bytes!("../fontes/NotoSans-Regular.ttf").to_vec();
-    commands.insert_resource(FonteDaInterface(fontes.add(Font::from_bytes(bytes))));
-}
-
 /// O retângulo de um elemento na vista, para o editor selecionar e arrastar e
 /// para o mouse do jogo.
 #[derive(Debug, Clone, Copy)]
@@ -834,7 +858,7 @@ fn cor([r, g, b, a]: [u8; 4]) -> Color {
 
 struct Montador<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
-    fonte: &'a Handle<Font>,
+    reserva: &'a Handle<Font>,
     servidor: &'a AssetServer,
     nos: Vec<No>,
     /// Os nós do desenho anterior, na ordem em que foram criados.
@@ -857,11 +881,18 @@ impl Montador<'_, '_, '_> {
         self.commands.entity(no)
     }
 
-    fn texto(&mut self, texto: &str, tamanho: f32, tinta: [u8; 4]) -> Entity {
+    fn texto(
+        &mut self,
+        texto: &str,
+        tipografia: &[Handle<Font>],
+        tamanho: f32,
+        tinta: [u8; 4],
+    ) -> Entity {
+        let font = fonte_do_texto(tipografia, self.reserva);
         self.novo((
             Text::new(texto.to_string()),
             TextFont {
-                font: FontSource::Handle(self.fonte.clone()),
+                font,
                 font_size: FontSize::Px(tamanho),
                 ..default()
             },
@@ -929,9 +960,10 @@ impl Montador<'_, '_, '_> {
             }
             Conteudo::Texto {
                 texto,
+                tipografia,
                 tamanho,
                 cor,
-            } => self.texto(texto, *tamanho, *cor),
+            } => self.texto(texto, tipografia, *tamanho, *cor),
             Conteudo::Controle { .. } => self.controle(desenho),
             Conteudo::Grupo {
                 direcao,
@@ -1010,6 +1042,7 @@ impl Montador<'_, '_, '_> {
             destaque,
             cor_do_texto,
             fonte,
+            tipografia,
             peca,
         } = &desenho.conteudo
         else {
@@ -1061,11 +1094,11 @@ impl Montador<'_, '_, '_> {
             )
         };
         let filhos = match peca {
-            Peca::Botao { texto } => vec![self.texto(texto, *fonte, *cor_do_texto)],
+            Peca::Botao { texto } => vec![self.texto(texto, tipografia, *fonte, *cor_do_texto)],
             Peca::Lista { texto } => vec![
-                self.texto("<", *fonte, *cor_do_texto),
+                self.texto("<", tipografia, *fonte, *cor_do_texto),
                 {
-                    let meio = self.texto(texto, *fonte, *cor_do_texto);
+                    let meio = self.texto(texto, tipografia, *fonte, *cor_do_texto);
                     let caixa = Node {
                         flex_grow: 1.0,
                         justify_content: JustifyContent::Center,
@@ -1073,7 +1106,7 @@ impl Montador<'_, '_, '_> {
                     };
                     self.novo(caixa).add_child(meio).id()
                 },
-                self.texto(">", *fonte, *cor_do_texto),
+                self.texto(">", tipografia, *fonte, *cor_do_texto),
             ],
             Peca::Barra { fracao } => {
                 let grossura = tamanho.y * 0.34;
@@ -1116,7 +1149,7 @@ impl Montador<'_, '_, '_> {
                 );
                 let marca = self.novo(marca).id();
                 self.commands.entity(quadrado).add_child(marca);
-                let rotulo = self.texto(texto, *fonte, *cor_do_texto);
+                let rotulo = self.texto(texto, tipografia, *fonte, *cor_do_texto);
                 let mut margem = Node {
                     margin: UiRect::left(Val::Px(lado * 0.35)),
                     flex_grow: 1.0,
@@ -1180,13 +1213,13 @@ fn criar_nos(
     camera: Entity,
     dono: Entity,
     desenho: &Desenho,
-    fonte: &Handle<Font>,
+    reserva: &Handle<Font>,
     servidor: &AssetServer,
     reuso: Vec<Entity>,
 ) -> (Entity, Vec<No>, Vec<Entity>) {
     let mut montador = Montador {
         commands,
-        fonte,
+        reserva,
         servidor,
         nos: Vec::new(),
         reuso: reuso.into(),
@@ -1257,7 +1290,10 @@ fn sincronizar(
     cameras: Query<&Camera>,
     jogo: Res<Jogo>,
     mundo: Res<Mundo>,
-    fonte: Res<FonteDaInterface>,
+    mut cache: ResMut<FontesDoJogo>,
+    mut arquivos_de_fonte: ResMut<Assets<Font>>,
+    projeto: Option<Res<Projeto>>,
+    config: Option<Res<ConfigDoProjeto>>,
     servidor: Res<AssetServer>,
     menus: Res<Menus>,
     opcoes: Res<Opcoes>,
@@ -1283,7 +1319,23 @@ fn sincronizar(
     };
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     let revelados = std::collections::HashSet::<u32>::new();
+    let raiz = projeto.as_deref().map(|p| p.raiz.as_path());
+    let padrao = config
+        .as_deref()
+        .map_or("", |c| c.tipografia_padrao.as_str());
+    let carga = std::cell::RefCell::new((&mut *cache, &mut *arquivos_de_fonte));
+    let fontes = |referencia: &str| {
+        let (cache, arquivos) = &mut *carga.borrow_mut();
+        cache.cadeia(
+            raiz.unwrap_or(std::path::Path::new("assets")),
+            referencia,
+            padrao,
+            arquivos,
+        )
+    };
+    let reserva = fontes(crate::fontes::EMBUTIDA).remove(0);
     let contexto = Contexto {
+        fontes: Some(&fontes),
         menus: rodando.then_some(&*menus),
         opcoes: rodando.then_some(&*opcoes),
         traducoes: traducoes.as_deref(),
@@ -1331,7 +1383,7 @@ fn sincronizar(
                     camera,
                     dono,
                     &desenho,
-                    &fonte.0,
+                    &reserva,
                     &servidor,
                     reuso.unwrap_or_default(),
                 );
@@ -1379,9 +1431,17 @@ impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Desenhados>()
             .init_resource::<Opcoes>()
-            .add_plugins((interacao::InteracaoPlugin, carregamento::CarregamentoPlugin))
-            .add_systems(Startup, carregar_fonte)
-            .add_systems(PostUpdate, sincronizar.before(UiSystems::Prepare));
+            .add_plugins((
+                interacao::InteracaoPlugin,
+                carregamento::CarregamentoPlugin,
+                FontesPlugin,
+            ))
+            .add_systems(
+                PostUpdate,
+                sincronizar
+                    .before(UiSystems::Prepare)
+                    .before(bevy::text::load_font_assets_into_font_collection),
+            );
     }
 }
 
@@ -1482,6 +1542,7 @@ mod testes {
         let barra = imagem(Ancora::Centro);
         let texto = Tipo::Texto {
             texto: "Vida".into(),
+            tipografia: String::new(),
             tamanho: 20.0,
             cor: (255, 255, 255),
             opacidade: 1.0,
@@ -1513,6 +1574,58 @@ mod testes {
         raiz.variaveis = Some(&escondido);
         let todos = [raiz, elemento(1, Some(0), &barra)];
         assert!(calcular(&todos, Vec2::new(1000.0, 500.0), &Contexto::default()).is_empty());
+    }
+
+    #[test]
+    fn a_fonte_segue_o_elemento_o_script_e_a_recarga() {
+        let mut assets = Assets::<Font>::default();
+        let [propria, script, relida] =
+            [0; 3].map(|_| assets.add(Font::from_bytes(crate::fontes::BYTES_EMBUTIDA.to_vec())));
+        let canvas = canvas();
+        let texto = Tipo::Texto {
+            texto: "Vida".into(),
+            tipografia: "fontes/a.ttf".into(),
+            tamanho: 20.0,
+            cor: (255, 255, 255),
+            opacidade: 1.0,
+            ancora: Ancora::Alto,
+        };
+        let desenhar = |variaveis: Option<&rhai::Map>, a: &Handle<Font>| {
+            let fontes = |referencia: &str| {
+                vec![if referencia == "fontes/a.ttf" {
+                    a.clone()
+                } else {
+                    script.clone()
+                }]
+            };
+            let contexto = Contexto {
+                fontes: Some(&fontes),
+                ..default()
+            };
+            let mut t = elemento(1, Some(0), &texto);
+            t.variaveis = variaveis;
+            calcular(
+                &[elemento(0, None, &canvas), t],
+                Vec2::new(1000.0, 500.0),
+                &contexto,
+            )
+        };
+        let fonte_de = |saida: &[(Entity, Desenho)]| match &saida[0].1.conteudo {
+            Conteudo::Texto { tipografia, .. } => tipografia.clone(),
+            _ => panic!("é um texto"),
+        };
+        let normal = desenhar(None, &propria);
+        assert_eq!(fonte_de(&normal), std::slice::from_ref(&propria));
+        let mut v = rhai::Map::new();
+        v.insert("tipografia".into(), "fontes/b.ttf".into());
+        assert_eq!(
+            fonte_de(&desenhar(Some(&v), &propria)),
+            std::slice::from_ref(&script)
+        );
+        // Um handle novo (arquivo relido) muda o desenho e refaz o texto.
+        let depois = desenhar(None, &relida);
+        assert_ne!(normal, depois);
+        assert!(mesma_forma(&normal[0].1, &depois[0].1));
     }
 
     fn grupo() -> Tipo {
