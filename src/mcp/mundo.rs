@@ -619,7 +619,8 @@ fn sons(world: &mut World) -> Value {
         .map(|som| {
             let [esquerda, direita] = som.ouvidos();
             json!({
-                "objeto": world.get::<Name>(som.dono).map(|n| n.to_string()),
+                "objeto": som.dono.and_then(|d| world.get::<Name>(d)).map(|n| n.to_string()),
+                "avulso": som.dono.is_none(),
                 "arquivo": som.arquivo(),
                 "grupo": som.grupo().chave(),
                 "volume": arredondado(som.volume),

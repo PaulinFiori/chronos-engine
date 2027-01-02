@@ -13,7 +13,7 @@ use crate::ui::ponteiro::Ponteiro;
 use crate::{
     acoes::{self, Disparo},
     animacao::{self, Animados, Aviso, Clipes, Tocadores},
-    audio::{self, AjusteDoSom, Mesa},
+    audio::{self, AjusteDoSom, Avulsos, Mesa},
     cena::{self, ArquivoDaCena, Instantaneo, NaCena, PedidoDeCena, Tipo, UsaScripts},
     config::ConfigDoProjeto,
     console::Console,
@@ -982,6 +982,7 @@ pub fn despachar(
     let Extras {
         mut opcoes,
         mut mesa,
+        mut avulsos,
         mut visual,
         config,
         arquivo_da_cena,
@@ -1167,6 +1168,11 @@ pub fn despachar(
                 Pedido::Visual(ajuste) => {
                     if let Some(visual) = &mut visual {
                         visual.ajustes.push(ajuste);
+                    }
+                }
+                Pedido::SomAvulso(som) => {
+                    if let Some(avulsos) = &mut avulsos {
+                        avulsos.pedir(jogo.cenas_trocadas, som);
                     }
                 }
                 Pedido::Mixer(grupo, volume, segundos) => {
@@ -1688,6 +1694,7 @@ pub fn despachar(
 pub(crate) struct Extras<'w, 's> {
     opcoes: Option<ResMut<'w, Opcoes>>,
     mesa: Option<ResMut<'w, Mesa>>,
+    avulsos: Option<ResMut<'w, Avulsos>>,
     visual: Option<ResMut<'w, VisualNoPlay>>,
     trechos: Option<ResMut<'w, Trechos>>,
     config: Option<Res<'w, ConfigDoProjeto>>,

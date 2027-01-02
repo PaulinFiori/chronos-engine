@@ -791,8 +791,18 @@ terminar.
 - Transições usam tempo real (a câmera lenta não as muda) e param com o som na
   pausa. A troca de cena corta tudo, sem saída.
 - Destruído o objeto, o som que repete para; o outro termina onde estava.
-- No Play, a ferramenta MCP `estado` traz `sons`: quem toca, volume, cada ouvido
-  e tom.
+- "Ao iniciar" vale uma vez para cada fonte que aparece no Play: as do começo e
+  as de objetos criados depois (`criar`, Trecho, rede). Na troca de cena, valem
+  as da cena nova.
+- Som avulso (`tocar_audio`): `Pedido::SomAvulso` » recurso `Avulsos` » um `Som`
+  sem `dono`. É 2D, toca uma vez, não dispara `ao_terminar_som` e não se para
+  por script (Parar, troca de cena ou o fim). Na pausa do jogo, só segue com
+  `na_pausa`; com `manter_na_troca`, atravessa a troca de cena. No máximo 64 ao
+  mesmo tempo: os pedidos a mais são ignorados.
+- É local: só soa na máquina que rodou o script. Nada vai pela rede.
+- No Play, a ferramenta MCP `estado` traz `sons`: quem toca (`objeto` é nulo e
+  `avulso` é verdadeiro no som avulso), arquivo, grupo, volume, cada ouvido,
+  tom e se está saindo.
 
 ## Modelos 3D
 
@@ -1332,7 +1342,19 @@ camera_2d(12.0);                                // altura visível ortográfica
 
 ### Som e áudio
 
-Atua na **Fonte de áudio** do objeto (não precisa ter física). O som não é afetado pela escala do tempo.
+Para efeitos avulsos (crítico, passos, cliques de interface) não é preciso objeto nem prefab:
+
+```rhai
+tocar_audio("audios/critico.wav");  // só o arquivo é obrigatório
+tocar_audio("audios/clique.wav", #{ volume: 0.8, tom: 1.05, grupo: "efeitos",
+                                    na_pausa: true, manter_na_troca: false });
+```
+
+Vale em scripts de objeto e globais. `volume` vai de 0 a 2 e `tom` de 0.1 a 4; `grupo` é `"efeitos"` (padrão), `"musica"` ou `"voz"`, e o mixer, as opções do jogador e `volume_do_grupo` se aplicam. O som é 2D, toca uma vez e se descarta ao acabar (no máximo 64 ao mesmo tempo). Na pausa do jogo só toca com `na_pausa: true`; a troca de cena o corta, a não ser com `manter_na_troca: true`. Arquivo ausente ou inválido avisa no Console.
+
+Numa partida em rede ele soa só na máquina que o chamou: toque em `apresentar` (roda em todas) ou avise os outros com `enviar_a_todos` e toque em `ao_receber`.
+
+As demais funções atuam na **Fonte de áudio** do objeto (não precisa ter física). O som não é afetado pela escala do tempo.
 
 - **Atalhos em `obj`**: `obj.tocar_som = true` e `obj.parar_som = true`.
 - **Evento automático**: `fn ao_terminar_som(obj)` roda quando o áudio chega ao fim naturalmente (não roda se parado com `parar_som` nem se estiver em repetição).

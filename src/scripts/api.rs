@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     animacao::Comando,
-    audio::{AjusteDoSom, Grupo},
+    audio::{AjusteDoSom, Grupo, SomAvulso, TOM},
     logica::{Ligacao, Valor},
     navegacao::Destino,
     opcoes::Ajuste,
@@ -552,6 +552,51 @@ pub(super) fn registrar_objetos(motor: &mut Engine, anfitriao: &Arc<RwLock<Anfit
     registrar!("volume_do_grupo", |h, g: &str, v: Dynamic, s: Dynamic| {
         no_mixer(&mut h, g, &v, real(&s) as f32)
     });
+    fn tocar_audio(h: &mut Anfitriao, arquivo: &str, opcoes: &Map) {
+        if arquivo.is_empty() {
+            h.mensagens.push("tocar_audio: falta o arquivo".into());
+            return;
+        }
+        let mut som = SomAvulso::novo(arquivo);
+        for (chave, valor) in opcoes {
+            let numero = valor
+                .as_float()
+                .or_else(|_| valor.as_int().map(|n| n as f64))
+                .ok()
+                .map(|n| n as f32)
+                .filter(|n| n.is_finite());
+            let sim = valor.as_bool().ok();
+            let entendeu = match chave.as_str() {
+                "volume" => numero.map(|n| som.volume = n.clamp(0.0, 2.0)),
+                "tom" => numero.map(|n| som.tom = n.clamp(*TOM.start(), *TOM.end())),
+                "grupo" => valor
+                    .clone()
+                    .into_string()
+                    .ok()
+                    .map(|g| match Grupo::da_chave(&g) {
+                        Some(grupo) => som.grupo = grupo,
+                        None => h.mensagens.push(grupo_desconhecido(&g)),
+                    }),
+                "na_pausa" => sim.map(|v| som.na_pausa = v),
+                "manter_na_troca" => sim.map(|v| som.manter_na_troca = v),
+                _ => None,
+            };
+            if entendeu.is_none() {
+                h.mensagens.push(format!(
+                    "tocar_audio: opção \"{chave}\" desconhecida ou com valor do tipo errado"
+                ));
+            }
+        }
+        h.pedidos.push(Pedido::SomAvulso(som));
+    }
+    registrar!("tocar_audio", |h, arquivo: &str| tocar_audio(
+        &mut h,
+        arquivo,
+        &Map::new()
+    ));
+    registrar!("tocar_audio", |h, arquivo: &str, opcoes: Map| tocar_audio(
+        &mut h, arquivo, &opcoes
+    ));
     fn no_visual(h: &mut Anfitriao, ajuste: Visual) {
         h.pedidos.push(Pedido::Visual(ajuste));
     }

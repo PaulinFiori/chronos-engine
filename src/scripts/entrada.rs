@@ -9,7 +9,7 @@ use rhai::{Array, Dynamic, Engine, Map};
 use crate::{
     acoes::Disparo,
     animacao::Aviso,
-    audio::{AjusteDoSom, Grupo, Rampa},
+    audio::{AjusteDoSom, Grupo, Rampa, SomAvulso},
     entrada::{Acao, BOTOES, CONTROLE, Entradas, JOGADORES, TECLAS},
     logica::Ligacao,
     navegacao::Destino,
@@ -847,6 +847,8 @@ pub enum Pedido {
     Som(Entity, AjusteDoSom),
     /// `tocar_som_em()` e `parar_som_em()`: (objeto, tocar, segundos).
     TocarSom(Entity, bool, f32),
+    /// `tocar_audio()`: um som sem objeto.
+    SomAvulso(SomAvulso),
     /// `volume_do_grupo()`: (grupo, volume, segundos).
     Mixer(Grupo, f32, f32),
     /// `neblina()`, `exposicao()` e os outros ajustes de aparência.

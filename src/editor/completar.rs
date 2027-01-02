@@ -7,7 +7,7 @@ const PALAVRAS: [&str; 14] = [
     "switch", "true", "false",
 ];
 /// Funções da engine e as que ela chama pelo nome.
-pub const DA_ENGINE: [&str; 153] = [
+pub const DA_ENGINE: [&str; 154] = [
     "vento",
     "hora_do_dia",
     "velocidade_do_dia",
@@ -88,6 +88,7 @@ pub const DA_ENGINE: [&str; 153] = [
     "volume",
     "volume_do_som",
     "volume_do_grupo",
+    "tocar_audio",
     "neblina",
     "densidade_da_neblina",
     "cor_da_neblina",

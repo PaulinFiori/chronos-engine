@@ -616,6 +616,12 @@ fn durante_o_play_os_valores_sao_os_de_agora() {
     assert_eq!(um["modo"], "jogando");
     assert_eq!(um["play"]["variaveis"]["vida"], 7);
     assert_eq!(um["play"]["no_chao"], true);
+    t.mundo
+        .spawn(crate::audio::Som::avulso_de_teste("audios/critico.wav"));
+    let som = t.dados("estado", json!({}))["sons"]["tocando"][0].clone();
+    assert_eq!(som["objeto"], Value::Null);
+    assert_eq!(som["avulso"], true);
+    assert_eq!(som["arquivo"], "audios/critico.wav");
     // A cena continua "salva": o que mudou no Play é desfeito ao parar.
     assert_eq!(t.dados("estado", json!({}))["cena_salva"], true);
 }

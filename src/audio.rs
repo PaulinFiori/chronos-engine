@@ -1,13 +1,14 @@
 //! Fonte de áudio e mixer: toca no Play, quando o objeto pede ao iniciar ou
 //! quando um script ou evento manda. Cada som passa por um grupo do mixer e,
-//! se for 3D, soa conforme onde está em relação à câmera.
+//! se for 3D, soa conforme onde está em relação à câmera. O `tocar_audio` dos
+//! scripts toca um som avulso, sem objeto, que se descarta ao acabar.
 
 mod faixa;
 #[cfg(test)]
 mod testes;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
@@ -36,6 +37,10 @@ use faixa::{Controles, Faixa};
 pub const TOM: std::ops::RangeInclusive<f32> = 0.1..=4.0;
 /// Quanto do outro ouvido some com o som totalmente de um lado.
 const SEPARACAO: f32 = 0.9;
+/// Avulsos tocando ao mesmo tempo. Os que passam disso são ignorados: um script
+/// que peça um som a cada quadro, ou uma máquina sem saída de áudio (onde nada
+/// acaba), não acumulam sem fim.
+const MAXIMO_DE_AVULSOS: usize = 64;
 
 /// Um grupo do mixer.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -308,10 +313,50 @@ impl Mesa {
     }
 }
 
-/// Um som tocando, ligado ao objeto da cena que o pediu.
+/// Um som pedido por `tocar_audio`, sem Fonte de áudio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SomAvulso {
+    /// Relativo a `assets/`.
+    pub arquivo: String,
+    pub volume: f32,
+    pub tom: f32,
+    pub grupo: Grupo,
+    /// Continua com o jogo pausado.
+    pub na_pausa: bool,
+    /// Não é cortado pela troca de cena.
+    pub manter_na_troca: bool,
+}
+
+impl SomAvulso {
+    pub fn novo(arquivo: impl Into<String>) -> Self {
+        Self {
+            arquivo: arquivo.into(),
+            volume: 1.0,
+            tom: 1.0,
+            grupo: Grupo::default(),
+            na_pausa: false,
+            manter_na_troca: false,
+        }
+    }
+}
+
+/// Os avulsos esperando tocar, cada um com o número da cena que o pediu.
+#[derive(Resource, Default)]
+pub struct Avulsos(Vec<(u32, SomAvulso)>);
+
+impl Avulsos {
+    pub fn pedir(&mut self, cena: u32, som: SomAvulso) {
+        self.0.push((cena, som));
+    }
+}
+
+/// Um som tocando: o da Fonte de um objeto, ou um avulso.
 #[derive(Component)]
 pub struct Som {
-    pub dono: Entity,
+    /// O objeto que o pediu; os avulsos não têm.
+    pub dono: Option<Entity>,
+    na_pausa: bool,
+    manter_na_troca: bool,
     controles: Arc<Controles>,
     /// A entrada e a saída aos poucos.
     envelope: Rampa,
@@ -326,6 +371,27 @@ pub struct Som {
 }
 
 impl Som {
+    /// Um avulso parado, para quem só precisa lê-lo nos testes.
+    #[cfg(test)]
+    pub(crate) fn avulso_de_teste(arquivo: &str) -> Self {
+        Self {
+            dono: None,
+            na_pausa: false,
+            manter_na_troca: false,
+            controles: Controles::novos([1.0, 1.0], false),
+            envelope: Rampa::em(1.0),
+            saindo: false,
+            ajustes: Audio {
+                arquivo: arquivo.into(),
+                ..default()
+            },
+            posicao: Vec3::ZERO,
+            tem_posicao: false,
+            volume: 1.0,
+            tom: 1.0,
+        }
+    }
+
     pub fn arquivo(&self) -> &str {
         &self.ajustes.arquivo
     }
@@ -346,9 +412,32 @@ impl Som {
 
 #[derive(Default)]
 struct Estado {
-    tocando_o_jogo: bool,
     cenas_trocadas: u32,
     carregados: HashMap<String, Option<AudioSource>>,
+    /// As fontes que já tiveram a vez do "ao iniciar".
+    vistas: HashSet<Entity>,
+}
+
+impl Estado {
+    /// A fonte de um arquivo, lida uma vez por Play. Um problema é avisado só
+    /// na primeira vez.
+    fn fonte(
+        &mut self,
+        projeto: &Projeto,
+        console: &mut Console,
+        arquivo: &str,
+    ) -> Option<AudioSource> {
+        self.carregados
+            .entry(arquivo.to_string())
+            .or_insert_with(|| match carregar(projeto, arquivo) {
+                Ok(fonte) => Some(fonte),
+                Err(erro) => {
+                    console.escrever(format!("Erro no áudio {arquivo}: {erro}"));
+                    None
+                }
+            })
+            .clone()
+    }
 }
 
 pub struct SomPlugin;
@@ -357,6 +446,7 @@ impl Plugin for SomPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<MudouFora>()
             .init_resource::<Mesa>()
+            .init_resource::<Avulsos>()
             .add_audio_source::<Faixa>()
             .add_systems(Update, tocar);
     }
@@ -373,8 +463,34 @@ fn carregar(projeto: &Projeto, arquivo: &str) -> Result<AudioSource, String> {
     catch_unwind(AssertUnwindSafe(|| {
         fonte.decoder();
     }))
-    .map_err(|_| "não é um áudio .ogg válido".to_string())?;
+    .map_err(|_| "não é um áudio válido".to_string())?;
     Ok(fonte)
+}
+
+/// Põe o som para tocar.
+fn soltar(
+    commands: &mut Commands,
+    faixas: &mut Assets<Faixa>,
+    fonte: AudioSource,
+    som: Som,
+    pausado: bool,
+) {
+    commands.spawn((
+        AudioPlayer(faixas.add(Faixa {
+            fonte,
+            controles: som.controles.clone(),
+            espacial: som.tem_posicao,
+        })),
+        PlaybackSettings {
+            // Quem repete é a faixa; quem descarta é o `tocar`.
+            mode: PlaybackMode::Once,
+            volume: Volume::Linear(som.volume),
+            speed: som.tom,
+            paused: pausado,
+            ..default()
+        },
+        som,
+    ));
 }
 
 /// O que se soma ao volume do próprio som.
@@ -396,6 +512,7 @@ struct Mixagem<'w> {
     opcoes: Option<Res<'w, Opcoes>>,
     config: Option<Res<'w, crate::config::ConfigDoProjeto>>,
     mesa: ResMut<'w, Mesa>,
+    avulsos: ResMut<'w, Avulsos>,
 }
 
 type Fontes<'w, 's> = Query<
@@ -456,14 +573,18 @@ fn tocar(
         // Relê os arquivos no próximo Play.
         *estado = Estado::default();
         *volumes.mesa = Mesa::default();
+        volumes.avulsos.0.clear();
         return;
     }
-    // Na cena nova, o que era da antiga cala e o "ao iniciar" vale de novo.
+    // Na cena nova, o que era da antiga cala (menos o avulso que pede para
+    // ficar) e o "ao iniciar" vale de novo.
     if std::mem::replace(&mut estado.cenas_trocadas, jogo.cenas_trocadas) != jogo.cenas_trocadas {
-        for (som, ..) in &sons {
-            commands.entity(som).despawn();
+        for (entidade, som, _) in &sons {
+            if !som.manter_na_troca {
+                commands.entity(entidade).despawn();
+            }
         }
-        estado.tocando_o_jogo = false;
+        estado.vistas.clear();
         return;
     }
 
@@ -492,8 +613,10 @@ fn tocar(
         .de(grupo)
     };
 
-    let inicio = !std::mem::replace(&mut estado.tocando_o_jogo, true);
+    estado.vistas.retain(|e| objetos.contains(*e));
     for (objeto, audio, transform, tipo, logica) in &objetos {
+        // Nova no Play: as do começo e as criadas depois.
+        let nova = estado.vistas.insert(objeto);
         let mut pedido = None;
         let mut transicao = None;
         let (mut volume, mut tom) = (1.0, 1.0);
@@ -507,12 +630,12 @@ fn tocar(
             volume = do_objeto.volume_do_som.valor;
             tom = do_objeto.tom_do_som.valor;
         }
-        let comecar = pedido.unwrap_or(inicio && audio.ao_iniciar);
+        let comecar = pedido.unwrap_or(nova && audio.ao_iniciar);
         // Parar, ou recomeçar do zero.
         if pedido.is_some() {
             let segundos = transicao.unwrap_or(audio.saida);
             for (entidade, mut som, _) in &mut sons {
-                if som.dono != objeto {
+                if som.dono != Some(objeto) {
                     continue;
                 }
                 if segundos > 0.0 {
@@ -529,17 +652,7 @@ fn tocar(
         if !comecar || audio.arquivo.is_empty() {
             continue;
         }
-        let fonte = estado
-            .carregados
-            .entry(audio.arquivo.clone())
-            .or_insert_with(|| match carregar(&projeto, &audio.arquivo) {
-                Ok(fonte) => Some(fonte),
-                Err(erro) => {
-                    console.escrever(format!("Erro no áudio {}: {erro}", audio.arquivo));
-                    None
-                }
-            });
-        let Some(fonte) = fonte.clone() else {
+        let Some(fonte) = estado.fonte(&projeto, &mut console, &audio.arquivo) else {
             continue;
         };
         let mut envelope = Rampa::em(0.0);
@@ -550,40 +663,72 @@ fn tocar(
         } else {
             [1.0, 1.0]
         };
-        let controles = Controles::novos(ouvidos, audio.repetir);
         let volume = audio.volume * volume * envelope.valor * niveis(audio.grupo, &volumes.mesa);
         let tom = (audio.tom * tom).clamp(*TOM.start(), *TOM.end());
-        commands.spawn((
-            AudioPlayer(faixas.add(Faixa {
-                fonte,
-                controles: controles.clone(),
-                espacial: tem_posicao,
-            })),
-            PlaybackSettings {
-                // Quem repete é a faixa; quem descarta é este sistema.
-                mode: PlaybackMode::Once,
-                volume: Volume::Linear(volume),
-                speed: tom,
-                ..default()
-            },
-            Som {
-                dono: objeto,
-                controles,
-                envelope,
-                saindo: false,
-                ajustes: audio.clone(),
-                posicao: transform.translation,
-                tem_posicao,
-                volume,
-                tom,
-            },
-        ));
+        let som = Som {
+            dono: Some(objeto),
+            na_pausa: false,
+            manter_na_troca: false,
+            controles: Controles::novos(ouvidos, audio.repetir),
+            envelope,
+            saindo: false,
+            ajustes: audio.clone(),
+            posicao: transform.translation,
+            tem_posicao,
+            volume,
+            tom,
+        };
+        soltar(&mut commands, &mut faixas, fonte, som, false);
+    }
+
+    let mut avulsos = sons.iter().filter(|(_, s, _)| s.dono.is_none()).count();
+    for (cena, pedido) in std::mem::take(&mut volumes.avulsos.0) {
+        // Pedido antes de uma troca de cena: é cortado como os outros.
+        if cena != jogo.cenas_trocadas && !pedido.manter_na_troca {
+            continue;
+        }
+        if avulsos >= MAXIMO_DE_AVULSOS {
+            continue;
+        }
+        let Some(fonte) = estado.fonte(&projeto, &mut console, &pedido.arquivo) else {
+            continue;
+        };
+        avulsos += 1;
+        let ajustes = Audio {
+            arquivo: pedido.arquivo,
+            volume: pedido.volume,
+            tom: pedido.tom,
+            grupo: pedido.grupo,
+            ao_iniciar: false,
+            ..default()
+        };
+        let parado = jogo.modo == Modo::Pausado || (jogo.pausa_do_jogo && !pedido.na_pausa);
+        let volume = ajustes.volume * niveis(ajustes.grupo, &volumes.mesa);
+        let tom = ajustes.tom.clamp(*TOM.start(), *TOM.end());
+        let som = Som {
+            dono: None,
+            na_pausa: pedido.na_pausa,
+            manter_na_troca: pedido.manter_na_troca,
+            controles: Controles::novos([1.0, 1.0], false),
+            envelope: Rampa::em(1.0),
+            saindo: false,
+            ajustes,
+            posicao: Vec3::ZERO,
+            tem_posicao: false,
+            volume,
+            tom,
+        };
+        soltar(&mut commands, &mut faixas, fonte, som, parado);
     }
 
     for (entidade, mut som, saida) in &mut sons {
         let mut som_parado = jogo.modo == Modo::Pausado;
         let mut do_dono = None;
-        if let Ok((_, audio, transform, tipo, logica)) = objetos.get(som.dono) {
+        if som.dono.is_none() {
+            som_parado |= jogo.pausa_do_jogo && !som.na_pausa;
+        } else if let Some((dono, (_, audio, transform, tipo, logica))) =
+            som.dono.and_then(|d| Some((d, objetos.get(d).ok()?)))
+        {
             som_parado = parado(tipo, logica);
             som.posicao = transform.translation;
             // O arquivo só troca quando o som recomeça.
@@ -592,7 +737,7 @@ fn tocar(
                 arquivo,
                 ..audio.clone()
             };
-            do_dono = mundo.estados.get(&som.dono);
+            do_dono = mundo.estados.get(&dono);
         } else if som.ajustes.repetir {
             // Sem o objeto, o que repete não acabaria nunca.
             commands.entity(entidade).despawn();
@@ -605,8 +750,11 @@ fn tocar(
         if acabou || (som.saindo && som.envelope.chegou()) {
             commands.entity(entidade).despawn();
             // Só o fim natural avisa: `parar_som` passa pela saída.
-            if acabou && !som.saindo && objetos.contains(som.dono) {
-                scripts.pedir(Pedido::SomTerminou(som.dono));
+            if acabou
+                && !som.saindo
+                && let Some(dono) = som.dono.filter(|d| objetos.contains(*d))
+            {
+                scripts.pedir(Pedido::SomTerminou(dono));
             }
             continue;
         }

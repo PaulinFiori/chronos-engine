@@ -16,6 +16,7 @@ fn app() -> App {
         .init_resource::<Console>()
         .init_resource::<Scripts>()
         .init_resource::<Mesa>()
+        .init_resource::<Avulsos>()
         .init_resource::<Opcoes>()
         .init_resource::<Assets<Faixa>>()
         .add_message::<MudouFora>()
@@ -183,6 +184,58 @@ fn o_som_3d_acompanha_o_objeto_e_some_com_ele() {
 }
 
 #[test]
+fn a_fonte_criada_durante_o_play_toca_uma_vez_so() {
+    let mut app = app();
+    let repetindo = Audio {
+        repetir: true,
+        ..Default::default()
+    };
+    fonte(&mut app, repetindo.clone(), Vec3::ZERO);
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 1);
+    // Como um objeto feito com `criar()` no meio do Play.
+    let nova = fonte(&mut app, repetindo.clone(), Vec3::ZERO);
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 2, "a nova não tocou");
+    app.update();
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 2, "alguém tocou de novo");
+    // Parar o som não o faz voltar sozinho.
+    pedir(&mut app, nova, |o| o.som = Some(false));
+    app.update();
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 1);
+    // Na pausa, a fonte nova também toca uma vez só.
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Pausado;
+    fonte(&mut app, repetindo, Vec3::ZERO);
+    app.update();
+    app.update();
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Jogando;
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 2);
+    // Parar e rodar de novo: cada fonte volta a tocar uma vez.
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Editando;
+    app.update();
+    app.world_mut().resource_mut::<Mundo>().estados.clear();
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Jogando;
+    app.update();
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 3);
+    // Na troca de cena, as antigas calam e as da cena nova tocam.
+    let mut consulta = app.world_mut().query_filtered::<Entity, With<Audio>>();
+    let velhas: Vec<Entity> = consulta.iter(app.world()).collect();
+    for velha in velhas {
+        app.world_mut().despawn(velha);
+    }
+    fonte(&mut app, Audio::default(), Vec3::ZERO);
+    app.world_mut().resource_mut::<Jogo>().cenas_trocadas += 1;
+    app.update();
+    app.update();
+    app.update();
+    assert_eq!(tocando(&mut app).len(), 1);
+}
+
+#[test]
 fn a_cena_antiga_abre_e_grava_como_era() {
     let texto = r#"(arquivo: "a.ogg", volume: 0.5, repetir: true, ao_iniciar: false)"#;
     let audio: Audio = ron::from_str(texto).unwrap();
@@ -195,4 +248,192 @@ fn a_cena_antiga_abre_e_grava_como_era() {
     assert!(audio.conferir().is_ok());
     let ruim = Audio { tom: 0.0, ..audio };
     assert!(ruim.conferir().is_err());
+}
+
+/// O Play inteiro: scripts, o passo de 60 Hz e o som.
+fn app_com_scripts(pasta: &str, arquivos: &[(&str, &str)], globais: &[&str]) -> App {
+    let raiz = std::env::temp_dir().join(format!("chronos-audio-{}-{pasta}", std::process::id()));
+    std::fs::create_dir_all(raiz.join("audios")).unwrap();
+    std::fs::copy(
+        format!("{DEMO}/audios/efeito.ogg"),
+        raiz.join("audios/efeito.ogg"),
+    )
+    .unwrap();
+    for (nome, texto) in arquivos {
+        let caminho = raiz.join(nome);
+        std::fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+        std::fs::write(caminho, texto).unwrap();
+    }
+    let config = crate::config::ConfigDoProjeto {
+        scripts_globais: globais.iter().map(|g| g.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        crate::jogo::JogoPlugin,
+        crate::fisica::FisicaPlugin,
+    ))
+    .init_resource::<ButtonInput<KeyCode>>()
+    .add_message::<crate::cena::PedidoDeCena>()
+    .add_message::<MudouFora>()
+    .init_resource::<Assets<Faixa>>()
+    .init_resource::<Mesa>()
+    .init_resource::<Avulsos>()
+    .init_resource::<Opcoes>()
+    .insert_resource(Projeto { raiz })
+    .insert_resource(config)
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 60.0),
+    ))
+    .add_systems(Update, tocar);
+    app.finish();
+    app.cleanup();
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Jogando;
+    app
+}
+
+fn quadros(app: &mut App, quantos: usize) {
+    for _ in 0..quantos {
+        app.update();
+    }
+}
+
+/// (dono, arquivo, volume, tom, grupo)
+fn avulsos(app: &mut App) -> Vec<(Option<Entity>, String, f32, f32, Grupo)> {
+    let mut consulta = app.world_mut().query::<&Som>();
+    consulta
+        .iter(app.world())
+        .map(|s| (s.dono, s.arquivo().to_string(), s.volume, s.tom, s.grupo()))
+        .collect()
+}
+
+fn dizeres(app: &App) -> String {
+    app.world().resource::<Console>().0.join("\n")
+}
+
+#[test]
+fn script_global_toca_avulso_com_as_opcoes_e_o_mixer() {
+    let global = r#"
+        fn ao_iniciar(obj) {
+            tocar_audio("audios/efeito.ogg", #{ volume: 0.8, tom: 1.05, grupo: "voz" });
+        }
+    "#;
+    let mut app = app_com_scripts("global", &[("scripts/g.rhai", global)], &["scripts/g.rhai"]);
+    app.world_mut().resource_mut::<Opcoes>().grupos.voz = 0.5;
+    quadros(&mut app, 4);
+    let sons = avulsos(&mut app);
+    assert_eq!(sons.len(), 1, "{sons:?} {}", dizeres(&app));
+    let (dono, arquivo, volume, tom, grupo) = sons[0].clone();
+    assert!(dono.is_none());
+    assert_eq!(arquivo, "audios/efeito.ogg");
+    assert!((volume - 0.4).abs() < 1e-4, "{volume}");
+    assert!((tom - 1.05).abs() < 1e-4);
+    assert_eq!(grupo, Grupo::Voz);
+    // O volume_do_grupo vale para o que já está tocando.
+    app.world_mut()
+        .resource_mut::<Mesa>()
+        .mudar(Grupo::Voz, 0.0, 0.0);
+    quadros(&mut app, 1);
+    assert_eq!(avulsos(&mut app)[0].2, 0.0);
+    // Parar corta, e o pedido não sobra para o próximo Play.
+    app.world_mut().resource_mut::<Jogo>().modo = Modo::Editando;
+    quadros(&mut app, 2);
+    assert!(avulsos(&mut app).is_empty());
+}
+
+#[test]
+fn arquivo_inexistente_ou_invalido_avisa_uma_vez_e_o_jogo_segue() {
+    let global = r#"
+        fn atualizar(obj, dt) {
+            tocar_audio("audios/nao_existe.wav");
+            tocar_audio("audios/estragado.ogg");
+            tocar_audio("audios/efeito.ogg", #{ volme: 1.0 });
+        }
+    "#;
+    let mut app = app_com_scripts(
+        "ruim",
+        &[
+            ("scripts/g.rhai", global),
+            ("audios/estragado.ogg", "isto não é áudio"),
+        ],
+        &["scripts/g.rhai"],
+    );
+    quadros(&mut app, 6);
+    let texto = dizeres(&app);
+    for arquivo in ["nao_existe.wav", "estragado.ogg"] {
+        let aviso = format!("Erro no áudio audios/{arquivo}");
+        assert_eq!(texto.matches(&aviso).count(), 1, "{texto}");
+    }
+    assert!(texto.contains("volme"), "{texto}");
+    // O que está certo toca, até o teto.
+    assert!(!avulsos(&mut app).is_empty());
+    quadros(&mut app, 100);
+    assert_eq!(avulsos(&mut app).len(), MAXIMO_DE_AVULSOS);
+}
+
+#[test]
+fn a_pausa_do_jogo_so_nao_para_o_avulso_que_pede() {
+    let mut app = app_com_scripts("pausa", &[], &[]);
+    quadros(&mut app, 1);
+    app.world_mut().resource_mut::<Jogo>().pausa_do_jogo = true;
+    let som = |na_pausa| SomAvulso {
+        na_pausa,
+        ..SomAvulso::novo("audios/efeito.ogg")
+    };
+    let mut fila = app.world_mut().resource_mut::<Avulsos>();
+    fila.pedir(0, som(false));
+    fila.pedir(0, som(true));
+    quadros(&mut app, 1);
+    let mut consulta = app.world_mut().query::<(&Som, &PlaybackSettings)>();
+    let mut pausados: Vec<(bool, bool)> = consulta
+        .iter(app.world())
+        .map(|(s, p)| (s.na_pausa, p.paused))
+        .collect();
+    pausados.sort();
+    assert_eq!(pausados, [(false, true), (true, false)]);
+}
+
+#[test]
+fn criar_toca_o_prefab_e_a_troca_de_cena_so_mantem_quem_pede() {
+    let cena = r#"(objetos: [(nome: "Camera", tipo: Camera, posicao: (0.0, 0.0, 0.0),
+        rotacao: (0.0, 0.0, 0.0), escala: (1.0, 1.0, 1.0))])"#;
+    let prefab = r#"(objetos: [(nome: "Som", tipo: Vazio, posicao: (0.0, 0.0, 0.0),
+        rotacao: (0.0, 0.0, 0.0), escala: (1.0, 1.0, 1.0),
+        audio: Some((arquivo: "audios/efeito.ogg", repetir: true)))])"#;
+    let global = r#"
+        fn ao_iniciar(obj) { depois(0.1, "nascer"); depois(0.3, "sair"); }
+        fn nascer(obj) { criar("prefabs/som.ron", 0.0, 0.0, 0.0); }
+        fn sair(obj) {
+            tocar_audio("audios/efeito.ogg", #{ tom: 0.5 });
+            tocar_audio("audios/efeito.ogg", #{ tom: 2.0, manter_na_troca: true });
+            trocar_cena("cenas/fim.ron");
+        }
+    "#;
+    let mut app = app_com_scripts(
+        "troca",
+        &[
+            ("scripts/g.rhai", global),
+            ("prefabs/som.ron", prefab),
+            ("cenas/fim.ron", cena),
+        ],
+        &["scripts/g.rhai"],
+    );
+    quadros(&mut app, 15);
+    let sons = avulsos(&mut app);
+    assert_eq!(sons.len(), 1, "o criado não tocou: {}", dizeres(&app));
+    assert!(sons[0].0.is_some());
+    quadros(&mut app, 30);
+    let sons = avulsos(&mut app);
+    assert_eq!(
+        app.world().resource::<Jogo>().cenas_trocadas,
+        1,
+        "{}",
+        dizeres(&app)
+    );
+    assert_eq!(sons.len(), 1, "{sons:?} {}", dizeres(&app));
+    assert_eq!(sons[0].3, 2.0);
 }
