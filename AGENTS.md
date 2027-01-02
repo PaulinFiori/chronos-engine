@@ -693,6 +693,8 @@ terminar.
   (`Aparencia`). Funcionam no Play e no build: mouse; setas, direcional e
   analógico movem o foco; Tab passa ao próximo; Enter, Espaço e `controle_a`
   apertam. O que o menu usa não chega aos scripts naquele passo.
+- Foco automático (`do_menu` em `ui/interacao.rs`): o menu abre focado e não fica
+  sem foco; o mouse assume ao passar por cima e, ao sair, o foco fica onde estava.
 - `opcao` liga o elemento a uma opção do jogador (`Volume`, `VolumeDoGrupo(grupo)`, `TelaCheia`,
   `Sincronizacao`, `Resolucao`, `Tecla(ação)`, `Salvamento(n)`, que desativa o
   botão sem salvamento). Sem `opcao`, o valor é do próprio elemento.
@@ -1276,7 +1278,16 @@ continuar_jogo();
 alternar_pausa();
 if jogo.pausado { }
 sair_do_jogo();
+focar("Opções");                    // dá o foco a um controle, pelo nome
 ```
+
+Um **menu** (controles dentro de um Grupo de tela inteira, ou todos, com o jogo
+pausado e sem tela) já abre com o foco no de cima: a primeira seta anda e o
+primeiro Enter aperta. Botão solto sobre o jogo não pega o foco sozinho, e Enter
+e Espaço continuam do jogo. `focar(nome)` escolhe outro `Botao`, `Barra`,
+`Marcacao` ou `Lista`, mesmo fora de um menu; vale quando ele estiver visível e
+ativo (espera meio segundo e então avisa no Console). Chame uma vez (ao abrir a
+tela), não a cada quadro.
 
 `ao_clicar`, `ao_mudar`, `ao_pressionar`, `ao_soltar` e `ao_cancelar_arrasto` também aparecem na aba **Eventos**, junto com ações prontas para pausar, continuar, alternar, sair, salvar, carregar, apagar salvamento e restaurar opções.
 

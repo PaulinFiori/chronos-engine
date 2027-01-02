@@ -669,3 +669,133 @@ fn a_ia_arrasta_e_nao_clica_no_que_esta_coberto() {
         Some("Baixo")
     );
 }
+
+const CONTA: &str = r#"
+fn variaveis() { #{ cliques: 0 } }
+fn ao_clicar(obj) { obj.cliques += 1; obj }
+"#;
+
+const PEDE: &str = r#"
+fn atualizar(obj, dt) {
+    focar("C3");
+    obj
+}
+"#;
+
+fn menus(app: &App) -> &interacao::Menus {
+    app.world().resource::<interacao::Menus>()
+}
+
+/// Põe os controles dentro de um Grupo de tela inteira, depois de desenhados.
+fn em_tela(app: &mut App, controles: &[Entity]) {
+    let mundo = app.world_mut();
+    mundo.spawn((
+        NaCena(10),
+        Name::new("Menu"),
+        Transform::default(),
+        Tipo::Grupo {
+            direcao: elementos::Direcao::Coluna,
+            espacamento: 0.0,
+            margem: 0.0,
+            alinhamento: elementos::Alinhamento::Centro,
+            tamanho: (0.0, 0.0),
+            tela_inteira: true,
+            cor: (0, 0, 0),
+            opacidade: 0.0,
+            ancora: Ancora::Centro,
+        },
+        Pai::novo(0),
+    ));
+    for &e in controles {
+        mundo.entity_mut(e).insert(Pai::novo(10));
+    }
+    app.update();
+}
+
+/// Liga um script ao objeto e recomeça o Play.
+fn com_script(app: &mut App, e: Entity, arquivo: &str, fonte: &str) {
+    let raiz = app.world().resource::<Projeto>().raiz.clone();
+    std::fs::write(raiz.join(arquivo), fonte).unwrap();
+    app.world_mut().resource_mut::<Jogo>().encerrar();
+    app.world_mut()
+        .entity_mut(e)
+        .insert(UsaScripts(vec![arquivo.into()]));
+    app.world_mut()
+        .resource_mut::<Jogo>()
+        .iniciar(Instantaneo::default());
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+#[test]
+fn o_menu_ja_nasce_com_o_foco_no_primeiro() {
+    let (mut app, controles @ [um, barra, _]) = app();
+    assert_eq!(menus(&app).foco, None, "botão solto não é menu");
+    em_tela(&mut app, &controles);
+    assert_eq!(menus(&app).foco, Some(um));
+    assert!(menus(&app).mostrar_foco);
+    tecla(&mut app, KeyCode::ArrowDown);
+    assert_eq!(menus(&app).foco, Some(barra), "uma seta já anda");
+}
+
+#[test]
+fn o_primeiro_enter_no_menu_ja_aperta() {
+    let (mut app, controles @ [um, _, _]) = app();
+    com_script(&mut app, um, "conta.rhai", CONTA);
+    em_tela(&mut app, &controles);
+    tecla(&mut app, KeyCode::Enter);
+    for _ in 0..3 {
+        app.update();
+    }
+    let cliques = &app.world().resource::<Mundo>().estados[&um].variaveis["cliques"];
+    assert_eq!(cliques.to_string(), "1");
+}
+
+#[test]
+fn sem_menu_o_enter_e_o_espaco_ficam_com_o_jogo() {
+    let (mut app, _) = app();
+    for codigo in [KeyCode::Space, KeyCode::Enter] {
+        tecla(&mut app, codigo);
+        assert_eq!(menus(&app).foco, None);
+    }
+}
+
+#[test]
+fn o_jogo_pausado_e_um_menu_mesmo_sem_tela() {
+    let (mut app, [um, _, _]) = app();
+    app.world_mut().resource_mut::<Jogo>().pausa_do_jogo = true;
+    app.update();
+    assert_eq!(menus(&app).foco, Some(um));
+}
+
+#[test]
+fn a_tela_que_abre_tira_o_foco_do_botao_solto() {
+    let (mut app, [um, barra, pular]) = app();
+    tecla(&mut app, KeyCode::ArrowDown);
+    assert_eq!(menus(&app).foco, Some(um));
+    em_tela(&mut app, &[barra, pular]);
+    assert_eq!(menus(&app).foco, Some(barra));
+}
+
+#[test]
+fn no_menu_o_mouse_assume_o_foco_e_ao_sair_ele_fica() {
+    let (mut app, controles @ [um, barra, _]) = app();
+    em_tela(&mut app, &controles);
+    mouse(&mut app, VISTA / 2.0, false);
+    assert_eq!(menus(&app).foco, Some(barra));
+    assert!(!menus(&app).mostrar_foco);
+    mouse(&mut app, Vec2::ZERO, false);
+    assert_eq!(menus(&app).foco, Some(barra));
+    assert!(menus(&app).mostrar_foco);
+    tecla(&mut app, KeyCode::ArrowUp);
+    assert_eq!(menus(&app).foco, Some(um));
+}
+
+#[test]
+fn focar_por_script_escolhe_o_controle() {
+    let (mut app, [um, _, pular]) = app();
+    com_script(&mut app, um, "pede.rhai", PEDE);
+    assert_eq!(menus(&app).foco, Some(pular));
+    assert!(menus(&app).mostrar_foco);
+}

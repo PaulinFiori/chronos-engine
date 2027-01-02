@@ -845,6 +845,7 @@ pub(super) fn registrar_jogo(
     pedido!("pausar_jogo", || Pedido::Pausar(Some(true)));
     pedido!("continuar_jogo", || Pedido::Pausar(Some(false)));
     pedido!("alternar_pausa", || Pedido::Pausar(None));
+    pedido!("focar", |nome: &str| Pedido::Focar(nome.into()));
     pedido!("carregar_trecho", |nome: &str| Pedido::Trecho(
         nome.into(),
         true

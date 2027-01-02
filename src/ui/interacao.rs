@@ -14,6 +14,7 @@ use super::{
 use crate::{
     cena::{NaCena, Tipo},
     config::ConfigDoProjeto,
+    console::Console,
     entrada::Entradas,
     fisica::Mundo,
     jogo::{Jogo, Modo},
@@ -27,6 +28,8 @@ use crate::{
 /// Segundos segurando uma direção antes de repetir, e entre as repetições.
 const ESPERA: f32 = 0.45;
 const REPETICAO: f32 = 0.09;
+/// Quadros de tela que um `focar()` espera o controle aparecer.
+const ESPERA_DO_PEDIDO: u32 = 30;
 
 #[derive(Resource, Default)]
 pub struct Menus {
@@ -40,6 +43,10 @@ pub struct Menus {
     pub capturando: Option<Entity>,
     /// O foco veio do teclado ou do controle: aparece o contorno.
     pub mostrar_foco: bool,
+    /// Há um menu aberto: o foco não fica vazio.
+    em_menu: bool,
+    /// O nome pedido por `focar()` e há quantos quadros espera.
+    pedido: Option<(String, u32)>,
     mouse: Option<Vec2>,
     /// As próprias entradas, um quadro de tela por vez.
     entradas: Entradas,
@@ -51,8 +58,18 @@ pub struct Menus {
 }
 
 impl Menus {
+    /// Esquece o que estava em andamento. O `focar()` continua esperando.
     fn soltar_tudo(&mut self) {
-        *self = Self::default();
+        let pedido = self.pedido.take();
+        *self = Self {
+            pedido,
+            ..default()
+        };
+    }
+
+    /// `focar()`: vale assim que o controle estiver na tela e ativo.
+    pub fn focar(&mut self, nome: String) {
+        self.pedido = Some((nome, 0));
     }
 
     /// Desiste do aperto em andamento e avisa quem o recebeu.
@@ -178,6 +195,44 @@ fn primeiro(itens: &[(Entity, Vec2)]) -> Option<Entity> {
         .iter()
         .min_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)))
         .map(|i| i.0)
+}
+
+/// Os controles de um menu: os de dentro de um Grupo de tela inteira. Sem
+/// nenhum, com o jogo pausado, valem todos. Botão solto sobre o jogo não conta,
+/// para Enter e Espaço não serem tirados dele.
+fn do_menu(
+    ativos: &[(Entity, Vec2)],
+    objetos: &Query<Objeto, With<NaCena>>,
+    pausado: bool,
+) -> Vec<(Entity, Vec2)> {
+    let pai_de: HashMap<u32, u32> = objetos
+        .iter()
+        .filter_map(|o| Some((o.3.0, o.5?.numero)))
+        .collect();
+    let telas: Vec<u32> = objetos
+        .iter()
+        .filter(|o| {
+            matches!(
+                o.1,
+                Tipo::Grupo {
+                    tela_inteira: true,
+                    ..
+                }
+            )
+        })
+        .map(|o| o.3.0)
+        .collect();
+    let numero = |e| objetos.get(e).ok().map(|o| o.3.0);
+    let dentro: Vec<(Entity, Vec2)> = ativos
+        .iter()
+        .filter(|a| numero(a.0).is_some_and(|n| telas.iter().any(|&t| descende(&pai_de, n, t))))
+        .copied()
+        .collect();
+    if dentro.is_empty() && pausado {
+        ativos.to_vec()
+    } else {
+        dentro
+    }
 }
 
 /// O valor da barra com o mouse em `x`, já no passo dela.
@@ -344,6 +399,7 @@ fn usar(
     traducoes: Option<Res<crate::idioma::Traducoes>>,
     mut do_jogo: Option<ResMut<Entradas>>,
     mut quadro: Local<u32>,
+    mut console: Option<ResMut<Console>>,
 ) {
     let Aparelhos {
         teclado,
@@ -358,6 +414,7 @@ fn usar(
     if !jogo.rodando() {
         menus.soltar_tudo();
         *ponteiro = Ponteiro::default();
+        menus.pedido = None;
         *quadro = 0;
         return;
     }
@@ -453,14 +510,38 @@ fn usar(
         capturando = None;
     }
     menus.capturando = capturando;
+    // Um menu já vem com o foco, para a primeira seta andar e o Enter apertar.
+    let menu = do_menu(&ativos, &objetos, jogo.pausa_do_jogo);
+    let abriu = !menu.is_empty() && !menus.em_menu;
+    menus.em_menu = !menu.is_empty();
     let perdeu = menus.foco.is_some_and(|e| item(e).is_none());
     if perdeu {
-        menus.foco = menus.mostrar_foco.then(|| primeiro(&ativos)).flatten();
+        menus.foco = (menus.mostrar_foco && !menus.em_menu)
+            .then(|| primeiro(&ativos))
+            .flatten();
     }
-    // Com o jogo pausado e um controle na mão, o menu já vem com o foco.
-    if menus.foco.is_none() && jogo.pausa_do_jogo && menus.entradas.conectado {
-        menus.foco = primeiro(&ativos);
-        menus.mostrar_foco = menus.foco.is_some();
+    // Ao abrir, o foco também sai de um botão que ficou por baixo.
+    let fora = abriu && menus.foco.is_some_and(|e| menu.iter().all(|m| m.0 != e));
+    if menus.em_menu && (menus.foco.is_none() || fora) {
+        menus.foco = primeiro(&menu);
+        menus.mostrar_foco = true;
+    }
+    if let Some((nome, espera)) = menus.pedido.take() {
+        let achado = objetos
+            .iter()
+            .find(|o| o.2.as_str() == nome && item(o.0).is_some());
+        match achado {
+            Some(o) => {
+                menus.foco = Some(o.0);
+                menus.mostrar_foco = true;
+            }
+            None if espera < ESPERA_DO_PEDIDO => menus.pedido = Some((nome, espera + 1)),
+            None => {
+                if let Some(console) = &mut console {
+                    console.escrever(format!("focar: \"{nome}\" não é um controle ativo na tela"));
+                }
+            }
+        }
     }
 
     let mut mudancas = Mudancas {
@@ -565,6 +646,8 @@ fn usar(
                     menus.foco = Some(e);
                     menus.mostrar_foco = false;
                 }
+                // No menu o foco fica onde estava, agora com o contorno.
+                None if menus.em_menu => menus.mostrar_foco = true,
                 None if !menus.mostrar_foco => menus.foco = None,
                 None => {}
             }

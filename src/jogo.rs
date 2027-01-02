@@ -9,7 +9,7 @@ use bevy::{
 };
 use rhai::Dynamic;
 
-use crate::ui::ponteiro::Ponteiro;
+use crate::ui::{interacao::Menus, ponteiro::Ponteiro};
 use crate::{
     acoes::{self, Disparo},
     animacao::{self, Animados, Aviso, Clipes, Tocadores},
@@ -992,6 +992,7 @@ pub fn despachar(
         mut mapas_play,
         mut rede,
         mut mundo_da_rede,
+        mut menus,
     } = extras;
     if passo.0.is_none() {
         return;
@@ -1168,6 +1169,11 @@ pub fn despachar(
                 Pedido::Visual(ajuste) => {
                     if let Some(visual) = &mut visual {
                         visual.ajustes.push(ajuste);
+                    }
+                }
+                Pedido::Focar(nome) => {
+                    if let Some(menus) = &mut menus {
+                        menus.focar(nome);
                     }
                 }
                 Pedido::SomAvulso(som) => {
@@ -1704,6 +1710,7 @@ pub(crate) struct Extras<'w, 's> {
     mapas_play: Option<ResMut<'w, MapasNoPlay>>,
     rede: ResMut<'w, FilaDaRede>,
     mundo_da_rede: ResMut<'w, MundoDaRede>,
+    menus: Option<ResMut<'w, Menus>>,
 }
 
 /// Os controles clicáveis e sprites começam com o valor da cena (ou da opção) no `obj`.

@@ -847,6 +847,8 @@ pub enum Pedido {
     Som(Entity, AjusteDoSom),
     /// `tocar_som_em()` e `parar_som_em()`: (objeto, tocar, segundos).
     TocarSom(Entity, bool, f32),
+    /// `focar()`: o controle da interface que recebe o foco.
+    Focar(String),
     /// `tocar_audio()`: um som sem objeto.
     SomAvulso(SomAvulso),
     /// `volume_do_grupo()`: (grupo, volume, segundos).

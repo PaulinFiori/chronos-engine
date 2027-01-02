@@ -3,7 +3,7 @@
 Engine de jogos 3D e 2D em Rust, sobre o [Bevy](https://bevy.org), com editor,
 física e scripts em [Rhai](https://rhai.rs).
 
-A engine está em desenvolvimento: a versão é a 0.14.3 e formatos e API ainda podem
+A engine está em desenvolvimento: a versão é a 0.14.4 e formatos e API ainda podem
 mudar.
 
 ## Baixar
@@ -24,6 +24,13 @@ preciso baixá-los à mão.
 
 Se a página estiver vazia, ainda não há uma versão publicada: compile pelo
 código, como abaixo. A versão para Windows ainda não foi testada em uso.
+
+## Novidades da 0.14.4
+
+- **Menus pelo teclado e controle:** um menu (controles num Grupo de tela
+  inteira, ou com o jogo pausado) já abre com o foco no primeiro botão, sem o
+  aperto extra de seta.
+- **`focar("Nome")`** nos scripts escolhe o controle que recebe o foco.
 
 ## Novidades da 0.14.3
 
@@ -229,6 +236,8 @@ código, como abaixo. A versão para Windows ainda não foi testada em uso.
 - **Jogos 2D**: projetos 2D e 3D (no editor e no Hub), câmera ortográfica e
   vista 2D com grade e alças no plano, sprites em camadas, animação por folha de
   imagens, mapa de blocos (tilemap) pintado no editor e física 2D no plano.
+- **Menus prontos para teclado e controle**: abrem com o foco no primeiro botão,
+  e `focar("Nome")` escolhe outro por script.
 - **Play dentro do editor**, com pausa, quadro a quadro e velocidade do tempo.
   Dá para ver e mudar os objetos durante o jogo; o Parar desfaz.
 - **Scripts em Rhai**, com eventos, timers, scripts globais, troca de cena,
